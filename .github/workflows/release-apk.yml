@@ -61,7 +61,8 @@ jobs:
           echo "releases: $repo, version $v"
       - name: fm1-emu (the emulator core, MIT)
         run: |
-          [ -d third_party/fm1-emu/crates ] || git clone --depth 1 https://github.com/joakimeriksson/fm1-emu third_party/fm1-emu
+          # the commit the app was made and tested with (not the latest: its core changes from day to day)
+          [ -d third_party/fm1-emu/crates ] || { git clone -q https://github.com/joakimeriksson/fm1-emu third_party/fm1-emu && git -C third_party/fm1-emu checkout -q 7042b5127ce4e509ca5041f2cdb657e8e59488b9; }
       - name: The source, as it is built
         run: |
           set -euo pipefail
