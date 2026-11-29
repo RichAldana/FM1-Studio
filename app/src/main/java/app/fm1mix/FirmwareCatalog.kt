@@ -64,6 +64,45 @@ object FirmwareCatalog {
     )
     const val DEFAULT_ID = "chordism"
 
+    /**
+     * 4. Richard's two forks with PANEL MIDI (LOOM8-Remote, Skiff-Remote): each one's LAST GitHub release is read when the
+     * lists are refreshed (api.github.com/repos/<repo>/releases/latest) and kept; the package is the release's
+     * `<prefix>-<version>.fwsc`. Until the first reading (or offline) the release known when this version was made stands.
+     */
+    class Remote(val id: String, val name: String, val repo: String, val prefix: String, val author: String, val license: String,
+                 val about: String, val fallbackVersion: String) {
+        val api get() = "https://api.github.com/repos/$repo/releases/latest"
+        val page get() = "https://github.com/$repo"
+        fun fallback() = Entry(id, name, fallbackVersion, author, license, about,
+            "https://github.com/$repo/releases/download/v$fallbackVersion/$prefix-$fallbackVersion.fwsc", page, null, null, false, null, null, null, null, "groovebox", extra = true)
+    }
+
+    val REMOTES = listOf(
+        Remote("loom8-remote", "LOOM8-Remote", "RichAldana/LOOM8-Remote", "loom", "Charles Vestal (LOOM-8), RichAldana (PANEL MIDI)", "GPL-3.0-only",
+            "LOOM-8 avec PANEL MIDI : les touches et boutons du vrai FM-1 jouent l'émulé de FM1 Mix. Un groovebox de poche.",
+            "0.18.2-pm1"),
+        Remote("skiff-remote", "Skiff-Remote", "RichAldana/Skiff-Remote", "skiff", "Skiff (Charles Vestal), RichAldana (PANEL MIDI)", "GPL-3.0",
+            "Skiff avec PANEL MIDI : les contrôles du vrai FM-1 jouent l'émulé de FM1 Mix.",
+            "2.7.1-pm1"),
+    )
+
+    /** a GitHub "latest release" answer as an entry of [r]; null when it has no package of the right name */
+    fun parseRelease(r: Remote, text: String): Entry? {
+        val root = Json.obj(Json.parse(text)) ?: return null
+        val tag = Json.str(root, "tag_name") ?: return null
+        val version = tag.removePrefix("v")
+        val assets = Json.arr(root["assets"]) ?: return null
+        for (a in assets) {
+            val m = Json.obj(a) ?: continue
+            val name = Json.str(m, "name") ?: continue
+            if (!name.startsWith(r.prefix + "-") || !name.endsWith(".fwsc")) continue
+            val url = Json.str(m, "browser_download_url") ?: continue
+            val sha = Json.str(m, "digest")?.removePrefix("sha256:")?.lowercase()?.takeIf { it.length == 64 }
+            return r.fallback().copy(version = version, pkg = url, sha256 = sha, size = Json.num(m, "size")?.toLong())
+        }
+        return null
+    }
+
     /** fm1-emu's firmwares.json */
     fun parseFm1emu(text: String): Catalog {
         val root = Json.obj(Json.parse(text)) ?: throw Json.Bad("not an object")
@@ -123,7 +162,7 @@ object FirmwareCatalog {
      * one (its package; the measured clock kept), with the Hub's size, SHA-256 and kind; then our extras not already
      * listed. Sorted by name, the default first.
      */
-    fun merge(fm1emu: Catalog, hub: Map<String, HubItem>?): Catalog {
+    fun merge(fm1emu: Catalog, hub: Map<String, HubItem>?, remotes: List<Entry> = emptyList()): Catalog {
         val out = ArrayList<Entry>()
         for (e in fm1emu.entries) {
             val h = e.hub?.let { hub?.get(it) } ?: hub?.get(e.id)
@@ -138,6 +177,7 @@ object FirmwareCatalog {
         }
         val ids = out.map { it.id }.toHashSet()
         val names = out.map { it.name.lowercase().filter { c -> c.isLetterOrDigit() } }.toHashSet()
+        for (x in remotes) if (x.id !in ids) { out.add(x) }
         for (x in EXTRAS) if (x.id !in ids && x.name.lowercase().filter { it.isLetterOrDigit() } !in names) out.add(x)
         out.sortWith(compareBy<Entry>({ it.byo }, { it.name.lowercase() }))   // (no firmware first: the user picks)
         return Catalog(out, DEFAULT_ID, fm1emu.updated)

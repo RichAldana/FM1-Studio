@@ -38,6 +38,26 @@ class FirmwareStore(private val dir: File, private val bundled: () -> String) {
         }
 
         fun get(url: String): String = open(url).first.use { it.readBytes().toString(Charsets.UTF_8) }
+
+        /**
+         * The name an imported package is kept under in [dir]: the name the file had ([shown], else [fallback]) with
+         * ".fwsc" when it has no extension (the document picker often hands over a number), and when that name is
+         * taken by another file, a suffix: "x-2.fwsc", "x-3.fwsc"... A file with the same bytes already there keeps
+         * its name (importing twice adds nothing).
+         */
+        fun importName(dir: File, shown: String?, fallback: String, bytes: ByteArray): String {
+            val raw = (shown?.takeIf { it.isNotBlank() } ?: fallback).substringAfterLast('/').replace(Regex("[\\\\/:*?\"<>|]"), "-").trim().ifEmpty { "firmware" }
+            val base = if (raw.contains('.')) raw.substringBeforeLast('.') else raw
+            val ext = if (raw.contains('.')) raw.substringAfterLast('.') else "fwsc"
+            var name = "$base.$ext"
+            var n = 2
+            while (true) {
+                val f = File(dir, name)
+                if (!f.exists() || (f.length() == bytes.size.toLong() && f.readBytes().contentEquals(bytes))) return name
+                name = "$base-$n.$ext"
+                n++
+            }
+        }
     }
 
     private val pkgDir = File(dir, "catalog").apply { mkdirs() }
@@ -53,8 +73,14 @@ class FirmwareStore(private val dir: File, private val bundled: () -> String) {
         val base = runCatching { FirmwareCatalog.parseFm1emu(fm1emuCache.readText()) }.getOrNull()
             ?: FirmwareCatalog.parseFm1emu(bundled())
         val hub = runCatching { FirmwareCatalog.parseHub(hubCache.readText()) }.getOrNull()
-        return FirmwareCatalog.merge(base, hub)
+        return FirmwareCatalog.merge(base, hub, remoteEntries())
     }
+
+    private fun remoteCache(r: FirmwareCatalog.Remote) = File(dir, "list-${r.id}.json")
+
+    /** the two forks: the last release read, else the one known when this version was made */
+    private fun remoteEntries(): List<FirmwareCatalog.Entry> = FirmwareCatalog.REMOTES.map { r ->
+        runCatching { FirmwareCatalog.parseRelease(r, remoteCache(r).readText()) }.getOrNull() ?: r.fallback() }
 
     /** when the lists were last read (0: never: the shipped copy) */
     fun updatedAt(): Long = runCatching { stamp.readText().trim().toLong() }.getOrDefault(0L)
@@ -71,6 +97,9 @@ class FirmwareStore(private val dir: File, private val bundled: () -> String) {
             .onFailure { errors += tr("liste de fm1-emu : ${it.message}", "fm1-emu list: ${it.message}") }
         runCatching { val t = fetch(FirmwareCatalog.HUB_URL); if (FirmwareCatalog.parseHub(t).isEmpty()) throw Json.Bad(tr("vide", "empty")); writeSafely(hubCache, t); got++ }
             .onFailure { errors += tr("catalogue du Hub : ${it.message}", "Hub catalogue: ${it.message}") }
+        for (r in FirmwareCatalog.REMOTES)
+            runCatching { val t = fetch(r.api); FirmwareCatalog.parseRelease(r, t) ?: throw Json.Bad(tr("pas de paquet", "no package")); writeSafely(remoteCache(r), t); got++ }
+                .onFailure { errors += "${r.name} : ${it.message}" }
         if (got > 0) writeSafely(stamp, now.toString())
         return if (errors.isEmpty()) tr("Liste à jour", "List up to date") else if (got > 0) tr("Liste à jour en partie (${errors.joinToString("; ")})", "List partly updated (${errors.joinToString("; ")})") else tr("Pas de réseau : liste gardée (${errors.joinToString("; ")})", "No network: list kept (${errors.joinToString("; ")})")
     }

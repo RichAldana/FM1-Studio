@@ -37,6 +37,11 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
     private val leds = IntArray(NLED)
     @Volatile private var ledsNew = false
     private var thread: Thread? = null
+    /** the FM-1 talked to now (its MIDI port is the app's while it is): what else goes to it goes through it */
+    @Volatile private var current: Target? = null
+
+    /** [b] to the FM-1 talked to, delivered at [atNs] (System.nanoTime); false: none, or it failed */
+    fun sendAt(b: ByteArray, atNs: Long): Boolean = current?.raw(b, atNs) ?: false
 
     fun start() {
         if (thread != null) return
@@ -74,6 +79,8 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
         /** PANEL: v 1 lend, 0 take back, 2 ask -> the state, null when no answer */
         fun panel(v: Int, ms: Long): Boolean?
         fun leds(levels: IntArray)
+        /** a few bytes for Android to deliver at [atNs] (the clock to the FM-1, ClockOut.kt) */
+        fun raw(b: ByteArray, atNs: Long): Boolean
         /** a state the FM-1 pushed since the last call, or null */
         fun pushed(): Boolean?
         val lost: Boolean
@@ -109,6 +116,7 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
             b[b.size - 1] = 0xF7.toByte()
             link.send(b)
         }
+        override fun raw(b: ByteArray, atNs: Long) = link.sendAt(b, atNs)
         override fun pushed(): Boolean? { frames(-1, 0); return push.also { push = null } }
         override val lost get() = link.lost
         override fun close() = link.close()
@@ -136,6 +144,7 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
         override fun panel(v: Int, ms: Long): Boolean? =
             runCatching { l.retry(SB_PANEL, intArrayOf(v), ms, 2) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { it[0] == 1 }
         override fun leds(levels: IntArray) = l.post(SB_LEDS, levels)
+        override fun raw(b: ByteArray, atNs: Long) = l.sendAt(b, atNs)
         override fun pushed(): Boolean? = null
         override val lost get() = false
         override fun close() = l.close()
@@ -190,6 +199,7 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
                 if (link == null) {
                     link = find()
                     if (link == null) { want = -1; tell(null); nap(3000); continue }
+                    current = link
                     misses = 0
                 }
                 if (link.lost) throw IllegalStateException("unplugged")
@@ -214,10 +224,12 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
                 nap(20)
             } catch (e: Exception) {
                 // unplugged, no answer, or the port taken (the slicer): try again later
+                current = null
                 link?.close(); link = null; name = null; masked = ""; tell(null)
                 nap(2000)
             }
         }
+        current = null
         if (link != null && state == true) runCatching { link.panel(0, 500) }
         link?.close()
         if (thread == null) { name = null; state = null }   // (restarted: the new thread says what it finds)

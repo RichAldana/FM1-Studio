@@ -298,6 +298,89 @@ public:
     }
 };
 
+
+/// Stutter: at the touch, the last slice of the sound (a tempo division) is played again and again from its start, each
+/// repeat chopped by the gate and, with the ramp, shorter than the one before (the repeats speed up, as on a retrig).
+class Stutter : public IEffect {
+    std::vector<float> buf;
+    size_t len = 0, w = 0;
+    double sr = 44100;
+    float lengthBeats = 0.125f, gate = 1.f, ramp = 0.f;
+    bool armed = false, repeating = false, release = false;
+    size_t start = 0, sliceLen = 1, pos = 0, period = 1, played = 1;
+    int rep = 0;
+    float relGain = 1;
+    double lastBeat = -1;
+    void newPeriod() {
+        period = std::max<size_t>(256, (size_t)(sliceLen / (1.0 + ramp * std::min(rep, 24))));
+        played = std::max<size_t>(64, (size_t)(period * gate));
+        pos = 0;
+    }
+public:
+    void prepare(double sampleRate, int) override {
+        sr = sampleRate;
+        len = (size_t)(sampleRate * 4);
+        buf.assign(len * 2, 0.f);
+        reset();
+    }
+    void reset() override {
+        std::fill(buf.begin(), buf.end(), 0.f);
+        w = 0; armed = repeating = release = false; relGain = 1; lastBeat = -1; rep = 0;
+    }
+    void process(const float* inL, const float* inR, float* outL, float* outR, int n, const TransportInfo& t) override {
+        const double perSample = t.bpm / 60.0 / sr;
+        const size_t fade = (size_t)(0.002 * sr);
+        for (int i = 0; i < n; i++) {
+            buf[2 * w] = inL[i];
+            buf[2 * w + 1] = inR[i];
+            const double beat = t.beatPosition + i * perSample;
+            const double q = std::max(1.0 / 64.0, (double)lengthBeats);
+            const bool line = lastBeat >= 0 && std::floor(beat / q) != std::floor(lastBeat / q);
+            lastBeat = beat;
+            if (armed && line) {
+                armed = false;
+                repeating = true;
+                sliceLen = std::max<size_t>(256, std::min(len / 2, (size_t)(q * 60.0 / std::max(20.0, t.bpm) * sr)));
+                start = (w + len - sliceLen) % len;
+                rep = 0;
+                newPeriod();
+            }
+            float l = inL[i], r = inR[i];
+            if (repeating) {
+                float rl = 0, rr = 0;
+                if (pos < played) {
+                    size_t k = (start + pos) % len;
+                    float e = 1;
+                    if (pos < fade) e = (float)pos / fade;
+                    else if (played - pos < fade) e = (float)(played - pos) / fade;
+                    rl = buf[2 * k] * e; rr = buf[2 * k + 1] * e;
+                }
+                if (release) {
+                    relGain = std::max(0.f, relGain - (float)(1.0 / (0.01 * sr)));
+                    l = rl + l * (1 - relGain);
+                    r = rr + r * (1 - relGain);
+                    if (relGain <= 0) { repeating = false; release = false; relGain = 1; }
+                } else { l = rl; r = rr; }
+                if (++pos >= period) { rep++; newPeriod(); }
+            }
+            outL[i] = l;
+            outR[i] = r;
+            w = (w + 1) % len;
+        }
+    }
+    void setParam(int i, float v) override {
+        if (i == 0) lengthBeats = std::min(1.0f, std::max(1.0f / 16.0f, v));
+        if (i == 1) gate = std::min(1.0f, std::max(0.1f, v));
+        if (i == 2) ramp = std::min(4.0f, std::max(0.f, v));
+    }
+    void onTouch(bool d) override {
+        if (d) { armed = true; release = false; relGain = 1; }
+        else { armed = false; if (repeating) release = true; }
+    }
+    int numParams() const override { return 3; }
+    const char* paramName(int i) const override { return i == 0 ? "length" : i == 1 ? "gate" : i == 2 ? "ramp" : ""; }
+};
+
 // ---------------------------------------------------------------- the C interface
 
 struct FxEffect { IEffect* e; };
@@ -318,6 +401,7 @@ FxEffect* fx_new(const char* id) {
     else if (s == "faust.pump") e = new FaustEffect<fx_pump::PumpDsp>();
     else if (s == "cpp.tapestop") e = new TapeStop();
     else if (s == "cpp.beatrepeat") e = new BeatRepeat();
+    else if (s == "cpp.stutter") e = new Stutter();
     if (!e) e = make_airwin(s);
     if (!e) e = make_surge(s);
     if (!e) e = make_mi(s);

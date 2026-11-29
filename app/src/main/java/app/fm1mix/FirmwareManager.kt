@@ -3,10 +3,16 @@ package app.fm1mix
 import android.app.Activity
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
-import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
 
@@ -26,6 +32,8 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
         fun catalog(): List<FirmwareCatalog.Entry>
         /** [e]'s package on the phone, or null */
         fun installed(e: FirmwareCatalog.Entry): File?
+        /** [e] is on the phone in an older version than the catalogue's */
+        fun installedOlder(e: FirmwareCatalog.Entry): Boolean
         /** download [e] (then on the screen's thread: its file or an error) */
         fun download(e: FirmwareCatalog.Entry, then: (File?, String?) -> Unit)
         /** the FM-1's MIDI for the manager alone: the emulated one deaf to it, PANEL MIDI let go, the screen kept on */
@@ -34,9 +42,18 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
         fun emulate(e: FirmwareCatalog.Entry, save: FirmwareBank.Save?)
         /** a file picked by the user (its bytes and name), on the screen's thread */
         fun pickFile(then: (ByteArray, String) -> Unit)
+        /** the firmware files brought from outside, on the phone */
+        fun importedFiles(): List<File>
+        /** keep a firmware file the person brought (on the phone with the others, and in the bank's Importes folder) */
+        fun keepImported(bytes: ByteArray, name: String)
+        /** keep a firmware file (from the bank, say) among the phone's own, and run it in the emulated FM-1 */
+        fun runFile(bytes: ByteArray, name: String)
         fun share(f: File, mime: String, subject: String)
         /** a line for the status bar */
         fun say(text: String)
+        /** open a web page (the browser) */
+        /** an info message at the top, as the status line shows it for a few seconds (not a toast at the bottom) */
+        fun notice(text: String, long: Boolean)
     }
 
     companion object {
@@ -69,6 +86,9 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
     @Volatile private var foundLoader = false
     @Volatile private var looking = false
     @Volatile private var lookedAt = 0L
+
+    /** what the last look found, for the settings' root: the firmware kind, "no FM-1", or a dash when never looked */
+    fun pluggedLabel(): String = if (lookedAt == 0L) "—" else found?.let { kindName(it) ?: it.text } ?: tr("aucun FM-1", "no FM-1")
 
     /** who is plugged in (the handshake), then the page again */
     private fun look() {
@@ -429,24 +449,19 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
         val inits = bank.initials()
         val hist = bank.history()
         group(tr("La banque · Documents/FM1 Mix/Firmwares", "The bank · Documents/FM1 Mix/Firmwares"))
-        nav("Initial", "${inits.size}", tr("les firmwares tels que publiés sur le Hub", "the firmwares as published on the Hub")) { sh.push("Initial") { initialPage(sh) } }
+        nav(tr("Téléchargés", "Downloaded"), "${inits.size}", tr("les firmwares tels que publiés (Hub, auteurs)", "the firmwares as published (Hub, authors)")) { sh.push(tr("Téléchargés", "Downloaded")) { initialPage(sh) } }
+        val imps = bank.imported()
+        nav(tr("Mes fichiers", "My files"), "${imps.size}", tr("tes fichiers .fwsc, gardés ici même si l'app est réinstallée", "your .fwsc files, kept here even if the app is reinstalled")) { sh.push(tr("Mes fichiers", "My files")) { importedPage(sh) } }
         nav(tr("Sauvegardes", "Backups"), "${saves.size}", saves.firstOrNull()?.let { tr("la dernière : ${it.firmware}, ${it.when_}", "the last: ${it.firmware}, ${it.when_}") }) { sh.push(tr("Sauvegardes", "Backups")) { savesPage(sh) } }
         nav(tr("Historique", "History"), "${hist.length()}", hist.optJSONObject(0)?.let { historyLine(it) }) { sh.push(tr("Historique", "History")) { historyPage() } }
         action(tr("Exporter la banque…", "Export the bank…"), tr("un .zip de tout le dossier, à envoyer ou ranger", "a .zip of the whole folder, to send or store")) { exportBank() }
 
         group(tr("Secours", "Rescue"))
         val p = pendingSource()
-        action(tr("Reprendre une installation coupée", "Resume a cut install"), p?.let { tr("${it.first.label} : le FM-1 attend en mode mise à jour", "${it.first.label}: the FM-1 waits in update mode") }
-            ?: tr("quand le FM-1 attend en mode mise à jour", "when the FM-1 waits in update mode")) { resumePage(sh) }
-        action(tr("Remettre le firmware M-VAVE", "Put M-VAVE's firmware back"), tr("ton fichier V15 ou V16 d'origine, vérifié par son empreinte", "your original V15 or V16 file, checked by its checksum")) {
-            host.pickFile { bytes, name ->
-                val prod = runCatching { Fm1Pkg.productOf(bytes) }.getOrNull()
-                val ok = prod != null && runCatching { Fm1Pkg.stockChecksum(prod, bytes.size.toLong(), Fm1Ota.sha256hex(bytes)) }.getOrDefault(false)
-                if (!ok) Toast.makeText(act, tr("Ce n'est pas un fichier d'origine de M-VAVE (V15 ou V16) : refusé.", "Not an original M-VAVE file (V15 or V16): refused."), Toast.LENGTH_LONG).show()
-                else { chosen = Source(tr("Firmware M-VAVE", "M-VAVE firmware") + " " + prod!!.substringAfter('_').trimStart('0'), fwsc = bytes); restoreAfter = null; backupFirst = true
-                    sh.push(tr("Avant d'écrire", "Before writing")) { checksPage(sh) } }
-            }
-        }
+        // (once on the page: when the FM-1 waits in update mode, the action is already above)
+        if (id?.isLoader != true)
+            action(tr("Reprendre une installation coupée", "Resume a cut install"), p?.let { tr("${it.first.label} : le FM-1 attend en mode mise à jour", "${it.first.label}: the FM-1 waits in update mode") }
+                ?: tr("quand le FM-1 attend en mode mise à jour", "when the FM-1 waits in update mode")) { resumePage(sh) }
         note(tr("Si un FM-1 ne démarre plus : avec m-bootloader, maintiens PLAY à l'allumage pour son menu de secours (REC : mode mise à jour), puis reprends ici. Sans m-bootloader, écran noir : il faut le script de secours sur un ordinateur (fm1-base, tools).",
             "If an FM-1 no longer starts: with m-bootloader, hold PLAY while switching on for its rescue menu (REC: update mode), then resume here. Without m-bootloader and a black screen: the rescue script on a computer (fm1-base, tools)."))
     }
@@ -485,6 +500,38 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
                 sh.push(tr("Flasher un firmware", "Flash a firmware")) { choosePage(sh) }
             }
         }
+    }
+
+    private fun Sheet.Page.importedPage(sh: Sheet) {
+        val l = bank.imported()
+        if (l.isEmpty()) note(tr("Les fichiers .fwsc que tu apportes (pour l'émulé ou pour flasher) sont gardés ici.", "The .fwsc files you bring (for the emulated FM-1 or to flash) are kept here."))
+        else {
+            group()
+            for (it in l) nav(it.name.removeSuffix(".fwsc"), "${it.size / 1024} Ko") {
+                val bytes = runCatching { bank.read(it.uri) }.getOrNull() ?: return@nav
+                if (runCatching { Fm1Pkg.productOf(bytes) }.isFailure) { host.notice(tr("Ce n'est pas un paquet FM-1.", "Not an FM-1 package."), true); return@nav }
+                sh.push(it.name.removeSuffix(".fwsc")) { bankFilePage(sh, it.name, bytes) }
+            }
+        }
+    }
+
+    /** one of the person's files, from the bank: run it in the emulated FM-1 (it comes back among the phone's own), or flash it */
+    private fun Sheet.Page.bankFilePage(sh: Sheet, name: String, bytes: ByteArray) {
+        group()
+        action(tr("Lancer dans l'émulé", "Run in the emulated FM-1"), tr("le fichier revient dans la liste du téléphone", "the file comes back to the phone's list"), tag = tr("↻ redémarre l'émulé", "↻ restarts the emulated FM-1")) {
+            sh.close(); host.runFile(bytes, name) }
+        action(tr("Flasher sur le FM-1…", "Flash to the FM-1…")) {
+            chosen = Source(name.removeSuffix(".fwsc"), fwsc = bytes); restoreAfter = null
+            sh.push(tr("Flasher un firmware", "Flash a firmware")) { choosePage(sh) }
+        }
+        info(tr("Taille", "Size"), "${bytes.size / 1024} Ko")
+    }
+
+    /** a firmware file already in hand (from the phone's list): step 1 with it picked */
+    fun flashFile(sh: Sheet, label: String, bytes: ByteArray) {
+        if (runCatching { Fm1Pkg.productOf(bytes) }.isFailure) { host.notice(tr("Ce n'est pas un paquet FM-1.", "Not an FM-1 package."), true); return }
+        chosen = Source(label, fwsc = bytes); restoreAfter = null
+        sh.push(tr("Flasher un firmware", "Flash a firmware")) { choosePage(sh) }
     }
 
     private fun Sheet.Page.savesPage(sh: Sheet) {
@@ -528,16 +575,58 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
         note(s.dir.removePrefix(android.os.Environment.DIRECTORY_DOCUMENTS + "/"))
     }
 
+    // the choice's own search and filter (same words as the emulated FM-1's list)
+    private var chooseQuery = ""
+    private var chooseFilter = ""
+
     private fun Sheet.Page.choosePage(sh: Sheet) {
         note(tr("Étape 1 sur 3 · sur le FM-1 branché", "Step 1 of 3 · on the plugged FM-1") + (found?.let { " (${it.text})" } ?: ""))
         val c = chosen
-        group(tr("Initial (Hub)", "Initial (Hub)"))
-        for (e in host.catalog().filter { !it.byo && it.pkg != null }) {
+        if (c != null) { group(); action(tr("Continuer : ${c.label}", "Continue: ${c.label}")) { sh.push(tr("Avant d'écrire", "Before writing")) { checksPage(sh) } } }
+        // the search (on the keyboard's search key: the page is built again) and the filters
+        raw(EditText(act).apply {
+            setText(chooseQuery); hint = tr("Rechercher : nom, auteur, style, licence", "Search: name, author, style, licence"); isSingleLine = true
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setTextColor(Color.WHITE); setHintTextColor(Sheet.DIM); textSize = 15f
+            setPadding(sh.dp(16), sh.dp(10), sh.dp(16), sh.dp(10))
+            background = GradientDrawable().apply { cornerRadius = sh.dpf(14f); setColor(Sheet.CARD) }
+            setOnEditorActionListener { v, _, _ -> chooseQuery = v.text.toString(); sh.refresh(); true }
+        })
+        val full = FirmwareCatalog.Catalog(host.catalog().filter { !it.byo && it.pkg != null }, null, null)
+        val chips = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, sh.dp(10), 0, sh.dp(4)) }
+        val filters = listOf("" to tr("Tous", "All"), "~installed" to tr("Sur le téléphone", "On the phone"), "~update" to tr("À mettre à jour", "To update")) +
+            FirmwareCatalog.kinds(full).map { it to it.replaceFirstChar { ch -> ch.uppercase() } }
+        for ((key, label) in filters) {
+            val on = key == chooseFilter
+            chips.addView(TextView(act).apply {
+                text = label; textSize = 14f; setTextColor(if (on) 0xFF1E1F22.toInt() else Color.WHITE)
+                setPadding(sh.dp(14), sh.dp(7), sh.dp(14), sh.dp(7))
+                background = GradientDrawable().apply { cornerRadius = sh.dpf(16f); if (on) setColor(Sheet.AMBER) else setStroke(sh.dp(1), 0xFF4A4B50.toInt()) }
+                setOnClickListener { chooseFilter = key; sh.refresh() }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = sh.dp(8) })
+        }
+        raw(HorizontalScrollView(act).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
+        var rows = FirmwareCatalog.search(full, chooseQuery, chooseFilter.takeIf { it.isNotEmpty() && !it.startsWith("~") })
+        if (chooseFilter == "~installed") rows = rows.filter { host.installed(it) != null }
+        if (chooseFilter == "~update") rows = rows.filter { host.installedOlder(it) }
+        group(tr("Catalogue", "Catalogue") + " · ${rows.size}")
+        if (rows.isEmpty()) note(tr("Aucun firmware ne correspond.", "No firmware matches."))
+        for (e in rows) {
             val f = host.installed(e)
             val sub = listOfNotNull(e.version.takeIf { it.isNotEmpty() }, e.author.takeIf { it.isNotEmpty() },
                 if (f != null) (if (e.sha256 != null) tr("sur le téléphone · vérifié", "on the phone · checked") else tr("sur le téléphone", "on the phone"))
                 else tr("à télécharger", "to download") + (e.size?.let { " · ${it / 1024} Ko" } ?: "")).joinToString(" · ")
             choice(e.name, sub, c?.entry?.id == e.id) { chosen = Source(e.name + if (e.version.isNotEmpty()) " ${e.version}" else "", entry = e, hubSha = e.sha256) }
+        }
+        // (the files brought from outside: on the phone, whether they were run in the emulated FM-1 or flashed before)
+        val mine = host.importedFiles().filter { chooseQuery.isBlank() || it.name.contains(chooseQuery.trim(), true) }
+        if (mine.isNotEmpty() && (chooseFilter.isEmpty() || chooseFilter == "~installed")) {
+            group(tr("Mes fichiers", "My files"))
+            for (f in mine) choice(f.name.removeSuffix(".fwsc"), tr("sur le téléphone", "on the phone") + " · ${f.length() / 1024} Ko", c?.label == f.name.removeSuffix(".fwsc") && c.entry == null && c.save == null) {
+                val b = runCatching { f.readBytes() }.getOrNull()
+                if (b == null || runCatching { Fm1Pkg.productOf(b) }.isFailure) host.notice(tr("Ce n'est pas un paquet FM-1.", "Not an FM-1 package."), true)
+                else chosen = Source(f.name.removeSuffix(".fwsc"), fwsc = b)
+            }
         }
         val withPkg = bank.saves().filter { it.pkg != null }
         if (withPkg.isNotEmpty()) {
@@ -548,10 +637,18 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
         }
         group()
         if (c != null && c.entry == null && c.save == null) choice(c.label, tr("un fichier", "a file"), true) {}
-        action(tr("Un fichier…", "A file…"), tr("un paquet .fwsc du téléphone", "a .fwsc package from the phone")) {
+        action(tr("Firmware M-VAVE d'origine…", "M-VAVE's original firmware…"), tr("ton fichier V15 ou V16, vérifié par son empreinte", "your V15 or V16 file, checked by its checksum")) {
+            host.pickFile { bytes, name ->
+                val prod = runCatching { Fm1Pkg.productOf(bytes) }.getOrNull()
+                val ok = prod != null && runCatching { Fm1Pkg.stockChecksum(prod, bytes.size.toLong(), Fm1Ota.sha256hex(bytes)) }.getOrDefault(false)
+                if (!ok) host.notice(tr("Ce n'est pas un fichier d'origine de M-VAVE (V15 ou V16) : refusé.", "Not an original M-VAVE file (V15 or V16): refused."), true)
+                else { chosen = Source(tr("Firmware M-VAVE", "M-VAVE firmware") + " " + prod!!.substringAfter('_').trimStart('0'), fwsc = bytes); restoreAfter = null; backupFirst = true; sh.refresh() }
+            }
+        }
+        action(tr("Ajouter un fichier…", "Add a file…"), tr("un paquet .fwsc du téléphone, gardé dans Mes fichiers", "a .fwsc package from the phone, kept in My files")) {
             host.pickFile { b, name ->
-                if (runCatching { Fm1Pkg.productOf(b) }.isFailure) Toast.makeText(act, tr("Ce n'est pas un paquet FM-1.", "Not an FM-1 package."), Toast.LENGTH_LONG).show()
-                else { chosen = Source(name.removeSuffix(".fwsc"), fwsc = b); sh.refresh() }
+                if (runCatching { Fm1Pkg.productOf(b) }.isFailure) host.notice(tr("Ce n'est pas un paquet FM-1.", "Not an FM-1 package."), true)
+                else { chosen = Source(name.removeSuffix(".fwsc"), fwsc = b); host.keepImported(b, name); sh.refresh() }
             }
         }
         group(tr("Avant et après", "Before and after"))
@@ -583,7 +680,8 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
             tr("en dessous de $BATTERY_MIN % sans charge : refusé", "below $BATTERY_MIN % without charging: refused"), if (bat.first >= BATTERY_MIN || bat.second) 2 else 3)
         val cHold = Check(tr("L'émulé et PANEL MIDI en pause", "The emulated FM-1 and PANEL MIDI paused"), tr("la prise MIDI du FM-1 réservée au flashage", "the FM-1's MIDI kept for the flash"), 2)
         val cScreen = Check(tr("Écran gardé allumé", "Screen kept on"), tr("jusqu'à la fin", "until the end"), 2)
-        checks = listOf(cFile, cModel, cSave, cBat, cHold, cScreen)
+        val cKept = Check(tr("Son firmware actuel est dans la banque", "Its current firmware is in the bank"), "")
+        checks = listOf(cFile, cModel, cSave, cKept, cBat, cHold, cScreen)
         checksOk = false
         hold("checks", true)
         fun paint() = ui.post { if (me == checkGen && sh.isShowing) sh.refresh() }
@@ -639,6 +737,12 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
             cSave.state = when { !backupFirst -> -1; kind == null -> -1; else -> 2 }
             cSave.sub = when { !backupFirst -> tr("non demandée", "not asked"); kind == null -> tr("ce firmware ne permet pas de sauvegarder ses données", "this firmware cannot back up its data")
                 else -> tr("faite juste avant l'écriture : ${kind.name}, dans Sauvegardes", "made just before writing: ${kind.name}, into Backups") }
+            if (id != null && !id.isLoader) {
+                val kept = runCatching { bank.holds(id.text) }.getOrDefault(false)
+                cKept.state = if (kept) 2 else 0
+                cKept.sub = if (kept) tr("tu pourras le remettre tel quel (Sauvegardes › Flasher ce paquet)", "you will be able to put it back as it is (Backups › Flash this package)")
+                    else tr("pas encore : un FM-1 ne rend pas son firmware, seulement ses données ; donne son fichier ci-dessous pour le garder", "not yet: an FM-1 does not give its firmware back, only its data; give its file below to keep it")
+            } else cKept.state = -1
             checksOk = checks.none { it.state == 3 || it.state == 1 } && cModel.state == 2 && cFile.state == 2
             paint()
         }.start()
@@ -659,15 +763,45 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
         if (restoreAfter != null) info("", tr("puis ses données (${restoreAfter!!.when_})", "then its data (${restoreAfter!!.when_})"))
         group()
         for (c in checks) info(symbol(c.state) + "  " + c.title, c.sub)
+        val cur = found
+        if (cur != null && !cur.isLoader && checks.any { it.state == 0 && it.title.startsWith(tr("Son firmware actuel", "Its current firmware")) })
+            action(tr("Garder le fichier de son firmware actuel…", "Keep the file of its current firmware…"), tr("${cur.text} : ton fichier, rangé dans la banque avant l'écriture", "${cur.text}: your file, put into the bank before writing")) {
+                host.pickFile { bytes, name ->
+                    val prod = runCatching { Fm1Pkg.productOf(bytes) }.getOrNull()
+                    if (prod != cur.text) host.notice(tr("Ce fichier est pour ${prod ?: "un autre appareil"}, le FM-1 est ${cur.text} : refusé.", "This file is for ${prod ?: "another device"}, the FM-1 is ${cur.text}: refused."), true)
+                    else Thread {
+                        runCatching { bank.save(name.removeSuffix(".fwsc"), JSONObject().put("fm1", "A").put("identity", prod).put("what", "kept"), bytes, null, null) }
+                        ui.post { host.notice(tr("Gardé dans la banque.", "Kept in the bank."), false); checkSrc = null; sh.refresh() }
+                    }.start()
+                }
+            }
         group()
         text(tr("Ne débranche pas le câble et n'éteins pas le FM-1 pendant l'écriture. Si c'est coupé quand même, l'app reprend là où elle s'était arrêtée.",
             "Do not unplug the cable or switch the FM-1 off while writing. If it is cut anyway, the app resumes where it stopped."), 13f)
-        if (checksOk) action(tr("Flasher", "Flash")) { if (job?.done != false) { checks = emptyList(); startFlash(src, backupFirst, bootAfter, restoreAfter) } }
+        val notKept = checks.any { it.state == 0 && it.title.startsWith(tr("Son firmware actuel", "Its current firmware")) }
+        if (checksOk) action(tr("Flasher", "Flash")) {
+            if (job?.done != false) {
+                if (notKept) sh.push(tr("Firmware actuel non gardé", "Current firmware not kept")) { keepAskPage(sh, src) }
+                else { checks = emptyList(); startFlash(src, backupFirst, bootAfter, restoreAfter) }
+            }
+        }
         else if (checks.any { it.state == 1 }) info(tr("Vérification…", "Checking…"), "")
         else action(tr("Vérifier à nouveau", "Check again")) { checkSrc = null; sh.refresh() }
         action(tr("Annuler", "Cancel")) { checks = emptyList(); checkSrc = null; hold("checks", false); sh.pop() }
     }
     private var checkSrc: Source? = null
+
+    /** asked before a flash when the FM-1's current firmware is not in the bank: it could not be put back as it is */
+    private fun Sheet.Page.keepAskPage(sh: Sheet, src: Source) {
+        group()
+        text(tr("Le firmware actuel du FM-1 (${found?.text ?: "?"}) n'est pas dans la banque. Une fois écrasé, l'app ne pourra plus le remettre tel quel, un FM-1 ne rendant pas son firmware.",
+            "The FM-1's current firmware (${found?.text ?: "?"}) is not in the bank. Once overwritten, the app cannot put it back as it is, as an FM-1 does not give its firmware back."), 15f)
+        group()
+        action(tr("Retour : donner son fichier", "Back: give its file")) { sh.pop() }
+        action(tr("Flasher quand même", "Flash anyway")) {
+            if (job?.done != false) { checks = emptyList(); sh.pop(); startFlash(src, backupFirst, bootAfter, restoreAfter) }
+        }
+    }
 
     private fun Sheet.Page.progressPage(sh: Sheet) {
         val j = job ?: return
@@ -744,14 +878,14 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
 
     private fun resumeNow(sh: Sheet) {
         val p = pendingSource()
-        if (p == null) { Toast.makeText(act, tr("Aucune installation en attente.", "No install waiting."), Toast.LENGTH_LONG).show(); return }
+        if (p == null) { host.notice(tr("Aucune installation en attente.", "No install waiting."), true); return }
         if (job?.done == false) return
         startFlash(p.first, backup = false, boot = p.second, restore = null, resume = true)
     }
 
     /** the bank as a .zip, to send */
     private fun exportBank() {
-        Toast.makeText(act, tr("Préparation…", "Preparing…"), Toast.LENGTH_SHORT).show()
+        host.notice(tr("Préparation…", "Preparing…"), false)
         Thread {
             val r = runCatching {
                 val dir = File(act.cacheDir, "export").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
@@ -761,7 +895,7 @@ class FirmwareManager(private val act: Activity, private val host: Host) {
                 f
             }
             ui.post {
-                r.onFailure { Toast.makeText(act, tr("Export impossible : ", "Cannot export: ") + (it.message ?: it.toString()), Toast.LENGTH_LONG).show() }
+                r.onFailure { host.notice(tr("Export impossible : ", "Cannot export: ") + (it.message ?: it.toString()), true) }
                 r.onSuccess { host.share(it, "application/zip", "FM1 Mix · Firmwares") }
             }
         }.start()

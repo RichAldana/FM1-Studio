@@ -24,6 +24,8 @@ object Native {
     external fun midi(bytes: ByteArray, len: Int)
     /** The same with when they arrived ([tNanos]: Android's MIDI timestamp, System.nanoTime's clock): the clock,
      *  Start and Stop reach the emulated firmware evenly spaced (native/src/clocksync.rs). */
+    /** bytes straight to the firmware's MIDI IN, whatever the MIDI mode (the screen's faders) */
+    external fun midiIn(bytes: ByteArray, len: Int)
     external fun midiAt(bytes: ByteArray, len: Int, tNanos: Long)
     /** MASTER as the plugged FM-1's panel last set it (0..1023), or -1 when unchanged since the last call */
     external fun potIn(): Int
@@ -87,9 +89,15 @@ object Native {
     external fun fxHold(track: Int, on: Boolean)
     /** the audio thread's load in percent (its peak, falling slowly): what the effects cost */
     external fun fxAudioLoad(): Float
+    /** what each part of the sound cost since the last call (native/src/perf.rs): 12 stages in percent, the emulator
+     *  in percent, the emulated sound's queue and the real FM-1's (ms); [out] holds 15 */
+    external fun perfTake(out: FloatArray)
+    /** every effect alone for [secs] of sound: "id<TAB>percent" lines (slow: not on the screen's thread) */
+    external fun fxBench(profiles: String, secs: Float): String
     /** the beat now (the MIDI clock's since its Start, else the internal clock's), full precision */
     external fun fxBeat(): Double
     external fun fxSetBpm(bpm: Float)
+    external fun fxReturnMode(mode: Int)
     /** a tap of TAP: the internal tempo from the taps */
     external fun fxTap(): Float
     /** [tempo, beat, 1 when it is the MIDI clock's] */
@@ -108,21 +116,62 @@ object Native {
 
     // recording to WAV (native/src/recorder.rs, Recorder.kt)
     /** Record into [fdA] (the mix, or the emulated FM-1 when [fdB] >= 0) and [fdB] (the real FM-1). "" or an error. */
-    external fun recStart(fdA: Int, fdB: Int, bits: Int, rate: Int, channels: Int): String
+    external fun recStart(fds: IntArray, sources: IntArray, bits: Int, rate: Int, channels: Int, arm: Int, bars: Int): String
     /** "" or an error */
     external fun recStop(): String
     /** out = [frames at 44.1 kHz, blocks dropped, 1 while recording] */
     external fun recStats(out: LongArray)
+
+    // the phone's own output (native/src/out.rs: AAudio at the phone's rate; the FM-1 keeps the AudioTrack at 44.1 kHz)
+    /** "rate burst buffer exclusive lowLatency device", or "!" and why it could not open */
+    external fun outStart(device: Int): String
+    external fun outStop()
+    /** the volumes it mixes with (as readMixed's) */
+    external fun outGains(gEmu: Float, gExt: Float, gExtRec: Float)
+    /** out = [open, dead, buffer frames, xruns, rate, frames a burst]; a burst more of buffer after an xrun */
+    external fun outTune(out: IntArray)
+    /** how long a frame takes to be heard (ms), -1 when not known */
+    external fun outLatencyMs(): Float
+    /** out = [the emulated FM-1's queue target learned (ms), the plugged one's]: 0 while learning */
+    external fun queuesLearned(out: FloatArray)
+
+    // the web radio's strip (native/src/radio.rs, RadioPlayer.kt)
+    /** the radio plays into the mix (and the recording) or not; its volume in % */
+    external fun radioSet(on: Boolean, pct: Int)
+    /** interleaved stereo 44.1 kHz 16-bit samples, [n] of them */
+    external fun radioPush(pcm: ShortArray, n: Int)
+    /** what the decoder gave: [n] samples interleaved by [ch] (1 or 2) at [rate] Hz, resampled to 44.1 kHz natively */
+    external fun radioPushAt(pcm: ShortArray, n: Int, rate: Int, ch: Int)
+    /** milliseconds of stream waiting */
+    external fun radioQueuedMs(): Int
 
     // the loop player (native/src/loops.rs, LoopsView.kt)
     /** A sound into [slot]: [data] interleaved by [channels] at [rate], cut at 30 s. Its length (s), or -1. */
     external fun loopLoad(slot: Int, data: FloatArray, channels: Int, rate: Int): Float
     external fun loopClear(slot: Int)
     /** dir 0 forward 1 reverse 2 ping-pong; trig 0 clock 1 touch 2 note 3 Start 4 after a slot 5 level; stop 0 now 1 bar 2 end */
-    external fun loopSet(slot: Int, dir: Int, once: Boolean, trig: Int, quant: Int, note: Int, after: Int, levelDb: Float, stop: Int, gain: Float)
+    external fun loopSet(slot: Int, dir: Int, once: Boolean, trig: Int, quant: Int, note: Int, after: Int, levelDb: Float, stop: Int, gain: Float,
+                         afterMin: Int, afterMax: Int, atkMs: Float, decMs: Float, sus: Float, relMs: Float, sync: Int, pan: Float)
+    /** who keeps time (native/src/clock.rs): master 0 auto, 1 the plugged FM-1, 2 the emulated one; emuMode 0 the app's
+     *  tempo into it, 1 its firmware's own clock (its USB cable, from the next start); sendExt: that clock to the plugged FM-1 */
+    external fun setMaster(master: Int, emuMode: Int, sendExt: Boolean)
+    /** the app's transport (the emulated FM-1 master on the app's tempo): Start or Stop */
+    external fun appTransport(play: Boolean)
+    external fun appRunning(): Boolean
+    /** what is due out to the plugged FM-1: pairs [ns, byte] into out; how many pairs */
+    external fun extOutTake(out: LongArray): Int
+    /** the loops' strip balance (-1 .. 1) */
+    external fun setLoopBal(bal: Float)
     /** the slot's button: plays, arms, disarms or stops */
     external fun loopTap(slot: Int)
+    /** the slot plays [factor] times as long as loaded (a tempo followed) and [semis] semitones higher (its length kept): made off the audio thread */
+    external fun loopRender(slot: Int, factor: Double, semis: Double)
+    /** a render is being made for the slot */
+    external fun loopRendering(slot: Int): Boolean
     external fun loopStopAll()
+    /** Réglages › Mon interface: the pad's effects and the loop player may play or not (off: no cost at all) */
+    external fun fxAllow(on: Boolean)
+    external fun loopsAllow(on: Boolean)
     /** the next note heard becomes [slot]'s (-1: stop listening) */
     external fun loopLearn(slot: Int)
     /** out (16) = per slot [state (0 empty 1 ready 2 armed 3 playing 4 stopping), where it plays 0..1, length s, note] */

@@ -66,4 +66,4 @@ asks PANEL 0 when it goes away.
 
 LOOM-8 PANEL MIDI 0.18.2-pm1 speaks an earlier form of this, inside LOOM-8's own commands: `F0 7D 46 4C 30 v F7`
 (PANEL, answered with the state) and `F0 7D 46 4C 31 <41 levels> F7` (LEDS), found by its name and LOOM-8's SB_PING.
-FM1 Mix keeps that for it.
+FM1 Mix keeps that for it. LOOM8-Remote's `panelmidi.c` now answers both forms (protocol 1: HELLO, PANEL, LEDS, and the state pushed once the app has said HELLO).

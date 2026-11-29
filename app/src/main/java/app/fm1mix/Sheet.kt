@@ -183,10 +183,15 @@ class Sheet(private val act: Activity) {
         /** a free view outside the cards (a search field, chips...) */
         fun raw(v: View) { card = null; root.addView(v) }
 
-        private fun texts(t: String, sub: String?, color: Int = INK): LinearLayout = LinearLayout(act).apply {
+        private fun texts(t: String, sub: String?, color: Int = INK, tag: String? = null): LinearLayout = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             addView(TextView(act).apply { text = t; textSize = 16f; setTextColor(color) })
             if (!sub.isNullOrEmpty()) addView(TextView(act).apply { text = sub; textSize = 13f; setTextColor(DIM); setPadding(0, dp(2), 0, 0) })
+            // a pastille: when the setting acts (nothing: at once; "↻ ..." restarts the emulated firmware; "... next opening")
+            if (!tag.isNullOrEmpty()) addView(TextView(act).apply {
+                text = tag; textSize = 11f; setTextColor(AMBER); setPadding(dp(8), dp(2), dp(8), dp(2))
+                background = GradientDrawable().apply { cornerRadius = dpf(10f); setStroke(dp(1), AMBER); setColor(Color.TRANSPARENT) }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
         }
 
         private fun rowOf(left: View, right: View?, onClick: (() -> Unit)?): LinearLayout = LinearLayout(act).apply {
@@ -203,7 +208,7 @@ class Sheet(private val act: Activity) {
         }
 
         /** opens something: its title, what it is set to, a chevron */
-        fun nav(t: String, value: String? = null, sub: String? = null, onClick: () -> Unit) {
+        fun nav(t: String, value: String? = null, sub: String? = null, tag: String? = null, onClick: () -> Unit) {
             val right = LinearLayout(act).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 if (value != null) addView(TextView(act).apply {
@@ -212,18 +217,18 @@ class Sheet(private val act: Activity) {
                 })
                 addView(TextView(act).apply { text = "›"; textSize = 22f; setTextColor(DIM) })
             }
-            add(rowOf(texts(t, sub), right, onClick))
+            add(rowOf(texts(t, sub, INK, tag), right, onClick))
         }
 
         /** one option of a choice: ticked when chosen */
-        fun choice(t: String, sub: String? = null, chosen: Boolean, onClick: () -> Unit) {
+        fun choice(t: String, sub: String? = null, chosen: Boolean, tag: String? = null, onClick: () -> Unit) {
             val tick = TextView(act).apply { text = if (chosen) "✓" else ""; textSize = 18f; setTextColor(AMBER); setPadding(dp(8), 0, dp(4), 0) }
-            add(rowOf(texts(t, sub, if (chosen) AMBER else INK), tick) { onClick(); sheet.refresh() })
+            add(rowOf(texts(t, sub, if (chosen) AMBER else INK, tag), tick) { onClick(); sheet.refresh() })
         }
 
-        fun toggle(t: String, sub: String? = null, on: Boolean, onChange: (Boolean) -> Unit) {
+        fun toggle(t: String, sub: String? = null, on: Boolean, tag: String? = null, onChange: (Boolean) -> Unit) {
             val sw = Switch(act).apply { isChecked = on; setOnCheckedChangeListener { _, v -> onChange(v) } }
-            add(rowOf(texts(t, sub), sw) { sw.isChecked = !sw.isChecked })
+            add(rowOf(texts(t, sub, INK, tag), sw) { sw.isChecked = !sw.isChecked })
         }
 
         /** a value from [min] to [max]; [label] shows it */
@@ -249,8 +254,8 @@ class Sheet(private val act: Activity) {
         }
 
         /** a button-like row; [danger]: in red */
-        fun action(t: String, sub: String? = null, danger: Boolean = false, onClick: () -> Unit) {
-            add(rowOf(texts(t, sub, if (danger) RED else AMBER), null, onClick))
+        fun action(t: String, sub: String? = null, danger: Boolean = false, tag: String? = null, onClick: () -> Unit) {
+            add(rowOf(texts(t, sub, if (danger) RED else AMBER, tag), null, onClick))
         }
 
         /** a line of information (a value shown, nothing to touch) */

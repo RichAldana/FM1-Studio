@@ -1,5 +1,6 @@
 // The pad's effects (fx/: fxengine.cpp with Faust's generated code, and the wrappers of Airwindows, Surge's sst
-// libraries and the Eurorack-derived ones with their vendored sources in fx/third_party) built into the library.
+// libraries and the Eurorack-derived ones with their vendored sources in fx/third_party) built into the library;
+// and the loops' pitch and time stretch (fx/stretch.cpp, Signalsmith Stretch).
 
 /// the Airwindows sources (fx/third_party/airwin2rack/src)
 const AIRWIN: &[&str] = &[
@@ -36,6 +37,7 @@ fn main() {
         .file("fx/airwin.cpp")
         .file("fx/surge.cpp")
         .file("fx/mi.cpp")
+        .file("fx/stretch.cpp")
         .files(AIRWIN.iter().map(|f| format!("fx/third_party/airwin2rack/src/{f}")))
         .files(EURORACK.iter().map(|f| format!("fx/third_party/eurorack/{f}")))
         .files(SURGE.iter().map(|f| format!("fx/third_party/surge/src/common/dsp/effects/chowdsp/{f}")))
@@ -47,6 +49,8 @@ fn main() {
         .include("fx/third_party/sst/sst-effects/include")
         .include("fx/third_party/sst/sst-waveshapers/include")
         .include("fx/third_party/simde")
+        .include("fx/third_party/signalsmith/stretch")
+        .include("fx/third_party/signalsmith/linear/include")
         .include("fx/third_party/surge/shim")
         .include("fx/third_party/surge/src/common")
         .include("fx/third_party/surge/src/common/dsp")

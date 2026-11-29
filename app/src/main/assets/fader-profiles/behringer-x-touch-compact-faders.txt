@@ -1,0 +1,4 @@
+fm1mix-faders 1
+Behringer X-Touch Compact - faders
+1:1:0:0|2:1:0:0|3:1:0:0|4:1:0:0|5:1:0:0|6:1:0:0|7:1:0:0|8:1:0:0
+source: QLC+ (Apache-2.0) Behringer-X-Touch-Compact.qxi, Fader 1A-8A = CC 1-8; to check on the device: layer A, channel 1

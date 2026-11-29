@@ -18,6 +18,406 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
         |-- MIDI (horloge) -> MidiManager -> MIDI IN émulé (Chordism)
                                            +-> AudioTrack <- mixage <- sortie de l'émulateur
 
+## v0.50.1 : les firmwares apportés restent sur le téléphone
+
+- Un firmware `.fwsc` apporté de l'extérieur (pour l'émulé **ou pour flasher**) est gardé sur le téléphone avec ceux du
+  Hub : il apparaît dans la liste des firmwares (sous « Tous » et « Sur le téléphone », trouvé par la recherche) avec
+  « Lancer », et sa page permet de le lancer dans l'émulé, de le flasher ou de le retirer du téléphone.
+- Dans le gestionnaire, à l'étape 1 du flashage, un groupe « Tes fichiers » les propose ; un fichier choisi avec
+  « Un fichier… » y est gardé aussi (avant, il disparaissait après le flashage).
+- Dans la banque, une page **Importés** (Documents/FM1 Mix/Firmwares/Importes) les garde même si l'app est réinstallée,
+  avec de quoi les flasher.
+
+## v0.50 : Mon interface (garder les fonctions qui servent, voir ce qu'elles pèsent)
+
+- **Réglages › Mon interface › Composer mon interface** (après la section Machine, où se trouve « Mesurer »). On
+  coche les fonctions qu'on garde : effets du pad, boucles, Motion, enregistreur, radio web, limiteur ; on y ajoute la
+  latence basse, l'horloge de l'émulé et, pour l'enregistreur, un fichier ou quatre. À chaque case, **l'estimation se
+  recalcule avant tout chargement** : retard du son (le plafond du mode), part d'un cœur que prend le fil audio, charge
+  de l'émulateur et verdict vert/orange/rouge d'après la dernière mesure du téléphone.
+- Trois choix types (jeu minimal, jeu avec boucles et effets, toutes les fonctions) et **trois compositions à soi** au
+  plus (enregistrer, mettre à jour, renommer, supprimer).
+- **Ce qui est retiré l'est vraiment** : le moteur ne fait plus les effets ni les boucles (`fx::set_allowed`,
+  `loops::set_allowed` : aucun travail, aucun son), la radio s'arrête, Motion s'arrête, l'enregistreur est refusé (et son
+  bouton disparaît), le limiteur se coupe. Les **pages** (Effets, Motion, Boucles, Enregistreur) disparaissent à la
+  prochaine ouverture de l'app, comme le bandeau et les faders.
+- **Les poids sont mesurés** (`native/examples/function_cost.rs`, `docs/AUDIT-son-latence.md` §10), firmware réel,
+  deux cœurs : fil audio de base 0,6 % d'un cœur ; un effet 0,3 à 3 % (grande réverbe 1,5 %, « greyhole » 3 %), jusqu'à 7 % avec
+  un effet sur chacune des quatre boucles ; boucles 0,3 % ; enregistreur 0,5 à 0,7 % ; radio ≈ 0,1 % ; limiteur ≈ 0,1 % ;
+  FM-1 branché 0,3 %. **Aucune fonction n'ajoute de retard au son lui-même** (réponse à une impulsion en moins de 1 ms ;
+  le pitch et l'arrêt cassette traitent le son avec ≈ 45 ms, c'est l'effet voulu).
+- **Ce qu'il ne dit pas** : l'effet d'une fonction sur la file apprise (le retard entre l'émulé et le FM-1) n'a pas pu
+  être chiffré sur ordinateur, le bruit d'une mesure à l'autre (20, 20 puis 32 ms pour le même cas) étant plus grand que
+  l'effet. L'écran annonce donc le plafond du mode (20/25 ms ou 50/60 ms) et la charge, pas un gain inventé ; retirer des
+  fonctions libère le processeur, donc laisse l'app garder des files courtes. C'est « Mesurer » sur le téléphone qui dira
+  le gain réel : avant et après.
+
+## v0.49 : moins de latence (sortie téléphone 48 kHz, files apprises)
+
+- **Sortie téléphone par AAudio, à la fréquence du téléphone** (48 kHz sur la plupart) : le mix en 44,1 kHz est
+  rééchantillonné par l'app (la sinc de la 0.48) dans le rappel d'AAudio, en mode faible latence, exclusif (MMAP)
+  quand le téléphone l'offre, deux rafales de tampon (une de plus à chaque coupure, jusqu'à 8). Rouvert tout seul
+  quand la sortie change (casque branché, Bluetooth) ou meurt. `native/src/out.rs`. **La sortie vers le FM-1 reste
+  l'AudioTrack en 44,1 kHz**, la seule fréquence qu'il prend. Si AAudio refuse de s'ouvrir, l'AudioTrack joue sur le
+  téléphone (le rapport de Mesurer le dit).
+- **FM-1 branché** : le pilote de l'app lit des paquets USB de 2 ms (8 avant) ; sa file **apprend** en 6 s à quel
+  point l'arrivée est irrégulière, et ne garde que ça plus une marge (2 ms en latence basse, 6 ms sinon ; au moins
+  4 ou 8 ms), sous le réglage qui devient un plafond. Une coupure remet 3 ms pour de bon. Le décalage d'alignement
+  s'ajoute par-dessus et n'est jamais « appris ».
+- **File de l'émulé apprise** de la même façon (8 s, après 2 s de démarrage) : marge 4 ms en latence basse (au moins
+  8 ms), 10 ms sinon (au moins 20 ms). Une coupure remet 2 ms pour de bon (et les 4 ms passagères de la 0.48).
+- Essai sur ordinateur avec Chordism (`tests/latency_learn.rs`) : file de l'émulé 50 → 20 ms, file du FM-1 60 → 9 ms,
+  sans coupure. Sur le téléphone, c'est Mesurer qui dira (le rapport donne la sortie, AAudio ou non, et les files
+  apprises).
+- Toutes les idées de latence sont dans `TODO.md` (section M).
+
+## v0.48 : son plus propre (audit son et latence, pistes 2, 3, 7, 8)
+
+- **Le FM-1 branché** est relu à l'horloge du téléphone par une sinc fenêtrée (32 points) au lieu d'une cubique : sur
+  une note de 10 kHz, ce qui n'est pas la note passe de −26 dB à −105 dB (mesuré sur ordinateur). Le format reçu du
+  FM-1 (44,1 kHz, 16 bits, lu par le pilote de l'app) ne change pas ; 0,4 ms de plus dans la file.
+- **L'enregistrement en 48 kHz** et **la radio web** passent par le même rééchantillonneur. La radio est désormais
+  rééchantillonnée dans le code natif (`radio::push_at`) et plus par des segments droits en Kotlin : de −22 à −92 dB
+  à 10 kHz, et le repliement ne touche plus que l'extrême aigu (au-dessus de 20,6 kHz).
+- **Dither TPDF** à l'arrondi en 16 bits (sortie et fichiers 16 bits), seulement pour les échantillons qui tombent
+  entre deux pas : les fins de réverbération et les fondus restent sans distorsion ; un son joué tel quel reste exact.
+- **La file de l'émulé redescend** : après des coupures, elle grandissait de 4 ms à chaque fois (jusqu'à +40 ms) sans
+  jamais revenir ; elle rend maintenant 1 ms toutes les 10 s sans coupure.
+- Détail et chiffres : `docs/AUDIT-son-latence.md` (§8).
+
+## v0.47 : profils de contrôleurs fournis (lot C, version petite)
+
+- **11 profils de faders prêts**, copiés une fois dans « Profils de faders » au premier lancement (on peut les charger,
+  les lier à un firmware, les supprimer ; un profil supprimé ne revient pas) : KORG nanoKONTROL2 (faders, potards),
+  Novation Launch Control XL (faders, potards rangée A), Behringer X-Touch Compact (faders), Behringer BCF2000
+  (faders), Akai APC mini (faders), M-VAVE SMC-PAD (potards), KORG nanoPAD2 (pavé XY), Arturia MiniLab 3 (encodeurs,
+  faders). Fichiers : `app/src/main/assets/fader-profiles/`, écrits par `tools/gen_fader_profiles.py`.
+- **Arturia MiniLab 3 reconnu par son nom** (profil de clavier `arturia-minilab-3.json`) : les 8 encodeurs pilotent
+  KNOB1-4, SELECT, PRESETS, ALGORITHM, MASTER ; les touches jouent les touches du panneau.
+- **Sources** : les numéros de CC viennent des profils de contrôleurs de QLC+ (Apache-2.0) pour les 9 premiers, et du
+  tableau MIDI qu'Arturia publie pour le MiniLab 3. Aucun fichier n'est repris tel quel. QLC+ ne dit pas sur quel canal
+  MIDI un contrôleur envoie : le canal 1 (réglage d'usine) est supposé et se change fader par fader.
+- **Écartés** : le M-VAVE SMC-Mixer (ses faders envoient du pitch bend, que le panneau ne sait pas lire) ; les
+  claviers Launchkey Mini MK3 et MPK mini Plus (leurs notices officielles ne donnent pas les réglages d'usine).
+- Crédit ajouté dans « À propos et licences ».
+
+## v0.46 : transposer et étirer les boucles (lot D2)
+
+- **Réglages d'une boucle › Hauteur** : de −12 à +12 demi-tons et ±50 centièmes. La boucle garde sa durée et reste
+  calée sur l'horloge.
+- **Suivre le tempo** (par boucle) : la boucle s'allonge ou se raccourcit pour tomber sur le tempo du master de l'app,
+  sans changer de hauteur. Son tempo d'origine est deviné de sa longueur (le nombre de mesures qui la met au plus près de
+  120 BPM) ou choisi (1 à 16 mesures, ou tapé). Elle sonne le mieux entre ×0,75 et ×1,5 ; elle va de ×0,5 à ×2.
+- Calculé une fois à chaque changement, hors du fil audio : pendant le jeu, rien de plus pour le processeur. La rangée
+  de la boucle dit « calcul… », puis son repère (`+3`, `≈128`). Le projet garde le son d'origine et les réglages.
+- Moteur : **Signalsmith Stretch** et Signalsmith Linear (MIT, `native/fx/third_party/signalsmith`), dans
+  `native/fx/stretch.cpp` ; la boucle reste une boucle (sa fin rejoint son début sans clic).
+
+*English: a loop's pitch (semitones and cents, its length kept) and tempo following (stretched, its pitch kept), rendered off the audio thread with Signalsmith Stretch (MIT).*
+
+## v0.45 : l'oscilloscope et le dessin de courbe (effets)
+
+- **Écran des effets** : en bas, à gauche des deux rangées (le type de l'effet au-dessus, l'effet en dessous), un
+  **oscilloscope** montre la position du pad se dessiner en direct sur les deux dernières mesures : Y en ambre, X en
+  pâle, en vert quand c'est un pattern qui joue.
+- **Un tap sur l'oscilloscope : dessiner une courbe** au doigt, sur une grille qui suit le nombre de mesures (1, 2, 4,
+  8). Grille libre ou aux pas (1/16, 1/8, 1/4), formes de départ (sinus, triangle, rampes, carré, hasard, plat), ou
+  repartir d'un pattern existant. La courbe règle Y (combien) ou X (quoi) ; l'autre axe reste où on le met.
+- **Envoyer sur A B C D** : la courbe devient ce pattern et joue à la prochaine mesure ; elle entre dans une CHAÎNE comme
+  un geste enregistré (endroit, envers, ping-pong) et se garde dans le projet.
+
+*English: the effects page gets a live scope beside its two rows; a tap on it opens a curve drawn with a finger over 1-8 bars, sent to pattern A-D.*
+
+## v0.44 : profils de session
+
+- **Réglages › Session › Profils de session** : trois profils types (jeu en direct à latence minimale, équilibré, studio
+  avec toutes les fonctions) et jusqu'à trois profils à toi (« Enregistrer les réglages actuels »).
+- Un profil règle ensemble : la latence basse, l'horloge de l'émulé, l'aide du processeur, le limiteur, la surveillance de
+  la charge et ce que l'enregistreur prend.
+- Avant de charger un profil, l'app dit ce que ça change : le retard du son (connu : 50 et 60 ms, ou 20 et 25 ms en
+  latence basse), la charge de l'émulateur et un verdict vert / orange / rouge, estimés de ta dernière mesure sur ce
+  téléphone. Sans mesure, elle le dit au lieu d'inventer un chiffre.
+
+*English: three ready-made session profiles and three of your own (low latency, clock, CPU help, limiter, load watch, recorder sources), with what loading one changes shown first.*
+
+## v0.43 : le découpeur comme l'écran Passage
+
+- L'écran du découpeur est dessiné comme l'écran Passage des boucles : le fichier entier en haut avec une fenêtre qu'on
+  glisse (chips « Vue » : tout, 30 s, 10 s, 4 s, 1 s), la fenêtre en grand avec les lignes de mesure, les attaques
+  (triangles bleus) et les repères comme des poignées qu'on tire ; un morceau touché s'écoute, un appui long le garde ou
+  l'écarte.
+- Début, morceau et fin du morceau choisi, avec ◀ ▶ de 10 ms ; chips Attaques, TAP, Grille, Parts, Effacer ; l'aimant
+  (les repères se posent sur l'attaque la plus proche, ou non) ; écouter tout, ou le morceau.
+- Le bouton **Menu** : ouvrir un enregistrement, sensibilité des attaques, export WAV (morceaux, boucle, niveau commun),
+  envoi au FM-1 (gelé tant qu'il n'est pas testé).
+
+*English: the slicer is drawn like the loop player's passage screen; the rest is in its Menu.*
+
+## v0.42 : la radio web
+
+- **Réglages › Radio web** : choisir une station (les plus écoutées de ton pays, tirées du répertoire radio-browser.info,
+  ou une courte liste de secours dans l'app, ou une adresse de flux à toi), puis ▶ Écouter. La radio passe dans le mix :
+  tu l'entends avec le reste, et elle a son volume.
+- **Enregistreur › Contenu › La radio web** : un fichier « nom - radio » avec la radio seule, aligné sur les autres.
+  Le mix la contient aussi. Elle ne s'enregistre que si elle joue.
+- MP3 et AAC (Icecast, Shoutcast). Pas les flux Ogg ni HLS. Elle se reconnecte trois fois si le flux est coupé.
+- L'app autorise maintenant les flux en `http://` (beaucoup de radios n'ont pas d'adresse https).
+- Droits d'auteur : échantillonner de la musique diffusée est ta responsabilité ; un point à faire confirmer par un humain.
+
+*English: Settings › Web radio plays an MP3/AAC stream into the mix (country's most listened stations from radio-browser.info, a built-in list, or your own address); the recorder can take it as a file of its own.*
+
+## v0.41 : lot A (boucles, slicer, M-VAVE, profil de contrôleur)
+
+- **Départ des boucles** : un **appui long sur le numéro** d'une boucle au repos ouvre son départ (sans l'armer) :
+  horloge (temps, mesure, 2, 4, ou **un nombre de mesures** de 1 à 16), au toucher, **sur une note MIDI** (toutes, une
+  précise, ou apprise en la jouant), au Start du FM-1, après une autre boucle, ou **au seuil du son du FM-1**. Les mêmes
+  choix sont dans les réglages de la boucle. Note et seuil sont gardés dans les projets. Une boucle au repos agit
+  maintenant au relâchement du doigt (pour que l'appui long ne l'arme pas) ; celle qui joue s'arrête toujours au toucher.
+- **Slicer** : « ✂ Découpeur » sur la page Enregistreur ; le bouton de la barre du haut est retiré.
+- **Remettre à l'identique** (0.41.1) : chaque firmware écrit est rangé dans Sauvegardes (« Flasher ce paquet… »). Avant
+  un flashage, la page de vérification dit si le firmware actuel du FM-1 est déjà dans la banque ; sinon, « Garder le
+  fichier de son firmware actuel… » le range (un FM-1 ne rend pas son firmware, seulement ses données).
+- **Profil de contrôleur dans le projet** : le profil et le mode MIDI s'enregistrent avec le projet ; à l'ouverture, si le
+  firmware a le sien et qu'ils diffèrent, une fenêtre demande lequel garder.
+
+*English: loops start from a long press on their number (clock, any number of bars, touch, MIDI note learned or
+chosen, Start, after another loop, FM-1 level); the slicer moves to the Recorder page; each flashed firmware is kept in the bank, and the FM-1's current one can be added before a flash; the controller profile is kept in projects.*
+
+## v0.40 : sources de l'enregistreur, test de faisabilité en direct, LOOM8-Remote
+
+- **Sources de l'enregistreur** (Réglages › Enregistreur › Contenu) : le mix, l'émulé, le FM-1 branché, les boucles,
+  chacun à cocher ; **un fichier par source cochée**, alignés au même instant (« nom - mix », « nom - émulé »,
+  « nom - FM-1 », « nom - boucles » ; le mix seul garde le nom tel quel). Le moteur (`recorder.rs`, `Source::Loops`)
+  reçoit maintenant la tranche des boucles telle qu'elle joue. L'ancien réglage « Deux pistes » devient émulé + FM-1.
+- **Test de faisabilité en direct** (`Feasibility.Live`) : plus un essai au démarrage seulement. Toutes les 5 s l'app juge
+  la charge réelle (émulateur et fil audio en part d'un cœur, coupures du son de la dernière minute, chaleur et marge
+  thermique d'Android, cœurs rapides) avec des **limites communes à tous les téléphones**, sans réglage propre au tien.
+  Le verdict monte après deux fenêtres (tout de suite si le son coupe) et ne redescend qu'après une demi-minute de calme ;
+  il est dit quand il change, avec l'**horloge conseillée** (la plus haute qui laisse l'émulateur sous 54 % d'un cœur).
+  Réglages › Machine › Mesurer montre la charge en ce moment, le verdict et l'horloge conseillée.
+- **LOOM8-Remote** : `panelmidi.c` parle aussi le protocole PANEL MIDI commun (patch livré à part, `loom8-remote-maj.zip` ;
+  l'app FM1 Mix le gérait déjà).
+
+*English: recorder sources (mix, emulated, plugged FM-1, loops: one file per ticked source); the feasibility test now runs
+live with phone-independent limits, hysteresis and an advised clock; LOOM8-Remote's firmware patch for the common PANEL
+MIDI protocol.*
+
+## v0.39 : bandeau de pads, logo, crédits
+
+- **Bandeau du bas** (`PadsView.kt`, Réglages › MIDI › Bandeau du bas) : Piano, Pads ou Les deux (deux pages). 16 pads en
+  deux rangées de huit, numérotés de 1 à 16 en quatre groupes de quatre ; le premier de chaque groupe a un contour ambre.
+  Un pad appuie une touche du panneau (le pad 1 la première, réglable) : sur un firmware dont le séquenceur prend ses pas
+  sur les touches, ce sont les pas. Le doigt plus bas sur le pad joue plus fort ; les touches pressées sur le FM-1 branché
+  allument les pads. Prend effet à la prochaine ouverture de l'app.
+- **Logo** : trois propositions originales dans `docs/logo/` (`propositions.png`), la A en service (icône adaptative, aussi
+  monochrome). `make_logos.py` les dessine (glyphes tracés, pas de police, rien de Roland).
+- **À propos** : section « Crédits et inspirations » (RichAldana, RemoteFM1, Felucca, Harbor) et liens du dépôt.
+- `TESTS-A-FAIRE.md` classé par priorité (P1 rapports, P2 FM-1 réel, P3 séance, P4 confort).
+
+*English: the bottom strip can show piano, 16 numbered pads (groups of four, pressing the panel's keys) or both; three
+original logo proposals (A in use); credits section; the to-test list sorted by priority.*
+
+## v0.38 : le test de faisabilité
+
+Lot 6, étape 3 (`Feasibility.kt`).
+
+- **À chaque démarrage d'un firmware**, sans rien montrer : 2,5 s après le démarrage, l'app mesure 4 s (l'émulateur, le
+  fil audio, les coupures du son), regarde la chaleur du téléphone et ses cœurs rapides, et donne son verdict sous la
+  barre : **VERT** (jouable), **ORANGE** (à risque) ou **ROUGE** (très risqué), avec ses raisons.
+- Elle retient au passage ce que coûte l'émulateur par MHz, pour chaque firmware.
+- **Avant de charger un autre firmware** : si ce qu'elle a mesuré le dit orange ou rouge (à son horloge), elle demande ;
+  « Charger quand même » reste possible, même en rouge. Vert, ou jamais mesuré : il se charge tout de suite.
+- **Réglages › Machine › Mesurer** montre le verdict de la session, une **estimation avec un deuxième émulateur**, les
+  cœurs rapides, et un réglage pour couper le test.
+- Les seuils (60 % et 85 % d'un cœur par fil ; un cœur rapide par fil lourd ; la chaleur d'Android) sont une première
+  estimation, à régler avec les rapports du téléphone.
+
+*English: lot 6 step 3: a hidden feasibility check a few seconds after each firmware start (green / orange / red with
+reasons), a warning before loading a firmware that looks too heavy (load anyway is allowed), and a second-emulator
+estimate on the Measure page.*
+
+## v0.37 : le modèle des sources et le set-up
+
+Lot 6, étape 2 : la fondation des sources multiples, sans rien changer à l'usage (`Sources.kt`).
+
+- **Une liste de sources** : l'émulé, le FM-1 branché, les boucles. Les sources multiples (jusqu'à 4 FM-1) seront la
+  même liste, plus longue.
+- **Le FM-1 branché est retenu** : son identité USB (fabricant, produit, nom donné par le firmware, numéro de série quand
+  Android le donne, place sur le bus), relevée toutes les 3 secondes sans rien demander.
+- **Le set-up** : les sources, leurs noms, et les rôles (qui donne le tempo, où va le mix, qui prête son panneau). Il
+  est gardé dans l'app et **dans chaque projet** ; à l'ouverture d'un projet, ses rôles reviennent (tempo, sortie), et
+  un message dit si son FM-1 n'est pas celui qui est branché.
+- **Réglages › Sources et set-up** : les sources et ce que l'app sait de chacune, les rôles ; **Enregistrer**,
+  **Charger** (Documents/FM1 Mix/Set-ups, fichiers `.fm1setup`) et **Oublier** le set-up.
+- Le volume, l'EQ et la balance de chaque source restent dans le Mixeur (et dans les projets, comme avant).
+
+*English: lot 6 step 2: one list of sources (emulated, plugged FM-1, loops), the plugged FM-1's USB identity kept, and a
+set-up (sources, names, roles) kept in the app and each project, saved/loaded/forgotten from Settings › Sources.*
+
+## v0.36 : mesurer le coût des fonctions
+
+Réglages › Machine › **Mesurer le coût des fonctions** (début du lot 6 : la base du test de faisabilité d'un deuxième
+émulateur).
+
+- **Mesurer pendant 10 s** : pendant que tu joues, l'app chronomètre chaque étape du son : l'émulateur (son propre fil),
+  et dans le fil audio le mixeur et les EQ, le lecteur de boucles, l'effet de chaque piste (TOUT, ÉMU, FM-1, chaque
+  boucle), le limiteur, l'enregistreur. Chaque chiffre est la part d'un cœur du processeur (au-delà de 100 %, le son
+  craque). Avec les latences : la sortie du téléphone (d'après son horodatage), la file du son émulé, celle du FM-1
+  branché. Le rapport dit aussi le téléphone, ses cœurs et ce qui jouait ; il se copie.
+- **Banc d'essai des effets** : chaque effet seul, une seconde de son, le doigt au milieu du pad ; sur ses propres
+  commandes, donc sans toucher aux effets qui jouent. Sur l'ordinateur, tous coûtent moins de 5 % d'un cœur ; le
+  téléphone sera plus lent.
+- La dernière mesure est gardée, pour le futur test de faisabilité.
+
+*English: Settings › Machine › Measure what each function costs: a 10 s live measure (emulator thread, each audio stage
+and each track's effect, as a share of one core; output and queue latencies) and a bench of every effect alone; a
+report to copy.*
+
+## v0.35.2 : raccourci des profils en haut du panneau de faders
+
+Une bande en haut de la page Faders montre le profil en cours (le dernier chargé ou enregistré) : un tap ouvre la liste,
+un tap sur un profil le charge. « Enregistrer le panneau actuel… » et « Gérer les profils… » y sont aussi.
+
+*English: a strip at the top of the faders page shows the current profile; a tap lists the profiles, a tap loads one.*
+
+## v0.35.1 : profils de faders
+
+Réglages › MIDI › **Profils de faders** : enregistrer le panneau actuel sous un nom, ouvrir un profil (de l'app, ou un
+fichier reçu), le charger, l'**envoyer** (texte `.txt`), le supprimer. Un profil garde, pour chaque fader, son CC, son
+canal, son origine et sa position. **Lié à un firmware**, il est chargé à chaque ouverture de ce firmware. À l'ouverture
+d'un projet qui a ses faders sur un firmware lié à un autre profil, une fenêtre demande lequel garder.
+
+*English: named faders profiles (save, open, send, delete), linkable to a firmware; opening a project asks which to keep.*
+
+## v0.35 : panneau de faders
+
+Réglages › MIDI › « Panneau de faders en bas » ajoute une page au bas de l'écran (après Clavier et Mixeur) : **huit
+faders** à l'écran, pris à la prochaine ouverture de l'app.
+
+- Un fader envoie son **CC** à l'entrée MIDI du firmware émulé, quel que soit le réglage « Ce que fait le MIDI reçu ».
+- **Attribuer** : un doigt tenu immobile **1,5 s** sur un fader ouvre ses réglages : CC, canal, valeur d'origine, ou
+  « bouger un fader du contrôleur branché » (l'app prend son CC et son canal).
+- **Double tap** : le fader revient à sa valeur d'origine (0 d'office).
+- Un fader d'un **contrôleur branché** qui a le même CC et le même canal bouge le fader à l'écran, et son message
+  n'arrive au firmware que par ce chemin (pas deux fois).
+- Les faders sont gardés dans l'app et dans les projets.
+- Pas encore : enregistrer et ouvrir des profils de faders nommés, les exporter, les lier à un firmware (voir TODO.md).
+
+*English: a faders panel (eight on-screen faders, a bottom page): each sends a CC to the firmware's MIDI IN; hold 1.5 s to
+assign (or move a controller's fader), double tap to reset; plugged controllers' faders move them; kept in projects.*
+
+## v0.34 : claviers MIDI reconnus tout seuls, ou appris
+
+- **Reconnaissance par le nom :** quand un clavier MIDI est branché (ou que l'app démarre avec lui), l'app compare son
+  nom à celui des profils (champ `device`, et `match` pour d'autres graphies ; majuscules et espaces sans importance,
+  le nom le plus long l'emporte). Si un profil existe (MPK mini 3 d'office, et tous ceux que tu apprends), il est
+  choisi et mis en service ; un message le dit. Un FM-1 n'est pas concerné (son chemin reste PANEL MIDI). Réglable :
+  Réglages › MIDI › « Reconnaître les claviers tout seul ».
+- **Clavier inconnu :** un message le signale une fois, et renvoie vers l'apprentissage.
+- **Apprendre un clavier** (Réglages › MIDI) : on choisit une fonction du panneau (14 boutons, 8 potards), on touche le
+  contrôle voulu du clavier, et l'app note la note ou le CC (et le canal). Quatre façons de lire les potards (normaux
+  ou sans fin, en trois codages). « Enregistrer et utiliser » écrit le profil (`profiles/appris-….json`), le met en
+  service, et il sera reconnu à chaque branchement. Les touches du clavier jouent les touches du panneau d'office.
+- Vérifié sur l'ordinateur (`tools/midi_check/check.sh`) : choix du profil par le nom, lecture des messages MIDI, et
+  le profil écrit est relu par le moteur (fm1-map) comme les profils fournis.
+
+*English: keyboards are recognised on their own by name (profile's `device` / `match`), else taught: pick a panel
+function, touch the control, save; the profile is then recognised each time.*
+
+## v0.33 : chaîne de patterns d'effet
+
+Sur la page Effets, le bouton **CHAÎNE** (à côté de la durée, avant A B C D) écrit une suite de patterns de mouvement :
+
+1. Appuie sur CHAÎNE : un cadre s'ouvre en haut du pad, le pad reste jouable en dessous.
+2. Touche les patterns dans l'ordre. Chaque touche ajoute un pas ; le même pattern deux fois de suite fait « ×2 ». Un
+   pattern vide est refusé.
+3. La chaîne s'écrit dans le cadre (par exemple `A ×2 → B ← → C ↔`). Un tap sur un pas le choisit : − et + changent
+   ses répétitions (1 à 16), le bouton de sens passe de **→ endroit** à **← envers** puis **↔ ping-pong** (aller puis
+   retour). ⌫ retire une répétition du dernier pas, puis le pas.
+4. En bas : la lecture (**∞ boucle**, ou 1, 2, 3, 4, 8 fois), Vider, Annuler.
+5. **LANCER** : la chaîne part sur la mesure suivante. Rien ne joue avant.
+
+Pendant la lecture, la chaîne s'affiche en haut du pad, le pas en cours en vert, avec le tour en cours. CHAÎNE la
+rouvre : les changements faits pendant qu'elle joue (**APPLIQUER**) prennent effet au pas suivant ; une chaîne vidée
+puis **ARRÊTER** l'arrête à la mesure. Toucher un pattern hors écriture, ou le STOP général, arrête aussi la chaîne. La
+chaîne est gardée dans le projet. Chaque pas finit sur une mesure ; le ping-pong dure deux fois le pattern. En sens
+inverse, les encodeurs enregistrés tournent à l'envers, donc chaque passage finit là où il a commencé.
+
+Vérifié sur l'ordinateur par `tools/motion_check/check.sh` : ordre, répétitions, envers, ping-pong, départ sur la
+mesure, changement en cours de lecture, arrêt, encodeurs.
+
+*English: the CHAIN button on the effects page writes a chain of motion patterns (steps with repeats and a direction:
+forward, backward, ping-pong), shown on the pad, launched on the next bar, looped or played N times, kept in the project.*
+
+## v0.32 : stutter, retour à l'origine, effet suivant
+
+- **Stutter** (type Glitch) : au toucher, la dernière tranche du son (1/4 à 1/64 de temps, sur la grille) est rejouée en
+  boucle. Y monte : les répétitions s'accélèrent, puis sont hachées.
+- **Retour à l'origine** (Réglages › Effets) : quand on lève le doigt, les réglages reviennent selon l'effet (comme
+  avant), tout de suite, ou trois fois plus lentement.
+- **Changer d'effet** : la position du pad était déjà gardée ; un effet tenu par HOLD continue maintenant avec le
+  suivant, sans se couper.
+
+*English: new Stutter effect (Glitch); Settings › Effects › Return to rest (as the effect says / at once / slow); an
+effect held by HOLD carries over to the next one chosen.*
+
+## v0.31.1 : les quatre horloges au même niveau
+
+Réglages › Tempo propose maintenant quatre choix côte à côte : **Auto**, **L'app** (elle donne le tempo et l'envoie à
+l'émulé), **L'émulé (son firmware)** (l'app suit l'horloge que le firmware émulé envoie selon son propre réglage) et
+**Le FM-1 branché**. Avant, « L'app » était cachée dans un sous-choix de « L'émulé ». « Il suit l'horloge choisie »
+envoie l'horloge au FM-1 branché, que ce soit celle de l'app ou celle de l'émulé.
+
+*English: Settings › Tempo now lists four clock choices side by side: Auto, The app, The emulated one (its firmware), The plugged FM-1.*
+
+## v0.31 : qui donne le tempo, horloge par boucle, panoramique
+- **Réglages › Qui donne le tempo** : Auto (comme avant), le FM-1 branché, ou l'émulé. L'émulé prend son tempo de
+  l'app (TAP ou curseur, ▶ / ■ sur la page des boucles) ou de son firmware (s'il envoie son horloge : LOOM-8 avec
+  CLOCK = SEND). En option, le FM-1 branché suit l'émulé.
+- **Chaque boucle** choisit l'horloge qu'elle suit : le master de l'app, le FM-1 branché ou l'émulé.
+- **Panoramique** : balance de la tranche des boucles, et panoramique de chaque boucle.
+
+### What's new in 0.31 (English)
+Settings › Who keeps time: auto, the plugged FM-1, or the emulated one (its tempo from the app, with ▶/■ on the loops
+page, or from its firmware's own clock over its USB). Optionally the plugged FM-1 follows the emulated one. Each loop
+picks the clock it follows. Loops strip balance and per-loop pan.
+
+## v0.30 : enregistrement armé, boucles armées, ADSR, random et glitch
+- **Enregistreur** : le ● arme l'enregistrement. Il part à la prochaine mesure si quelque chose joue (horloge MIDI,
+  boucle), sinon à la première note. Choix du nombre de mesures (∞, 1, 2, 4, 8, 16) sur la page ; il s'arrête pile sur la
+  mesure. Un deuxième appui pendant l'attente annule.
+- **Boucles** : départ « Au Start du FM-1 » ou « Après une autre boucle » (après N lectures, N tiré au hasard entre deux
+  nombres), dans les réglages de la boucle ; une enveloppe ADSR par boucle (départ et arrêt) ; modes **random**
+  (tranches dans un ordre au hasard) et **glitch** (répétitions, sauts, retournements), puce ✦ sur la boucle.
+
+### What's new in 0.30 (English)
+Armed recording (starts on the next bar when anything moves, else on the first note; length in bars or open);
+loops can start on the FM-1's Start or after another loop has played N times (N drawn between two numbers); per-loop
+ADSR at start and stop; random-slice and glitch playback modes.
+
+## v0.29.4 : le granulaire s'entend, les potards suivent le rythme tourné
+- Texture : plus de bande muette sur le pad (le réglage DENSITY tombait dans la zone sans grain) ; présente partout.
+- Texture et Boucle granulaire : le doigt seul joue en direct ; **HOLD** (bouton ou deuxième doigt) fige le son.
+- HOLD allumé avec un deuxième doigt garde l'effet quand le premier se lève.
+- Potards : les crans reçus en paquet sont rejoués au rythme où ils ont été tournés (moins de sauts sur les firmwares qui
+  accélèrent) ; « tous les encodeurs » coché d'office dans Réglages › Potards.
+
+### What's new in 0.29.4 (English)
+The granular texture no longer has a silent band (its DENSITY sat in Clouds' no-grain zone); the finger plays the
+granular effects live and HOLD freezes them; HOLD turned on with a second finger now keeps the effect; encoder detents
+that arrive bunched are replayed at the pace they were turned; "every encoder" is on by default for the knob speed.
+
+## v0.29.3 : lot 1, petits correctifs
+- Firmware importé : copié dans la liste de l'app (suffixe -2, -3… si le nom existe) et gardé dans Documents/FM1 Mix/Firmwares/Importes.
+- Boucles : croix rouge pour supprimer ; poignées du découpage décalées sous la forme d'onde.
+- Pages du milieu : FM-1, Effets, Motion, Boucles, Enregistreur.
+- Bouton STOP général (carré, barre du haut) : arrête les boucles, les motions et l'enregistrement en cours.
+- Messages d'info : en haut, sur la ligne de diagnostic, au lieu du bas de l'écran.
+- Double tap sur un potard de l'égaliseur : retour à 0 (déjà en place).
+
+### What's new in 0.29.3 (English)
+Imported firmwares now appear in the list (name suffix if it exists); delete cross on loops; slicing handles moved down; new middle-page order; a general STOP button (loops, motions, recording in progress); info messages shown on the top status line instead of toasts.
+
 ## v0.29.2 : PANEL MIDI avec Skiff (Skiff-Remote), et tout firmware qui parle le protocole commun
 ### What's new since 0.28 (English)
 
@@ -297,7 +697,7 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
 - **Clavier** : les noms des notes suivent l'octave. L'app compte OCT - et OCT + (touchés à l'écran, ou sur le FM-1 en
   PANEL MIDI), de -4 à +4, gardé par firmware. Réglages > Clavier : notes **aucune**, **les do** (C4, C5…, par défaut)
   ou **toutes** ; et l'octave à recaler si le firmware en change autrement.
-- `EN-SUSPENS.md` : la liste des sujets en attente.
+- `TODO.md` : la to-do list (ce qui reste à faire, classé par thème et par priorité).
 
 ## v0.17.3 : correctif de compilation
 - 0.17.2 ne se compilait pas (`pthread_atfork` introuvable) : le chemin ajouté en 0.17.1 vers le dossier C++ du NDK
@@ -589,3 +989,32 @@ téléphone (autoriser les sources inconnues). Non testé : si le build échoue,
   encore d'apprentissage MIDI (fm1-map le permet : à exposer). Si ton FM-1 envoie ses boutons sur d'autres
   canaux ou CC que ceux de la doc, édite le profil JSON.
 - RemoteFM1 évolue vite (les versions 0.2.x et 0.3.x diffèrent) : relis `docs/PROTOCOL.md` de ta version.
+
+## v0.51 — Réglages remaniés
+- Racine courte, par groupes : Firmwares (émulé, FM-1) · Projets · Son (Sortie, Mixeur et EQ, Enregistreur) · Jeu (Contrôleurs MIDI, Sources et tempo, Gestes) · Performance (Ma session) · Plus loin (Avancé, À propos).
+- « Ma session » fusionne les profils de session et « Mon interface » : 3 sessions types + 3 à toi, et la disposition de l'écran (bandeau, première touche des pads, panneau de faders). Les anciens profils sont convertis une fois en compositions (dans la limite de trois).
+- « Sortie » reçoit l'alignement et le limiteur ; « Enregistreur » réunit contenu et format ; « Avancé » : vitesse de l'émulateur (ex-« Horloge »), aide du processeur, puce flash, Mesurer, diagnostic USB.
+- Pastilles : « ↻ redémarre l'émulé » (vitesse, ADPF, puce flash ; tempo : peut redémarrer) et « à la prochaine ouverture » (bandeau, panneau de faders). Sans pastille : tout de suite.
+
+## v0.51.1 — LOOM8-Remote et Skiff-Remote dans le catalogue
+- Les deux forks (PANEL MIDI) sont connus d'office : ils apparaissent dans « Firmware de l'émulé » et se téléchargent comme les autres.
+- À chaque rafraîchissement de la liste, l'app lit la **dernière release GitHub** de chacun (`releases/latest`) et prend le paquet `loom-<version>.fwsc` / `skiff-<version>.fwsc` (avec son SHA-256 quand GitHub le donne). Hors ligne ou avant la première lecture : la release connue à la fabrication de l'app (LOOM8-Remote 0.18.2-pm1, Skiff-Remote 2.7.1-pm1).
+- Une nouvelle release d'un des forks n'oblige donc pas à republier l'app ; le zip de l'app est redéposé quand l'app elle-même change (dont la version de secours).
+
+## v0.52 — Menus firmware rangés
+- Racine : « Firmware de l'émulé » (avec « n mises à jour disponibles ») et « Flasher le FM-1 » (valeur : ce que la dernière recherche a lu sur le FM-1 branché, « — » avant la première).
+- Le choix du flashage reprend la liste du catalogue : recherche (touche loupe du clavier), filtres Tous / Sur le téléphone / À mettre à jour / genres, « Mes fichiers », « Sauvegardes », « Firmware M-VAVE d'origine… » (vérifié par son empreinte) et « Ajouter un fichier… ».
+- Un seul mot : « Mes fichiers » (catalogue, flashage, banque). La banque : Téléchargés · Mes fichiers · Sauvegardes · Historique. Depuis la banque, un fichier se lance dans l'émulé (il revient dans la liste du téléphone) ou se flashe.
+- Secours : « Reprendre une installation coupée » une seule fois.
+- Pastille « ↻ redémarre l'émulé » sur Lancer, Installer et lancer, Mettre à jour.
+
+## v0.52.1 — Pastilles sur d'autres pages
+- Nouvelle pastille « au prochain enregistrement » : contenu et format de l'enregistreur (elle remplace la note « Vaut pour le prochain enregistrement »).
+- « ↻ peut redémarrer l'émulé » sur « Qui donne le tempo » : sur le choix qui change l'USB de l'émulé (en y entrant ou en en sortant).
+- « ↻ redémarre l'émulé » sur les choix de la vitesse de l'émulateur, sur l'horloge d'une composition et sur « Charger cette interface » quand la vitesse change.
+- Ma session : les fonctions qui ont une page portent « la page : à la prochaine ouverture ».
+- Pas encore relues réglage par réglage : les pages Sources, boucles, MIDI, mixeur (voir TODO).
+
+## v0.52.2 — Shrub (Xfer Records) : profils de faders
+- Trois profils de faders d'après l'annexe C du guide de SHRUB (shrub.audio/guide, Steve Duda, Xfer Inc.) : « Shrub - filtre et enveloppes », « Shrub - oscillateurs », « Shrub - macros et effets ». Canal 1 supposé (le guide donne OMNI ou 1 à 16) ; les retours à l'origine sont à 0.
+- Rappel : Shrub est un firmware propriétaire (copyright 2026 Xfer Inc., sans source ni conditions de redistribution publiées) : il n'est pas dans le catalogue de l'app ; seuls ses numéros de CC (des faits publiés dans son guide) sont repris.

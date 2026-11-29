@@ -1,0 +1,4 @@
+fm1mix-faders 1
+Shrub - macros et effets
+16:1:0:0|17:1:0:0|18:1:0:0|19:1:0:0|91:1:0:0|94:1:0:0|93:1:0:0|92:1:0:0
+source: SHRUB Operation Guide v1.0 (shrub.audio/guide, Xfer Inc.), Appendix C, factory CC map; to check on the device: the guide's MIDI CH (OMNI or 1-16) decides the channel: 1 assumed; the origins are 0, not the factory values: MACRO 1-4 = 16-19, REVERB MIX 91, DELAY MIX 94, CHORUS MIX 93, DISTORTION MIX 92

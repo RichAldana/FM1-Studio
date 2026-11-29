@@ -70,6 +70,12 @@ class AndroidSysexLink private constructor(
         } catch (e: Exception) { gone = true; false }
     }
 
+    /** [b] (short: a few bytes) for Android to deliver at [atNs] (System.nanoTime), the clock to the FM-1 */
+    fun sendAt(b: ByteArray, atNs: Long): Boolean {
+        if (gone) return false
+        return try { toDevice.send(b, 0, b.size, atNs); true } catch (e: Exception) { gone = true; false }
+    }
+
     override fun read(ms: Long): ByteArray? = if (ms <= 0) q.poll() else q.poll(ms, TimeUnit.MILLISECONDS)
     override fun drain() { q.clear() }
     override val lost: Boolean get() = gone

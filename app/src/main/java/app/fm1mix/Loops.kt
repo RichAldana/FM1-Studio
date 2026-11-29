@@ -21,7 +21,7 @@ class LoopBank(private val ctx: Context) {
         var uri: String? = null
         var name = ""
         var seconds = 0f
-        var dir = 0            // 0 forward, 1 reverse, 2 ping-pong
+        var dir = 0            // 0 forward, 1 reverse, 2 ping-pong, 3 random slices, 4 glitch
         var once = false
         var trig = 0           // 0 clock, 1 touch, 2 note, 3 Start, 4 after another slot, 5 level
         var quant = 4          // the clock's step in beats: 1, 4, 8, 16
@@ -30,6 +30,18 @@ class LoopBank(private val ctx: Context) {
         var levelDb = -30
         var stop = 1           // 0 at once, 1 at the clock's next step, 2 at the end of the pass
         var volPct = 100
+        /** trig 4: starts after this many passes of the loop [after], drawn between the two each time it is armed */
+        var afterMin = 1
+        var afterMax = 1
+        /** the envelope, at the start and the stop of a play: attack, decay (ms), the level held (%), release (ms) */
+        var atkMs = 2
+        var decMs = 0
+        var susPct = 100
+        var relMs = 5
+        /** whose clock and Start/Stop it follows: 0 the app's master, 1 the plugged FM-1, 2 the emulated one */
+        var sync = 0
+        /** its place: -100 left .. 100 right */
+        var panPct = 0
         var wave = FloatArray(0)
         /** the name on its button (an option: empty, its number) */
         var label = ""
@@ -40,6 +52,13 @@ class LoopBank(private val ctx: Context) {
         /** loading, or its file could not be read again */
         var busy = false
         var missing = false
+        /** its pitch, its length kept: semitones (-12..12) and cents (-50..50) */
+        var semi = 0
+        var cents = 0
+        /** it follows the tempo, stretched (its pitch kept); its own tempo from its bars (0: guessed) or typed (0: none) */
+        var follow = false
+        var originBars = 0
+        var originBpm = 0f
     }
 
     val slots = Array(4) { Slot() }
@@ -47,6 +66,10 @@ class LoopBank(private val ctx: Context) {
     private val io = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
     var onChange: (() -> Unit)? = null
+    /** the tempo the loops follow (the app's master: Native.fxInfo), and the one each was last made for */
+    var tempo = 0f
+        private set
+    private val madeFor = FloatArray(4)
 
     init {
         for (i in slots.indices) {
@@ -57,18 +80,25 @@ class LoopBank(private val ctx: Context) {
             s.seconds = prefs.getFloat(k("sec"), 0f)
             s.dir = prefs.getInt(k("dir"), 0)
             s.once = prefs.getBoolean(k("once"), false)
-            s.trig = 0             // (the clock only, for now: the other starts are in loops.rs, not on the page)
+            s.trig = prefs.getInt(k("trig"), 0).coerceIn(0, 5)
             s.quant = prefs.getInt(k("quant"), 4)
             s.note = prefs.getInt(k("note"), -1)
             s.after = prefs.getInt(k("after"), (i + 3) % 4)
             s.levelDb = prefs.getInt(k("lvl"), -30)
             s.stop = prefs.getInt(k("stop"), 1)
             s.volPct = prefs.getInt(k("vol"), 100)
+            s.afterMin = prefs.getInt(k("aMin"), 1); s.afterMax = prefs.getInt(k("aMax"), 1)
+            s.atkMs = prefs.getInt(k("atk"), 2); s.decMs = prefs.getInt(k("dec"), 0)
+            s.susPct = prefs.getInt(k("sus"), 100); s.relMs = prefs.getInt(k("rel"), 5)
+            s.sync = prefs.getInt(k("sync"), 0); s.panPct = prefs.getInt(k("pan"), 0)
             s.wave = prefs.getString(k("wave"), "")!!.split(',').mapNotNull { it.toFloatOrNull() }.toFloatArray()
             s.label = prefs.getString(k("label"), "") ?: ""
             s.from = prefs.getFloat(k("from"), 0f)
             s.to = prefs.getFloat(k("to"), 0f)
             s.fileSec = prefs.getFloat(k("file"), 0f)
+            s.semi = prefs.getInt(k("semi"), 0).coerceIn(-12, 12); s.cents = prefs.getInt(k("cents"), 0).coerceIn(-50, 50)
+            s.follow = prefs.getBoolean(k("follow"), false)
+            s.originBars = prefs.getInt(k("oBars"), 0); s.originBpm = prefs.getFloat(k("oBpm"), 0f)
         }
     }
 
@@ -89,17 +119,50 @@ class LoopBank(private val ctx: Context) {
             .putInt(k("dir"), s.dir).putBoolean(k("once"), s.once).putInt(k("trig"), s.trig).putInt(k("quant"), s.quant)
             .putInt(k("note"), s.note).putInt(k("after"), s.after).putInt(k("lvl"), s.levelDb).putInt(k("stop"), s.stop)
             .putString(k("label"), s.label).putFloat(k("from"), s.from).putFloat(k("to"), s.to).putFloat(k("file"), s.fileSec)
-            .putInt(k("vol"), s.volPct).putString(k("wave"), s.wave.joinToString(",") { "%.3f".format(java.util.Locale.ROOT, it) })
+            .putInt(k("vol"), s.volPct).putInt(k("aMin"), s.afterMin).putInt(k("aMax"), s.afterMax)
+            .putInt(k("atk"), s.atkMs).putInt(k("dec"), s.decMs).putInt(k("sus"), s.susPct).putInt(k("rel"), s.relMs)
+            .putInt(k("sync"), s.sync).putInt(k("pan"), s.panPct)
+            .putInt(k("semi"), s.semi).putInt(k("cents"), s.cents).putBoolean(k("follow"), s.follow)
+            .putInt(k("oBars"), s.originBars).putFloat(k("oBpm"), s.originBpm)
+            .putString(k("wave"), s.wave.joinToString(",") { "%.3f".format(java.util.Locale.ROOT, it) })
             .apply()
     }
 
     /** slot [i]'s settings to the player, and kept */
     fun apply(i: Int) {
         val s = slots[i]
-        Native.loopSet(i, s.dir, s.once, s.trig, s.quant, s.note, s.after, s.levelDb.toFloat(), s.stop, s.volPct / 100f)
+        Native.loopSet(i, s.dir, s.once, s.trig, s.quant, s.note, s.after, s.levelDb.toFloat(), s.stop, s.volPct / 100f,
+            s.afterMin, maxOf(s.afterMin, s.afterMax), s.atkMs.toFloat(), s.decMs.toFloat(), s.susPct / 100f, s.relMs.toFloat(), s.sync, s.panPct / 100f)
+        render(i)
         save(i)
         onChange?.invoke()
     }
+
+    /** slot [i]'s own tempo (BPM): typed, or from its length and bars */
+    fun origin(i: Int): Float = slots[i].let { LoopTempo.origin(it.seconds, it.originBars, it.originBpm) }
+
+    /** how many times as long slot [i] plays now (1: as loaded) */
+    fun factor(i: Int): Double = slots[i].let { if (it.follow && tempo > 0f) LoopTempo.factor(origin(i), tempo) else 1.0 }
+
+    /** the pitch and the length of slot [i] to the player (made off the audio thread when they change) */
+    private fun render(i: Int) {
+        val s = slots[i]
+        madeFor[i] = tempo
+        Native.loopRender(i, factor(i), LoopTempo.semis(s.semi, s.cents))
+    }
+
+    /** the tempo now (from the screen's refresh): a loop that follows it is made again when it has moved */
+    fun followTempo(bpm: Float) {
+        if (bpm <= 0f) return
+        tempo = bpm
+        for (i in slots.indices) {
+            val s = slots[i]
+            if (s.follow && s.uri != null && LoopTempo.moved(madeFor[i], bpm)) { render(i); onChange?.invoke() }
+        }
+    }
+
+    /** the row's tag: "+3 · ≈128", "calcul…" while it is being made */
+    fun tag(i: Int): String = if (Native.loopRendering(i)) tr("calcul…", "working…") else slots[i].let { LoopTempo.tag(it.semi, it.cents, it.follow, tempo) }
 
     /** The file's length in seconds (its header), or an error: [done] on the screen's thread. */
     fun probe(uri: Uri, done: (Double?, String) -> Unit) {
@@ -173,6 +236,10 @@ class LoopBank(private val ctx: Context) {
         val s = slots[i]
         return org.json.JSONObject().put("name", s.name).put("label", s.label).put("seconds", s.seconds.toDouble())
             .put("dir", s.dir).put("once", s.once).put("quant", s.quant).put("stop", s.stop).put("vol", s.volPct)
+            .put("trig", s.trig).put("note", s.note).put("lvl", s.levelDb).put("after", s.after).put("aMin", s.afterMin).put("aMax", s.afterMax)
+            .put("atk", s.atkMs).put("dec", s.decMs).put("sus", s.susPct).put("rel", s.relMs)
+            .put("sync", s.sync).put("pan", s.panPct)
+            .put("semi", s.semi).put("cents", s.cents).put("follow", s.follow).put("oBars", s.originBars).put("oBpm", s.originBpm.toDouble())
             .put("from", s.from.toDouble()).put("to", s.to.toDouble()).put("fileSec", s.fileSec.toDouble())
     }
 
@@ -182,6 +249,13 @@ class LoopBank(private val ctx: Context) {
         if (o == null || o.optBoolean("empty")) { clear(i); s.label = o?.optString("label", "") ?: ""; save(i); return }
         s.dir = o.optInt("dir", 0); s.once = o.optBoolean("once", false); s.quant = o.optInt("quant", 4)
         s.stop = o.optInt("stop", 1); s.volPct = o.optInt("vol", 100); s.label = o.optString("label", "")
+        s.trig = o.optInt("trig", 0).coerceIn(0, 5); s.after = o.optInt("after", (i + 3) % 4)
+        s.note = o.optInt("note", -1); s.levelDb = o.optInt("lvl", -30)
+        s.afterMin = o.optInt("aMin", 1); s.afterMax = o.optInt("aMax", 1)
+        s.atkMs = o.optInt("atk", 2); s.decMs = o.optInt("dec", 0); s.susPct = o.optInt("sus", 100); s.relMs = o.optInt("rel", 5)
+        s.sync = o.optInt("sync", 0).coerceIn(0, 2); s.panPct = o.optInt("pan", 0).coerceIn(-100, 100)
+        s.semi = o.optInt("semi", 0).coerceIn(-12, 12); s.cents = o.optInt("cents", 0).coerceIn(-50, 50)
+        s.follow = o.optBoolean("follow", false); s.originBars = o.optInt("oBars", 0); s.originBpm = o.optDouble("oBpm", 0.0).toFloat()
         // (a light project: the settings and the name, no sound)
         if (file == null) { clear(i); apply(i); save(i); return }
         apply(i)
@@ -250,7 +324,7 @@ class LoopBank(private val ctx: Context) {
             1 -> tr("TOUCHER", "TOUCH")
             2 -> "NOTE " + if (s.note < 0) tr("TOUTES", "ANY") else PanelView.noteName(s.note)
             3 -> "START FM-1"
-            4 -> tr("APRÈS ", "AFTER ") + (s.after + 1)
+            4 -> tr("APRÈS B", "AFTER L") + (s.after + 1) + if (s.afterMax > 1 || s.afterMin > 1) " · " + (if (s.afterMin == s.afterMax) "${s.afterMin}×" else "${s.afterMin}-${s.afterMax}×") else ""
             else -> tr("SEUIL ", "LEVEL ") + s.levelDb + " dB"
         }
     }

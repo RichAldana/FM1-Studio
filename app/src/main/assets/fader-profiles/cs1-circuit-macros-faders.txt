@@ -1,0 +1,4 @@
+fm1mix-faders 1
+CS-1 - macros Circuit Tracks
+80:1:0:0|81:1:0:0|82:1:0:0|83:1:0:0|84:1:0:0|85:1:0:0|86:1:0:0|87:1:0:0
+source: CS-1 manual (MIDI section): a Circuit Tracks' eight macros send CC 80-87; the first four drive the four knobs of the page shown on the FM-1, the last four brilliance, resonance, vibrato, reverb; channel 1 assumed

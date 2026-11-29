@@ -1,0 +1,4 @@
+fm1mix-faders 1
+FM-106 - DCO et LFO
+9:1:0:0|13:1:0:0|79:1:0:0|77:1:0:0|80:1:0:0|81:1:0:0|1:1:0:0|11:1:0:0
+source: FM-106 (PatttF), online manual section 11 (patttf.github.io/fm-106/manual.html#midi-cc-reference), 45-parameter default CC table (changeable by MIDI Learn); channel 1 assumed: SUB LEVEL 9, NOISE 13, PWM DEPTH 79, LFO MOD (VCF) 77, LFO RATE 80, LFO DELAY 81, LFO DEPTH 1, VCA LEVEL 11

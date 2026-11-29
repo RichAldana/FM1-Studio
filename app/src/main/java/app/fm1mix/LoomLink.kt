@@ -80,6 +80,9 @@ class LoomLink private constructor(
         }
     }
 
+    /** [b] (a few bytes) for Android to deliver at [atNs] (System.nanoTime): the clock to the FM-1 */
+    fun sendAt(b: ByteArray, atNs: Long): Boolean = runCatching { toDevice.send(b, 0, b.size, atNs) }.isSuccess
+
     /** Send a frame that has no answer (SB_LEDS). */
     fun post(cmd: Int, args: IntArray) {
         val b = LoomSamples.sysex(cmd, args)

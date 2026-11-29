@@ -224,7 +224,8 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
             val x = zx(f)
             p.color = amber
             c.drawRect(x - 1.5f * d, zoomRect.top, x + 1.5f * d, zoomRect.bottom, p)
-            r.set(x - 10f * d, zoomRect.centerY() - 17f * d, x + 10f * d, zoomRect.centerY() + 17f * d)
+            // (the grip sits low, above the attacks' marks, so it does not hide the wave in the middle)
+            r.set(x - 10f * d, zoomRect.bottom - 44f * d, x + 10f * d, zoomRect.bottom - 12f * d)
             c.drawRoundRect(r, 6f * d, 6f * d, p)
             p.color = 0xFF7A4A10.toInt()
             for (g in -1..1) c.drawRect(x - 4f * d, r.centerY() + g * 6f * d - 0.75f * d, x + 4f * d, r.centerY() + g * 6f * d + 0.75f * d, p)

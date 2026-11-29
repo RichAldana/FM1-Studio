@@ -18,14 +18,13 @@
 //! With the MIDI clock, a beat is placed where the real FM-1's sound of that beat is in the mix: the clock comes
 //! straight, the FM-1's audio after its queue, so the beat position is moved back by that queue.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 pub const SLOTS: usize = 4;
 pub const SR: f64 = 44100.0;
 pub const MAX_SECONDS: f64 = 30.0;
 const FADE_IN: f32 = 1.0 / 64.0;
-const FADE_OUT: f32 = 1.0 / 220.0;
 /// the threshold trigger: under half the threshold this long before it may fire again
 const QUIET_FRAMES: u32 = 2205;
 
@@ -35,6 +34,11 @@ pub enum State { Empty = 0, Ready = 1, Armed = 2, Playing = 3, Stopping = 4 }
 pub const DIR_FORWARD: u8 = 0;
 pub const DIR_REVERSE: u8 = 1;
 pub const DIR_PINGPONG: u8 = 2;
+/// the passage cut into SLICES slices, played in a random order (a pass: SLICES of them)
+pub const DIR_RANDOM: u8 = 3;
+/// as it plays on, it stutters: short repeats of a slice, jumps to another, a slice backwards
+pub const DIR_GLITCH: u8 = 4;
+pub const SLICES: i64 = 16;
 
 pub const TRIG_CLOCK: u8 = 0;
 pub const TRIG_TOUCH: u8 = 1;
@@ -42,6 +46,11 @@ pub const TRIG_NOTE: u8 = 2;
 pub const TRIG_START: u8 = 3;
 pub const TRIG_AFTER: u8 = 4;
 pub const TRIG_LEVEL: u8 = 5;
+
+/// whose clock and transport a slot follows: the app's master (clock.rs), the plugged FM-1, the emulated FM-1
+pub const SYNC_MASTER: u8 = 0;
+pub const SYNC_EXT: u8 = 1;
+pub const SYNC_EMU: u8 = 2;
 
 pub const STOP_NOW: u8 = 0;
 pub const STOP_BAR: u8 = 1;
@@ -62,17 +71,39 @@ pub struct Settings {
     pub level_db: f32,
     pub stop: u8,
     pub gain: f32,
+    /// TRIG_AFTER: starts after that many passes of the other slot, a number drawn between the two (each time it is
+    /// armed: 1 and 1 is "after each pass")
+    pub after_min: u32,
+    pub after_max: u32,
+    /// the envelope, at the start and the stop of a play only (not at each pass): attack and decay (ms), the level it
+    /// holds (0..1), and the release (ms). The defaults are the old short fades (1.5 ms in, 5 ms out).
+    pub atk_ms: f32,
+    pub dec_ms: f32,
+    pub sus: f32,
+    pub rel_ms: f32,
+    /// whose clock and Start/Stop it follows (SYNC_*)
+    pub sync: u8,
+    /// its place left (-1) to right (1): a balance, the other side lowered
+    pub pan: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { dir: DIR_FORWARD, once: false, trig: TRIG_CLOCK, quant: 4, note: -1, after: 0, level_db: -30.0, stop: STOP_BAR, gain: 1.0 }
+        Settings { dir: DIR_FORWARD, once: false, trig: TRIG_CLOCK, quant: 4, note: -1, after: 0, level_db: -30.0, stop: STOP_BAR, gain: 1.0,
+                   after_min: 1, after_max: 1, atk_ms: 1.5, dec_ms: 0.0, sus: 1.0, rel_ms: 5.0, sync: SYNC_MASTER, pan: 0.0 }
     }
 }
 
 struct Slot {
+    /// what plays: the sound as loaded, or its stretched / transposed render
     buf: Option<Arc<Vec<i16>>>,
     frames: usize,
+    /// the sound as loaded (what a project keeps, what a render starts from)
+    orig: Option<Arc<Vec<i16>>>,
+    /// the render asked for (length factor, semitones) and the one in `buf`; its generation (a newer ask wins)
+    want: (f64, f64),
+    have: (f64, f64),
+    gen: u64,
     s: Settings,
     state: State,
     pos: i64,
@@ -84,12 +115,30 @@ struct Slot {
     stop_at_end: bool,
     /// below half the threshold since (frames)
     quiet: u32,
+    /// the envelope: 0 attack, 1 decay, 2 held; the release's step once it begins (0: not yet worked out)
+    stage: u8,
+    rel_step: f32,
+    /// TRIG_AFTER: the other slot's passes seen while armed, and how many it waits for (0: not drawn yet)
+    plays: u32,
+    plays_target: u32,
+    /// random and glitch: the slice being played (its start, its length, what is left of it), the repeats left,
+    /// the slices played in this pass, the generator
+    sl_start: i64,
+    sl_len: i64,
+    sl_left: i64,
+    sl_cur: i64,
+    repeats: u32,
+    played: i64,
+    rng: u32,
 }
 
 impl Slot {
     const fn new() -> Self {
-        Slot { buf: None, frames: 0, s: Settings { dir: 0, once: false, trig: 0, quant: 4, note: -1, after: 0, level_db: -30.0, stop: 1, gain: 1.0 },
-               state: State::Empty, pos: 0, step: 1, env: 0.0, out: false, stop_at_end: false, quiet: QUIET_FRAMES }
+        Slot { buf: None, frames: 0, orig: None, want: (1.0, 0.0), have: (1.0, 0.0), gen: 0, s: Settings { dir: 0, once: false, trig: 0, quant: 4, note: -1, after: 0, level_db: -30.0, stop: 1, gain: 1.0,
+                   after_min: 1, after_max: 1, atk_ms: 1.5, dec_ms: 0.0, sus: 1.0, rel_ms: 5.0, sync: 0, pan: 0.0 },
+               state: State::Empty, pos: 0, step: 1, env: 0.0, out: false, stop_at_end: false, quiet: QUIET_FRAMES,
+               stage: 0, rel_step: 0.0, plays: 0, plays_target: 0, sl_start: 0, sl_len: 1, sl_left: 1, sl_cur: 1, repeats: 0, played: 0,
+               rng: 0x9E37_79B9 }
     }
 
     fn event_driven(&self) -> bool { matches!(self.s.trig, TRIG_NOTE | TRIG_START | TRIG_AFTER | TRIG_LEVEL) }
@@ -98,13 +147,80 @@ impl Slot {
         if self.buf.is_none() { return; }
         self.state = State::Playing;
         self.env = 0.0;
+        self.stage = 0;
+        self.rel_step = 0.0;
+        self.plays = 0;
+        self.plays_target = 0;
         self.out = false;
         self.stop_at_end = false;
         if self.s.dir == DIR_REVERSE { self.pos = self.frames as i64 - 1; self.step = -1; } else { self.pos = 0; self.step = 1; }
+        if self.sliced() {
+            self.sl_len = (self.frames as i64 / SLICES).max(1);
+            self.repeats = 0;
+            self.played = 0;
+            self.slice_to(0, self.sl_len, 1);
+        }
+    }
+
+    fn sliced(&self) -> bool { matches!(self.s.dir, DIR_RANDOM | DIR_GLITCH) }
+
+    fn rand(&mut self) -> u32 {
+        let mut x = self.rng;
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        self.rng = x;
+        x
+    }
+
+    /// The play head on slice `k`, `len` frames of it, forwards (+1) or backwards (-1).
+    fn slice_to(&mut self, k: i64, len: i64, dir: i64) {
+        self.sl_start = k.clamp(0, SLICES - 1) * self.sl_len;
+        self.sl_cur = len.clamp(1, self.sl_len);
+        self.sl_left = self.sl_cur;
+        self.step = dir;
+        self.pos = if dir > 0 { self.sl_start } else { self.sl_start + self.sl_cur - 1 };
+    }
+
+    /// The slice that ended: which goes next. Random: any other one. Glitch: mostly the next one, else a short repeat
+    /// of this one (2 to 4 times, a half or a quarter long), a jump, or this one backwards. True once SLICES of them
+    /// have been played (the end of a pass).
+    fn next_slice(&mut self) -> bool {
+        let here = self.sl_start / self.sl_len;
+        if self.repeats > 0 {
+            // (the short repeats of a stutter: they are not slices of the pass)
+            self.repeats -= 1;
+            let len = self.sl_cur;
+            self.slice_to(here, len, 1);
+            return false;
+        }
+        self.played += 1;
+        let done = self.played >= SLICES;
+        if done { self.played = 0; }
+        if self.s.dir == DIR_RANDOM {
+            let mut k = (self.rand() % SLICES as u32) as i64;
+            if k == here { k = (k + 1) % SLICES; }
+            self.slice_to(k, self.sl_len, 1);
+        } else {
+            let r = self.rand() % 100;
+            if r < 40 {
+                self.slice_to((here + 1) % SLICES, self.sl_len, 1);
+            } else if r < 65 {
+                self.repeats = 1 + self.rand() % 3;
+                let len = self.sl_len >> (1 + self.rand() % 2);
+                self.slice_to(here, len, 1);
+            } else if r < 85 {
+                let k = (self.rand() % SLICES as u32) as i64;
+                self.slice_to(k, self.sl_len, 1);
+            } else {
+                self.slice_to(here, self.sl_len, -1);
+            }
+        }
+        done
     }
 
     /// after the last sound of a stop: ready, or armed again for the next event
     fn ended(&mut self, rearm: bool) {
+        self.plays = 0;
+        self.plays_target = 0;
         self.out = false;
         self.stop_at_end = false;
         self.env = 0.0;
@@ -118,20 +234,41 @@ impl Slot {
         let n = self.frames as i64;
         let mut pass_end = None;
         let g = self.s.gain;
+        let p = self.s.pan.clamp(-1.0, 1.0);
+        let (pl, pr) = (1.0 - p.max(0.0), 1.0 + p.min(0.0));
         let mut k = from;
         while k < to && matches!(self.state, State::Playing | State::Stopping) {
             if self.out {
-                self.env -= FADE_OUT;
+                if self.rel_step <= 0.0 { self.rel_step = self.env.max(1e-3) / (self.s.rel_ms.max(0.05) * 0.001 * SR as f32); }
+                self.env -= self.rel_step;
                 if self.env <= 0.0 { self.ended(false); break; }
-            } else if self.env < 1.0 {
-                self.env = (self.env + FADE_IN).min(1.0);
+            } else {
+                match self.stage {
+                    0 => {
+                        self.env += 1.0 / (self.s.atk_ms.max(0.05) * 0.001 * SR as f32);
+                        if self.env >= 1.0 { self.env = 1.0; self.stage = if self.s.dec_ms > 0.0 && self.s.sus < 1.0 { 1 } else { 2 }; }
+                    }
+                    1 => {
+                        self.env -= (1.0 - self.s.sus) / (self.s.dec_ms.max(0.05) * 0.001 * SR as f32);
+                        if self.env <= self.s.sus { self.env = self.s.sus; self.stage = 2; }
+                    }
+                    _ => {}
+                }
             }
             let i = self.pos.clamp(0, n - 1) as usize;
-            let a = g * self.env;
-            out[2 * k] += buf[2 * i] as f32 * a;
-            out[2 * k + 1] += buf[2 * i + 1] as f32 * a;
+            // (the slices' joins: a 1.5 ms fade at each end of a slice, so a jump does not click)
+            let edge = if self.sliced() {
+                let into = self.sl_cur - self.sl_left;
+                (into.min(self.sl_left - 1).max(0) as f32 / 64.0).min(1.0)
+            } else { 1.0 };
+            let a = g * self.env * edge;
+            out[2 * k] += buf[2 * i] as f32 * a * pl;
+            out[2 * k + 1] += buf[2 * i + 1] as f32 * a * pr;
             self.pos += self.step;
-            let wrapped = match self.s.dir {
+            let wrapped = if self.sliced() {
+                self.sl_left -= 1;
+                if self.sl_left <= 0 { self.next_slice() } else { false }
+            } else { match self.s.dir {
                 DIR_REVERSE => if self.pos < 0 { self.pos = n - 1; true } else { false },
                 DIR_PINGPONG => {
                     if self.pos >= n { self.pos = (n - 2).max(0); self.step = -1; false }
@@ -139,7 +276,7 @@ impl Slot {
                     else { false }
                 }
                 _ => if self.pos >= n { self.pos = 0; true } else { false },
-            };
+            } };
             k += 1;
             if wrapped {
                 pass_end = Some(k);
@@ -242,6 +379,47 @@ fn clock() -> (f64, f64, bool) { crate::fx::clock() }
 #[cfg(test)]
 fn clock() -> (f64, f64, bool) { (120.0, 0.0, false) }
 
+/// The emulated FM-1's side (clock.rs): whether it is the master, its clock for this block (tempo, beat), and its
+/// Start, Continue, Stop heard since the last block.
+#[cfg(not(test))]
+fn emu_side() -> (bool, Option<(f64, f64)>, (bool, bool, bool)) {
+    (crate::clock::master_emu(), crate::clock::emu_now(), crate::clock::take_hits())
+}
+#[cfg(test)]
+pub(crate) static TEST_EMU: Mutex<(bool, Option<(f64, f64)>, (bool, bool, bool))> = Mutex::new((false, None, (false, false, false)));
+#[cfg(test)]
+fn emu_side() -> (bool, Option<(f64, f64)>, (bool, bool, bool)) {
+    let mut t = TEST_EMU.lock().unwrap_or_else(|p| p.into_inner());
+    let r = *t;
+    t.2 = (false, false, false);
+    r
+}
+#[cfg(not(test))]
+fn internal_bpm() -> f64 { crate::fx::bpm_internal() }
+#[cfg(test)]
+fn internal_bpm() -> f64 { 120.0 }
+
+/// One clock a slot may follow, for a block: beats a frame, the beat at its first frame, the transport heard (Stop
+/// and Continue only with follow), and whether it runs (an outside clock: not the internal tempo).
+#[derive(Clone, Copy)]
+struct Src { bpf: f64, b0: f64, start: bool, cont: bool, stop: bool, moving: bool }
+
+/// Whether the clock slot setting `sync` follows runs now (not the internal tempo): a tap starts the internal tempo
+/// with it otherwise.
+fn sync_moving(sync: u8) -> bool {
+    let ext = clock().2;
+    let (emu_master, emu_now, _) = emu_peek();
+    match sync {
+        SYNC_EXT => ext,
+        SYNC_EMU => emu_now,
+        _ => if emu_master { emu_now } else { ext },
+    }
+}
+#[cfg(not(test))]
+fn emu_peek() -> (bool, bool, ()) { (crate::clock::master_emu(), crate::clock::emu_now().is_some(), ()) }
+#[cfg(test)]
+fn emu_peek() -> (bool, bool, ()) { let t = TEST_EMU.lock().unwrap_or_else(|p| p.into_inner()); (t.0, t.1.is_some(), ()) }
+
 fn lock() -> std::sync::MutexGuard<'static, Loops> { LOOPS.lock().unwrap_or_else(|p| p.into_inner()) }
 
 /// A sound into slot `i`: `data` interleaved by `channels` at `rate`, full scale 1.0. Resampled here (the caller's
@@ -265,8 +443,11 @@ pub fn load(i: usize, data: &[f32], channels: usize, rate: u32) -> Result<f64, S
     let old = {
         let mut g = lock();
         let s = &mut g.slots[i];
-        let old = s.buf.replace(Arc::new(pcm));
+        let pcm = Arc::new(pcm);
+        s.orig = Some(pcm.clone());
+        let old = s.buf.replace(pcm);
         s.frames = frames;
+        s.have = (1.0, 0.0);
         s.state = State::Ready;
         s.out = false;
         s.stop_at_end = false;
@@ -274,13 +455,92 @@ pub fn load(i: usize, data: &[f32], channels: usize, rate: u32) -> Result<f64, S
     };
     drop(old);
     publish_one(&lock(), i);
+    // (a render asked before: made again from the new sound)
+    let want = lock().slots[i].want;
+    if want != (1.0, 0.0) { lock().slots[i].want = (1.0, 0.0); set_render(i, want.0, want.1); }
     Ok(frames as f64 / SR)
 }
+
+// ------------------------------------------------------------------ pitch and time (fx/stretch.cpp, Signalsmith Stretch)
+
+extern "C" {
+    fn fm1_stretch_loop(in_l: *const f32, in_r: *const f32, n: i32, sr: i32, semis: f64, out_l: *mut f32, out_r: *mut f32, out_n: i32) -> i32;
+}
+
+/// the lengths a render may take: half to twice the sound (it sounds best between 0.75 and 1.5)
+pub const FACTOR_MIN: f64 = 0.5;
+pub const FACTOR_MAX: f64 = 2.0;
+
+/// `pcm` (stereo 16-bit at 44.1 kHz) made `factor` times as long and moved by `semis` semitones, as a loop
+pub fn stretch_pcm(pcm: &[i16], factor: f64, semis: f64) -> Option<Vec<i16>> {
+    let n = pcm.len() / 2;
+    let out_n = ((n as f64) * factor).round() as usize;
+    if n < 64 || out_n < 64 { return None; }
+    let l: Vec<f32> = (0..n).map(|k| pcm[2 * k] as f32 / 32768.0).collect();
+    let r: Vec<f32> = (0..n).map(|k| pcm[2 * k + 1] as f32 / 32768.0).collect();
+    let mut ol = vec![0f32; out_n];
+    let mut or = vec![0f32; out_n];
+    // SAFETY: the buffers are as long as said, and the C++ only reads `n` and writes `out_n` frames
+    let rc = unsafe { fm1_stretch_loop(l.as_ptr(), r.as_ptr(), n as i32, SR as i32, semis, ol.as_mut_ptr(), or.as_mut_ptr(), out_n as i32) };
+    if rc != 0 { return None; }
+    let mut out = vec![0i16; out_n * 2];
+    for k in 0..out_n {
+        out[2 * k] = (ol[k] * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
+        out[2 * k + 1] = (or[k] * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
+    }
+    Some(out)
+}
+
+/// The sound to play `factor` times as long as loaded (to follow a tempo) and `semis` semitones higher (keeping its
+/// length): made off the audio thread, from the sound as loaded; until it is ready the slot plays what it had.
+/// (1, 0): the sound as loaded, at once.
+pub fn set_render(i: usize, factor: f64, semis: f64) {
+    if i >= SLOTS { return; }
+    let f = if factor.is_finite() { factor.clamp(FACTOR_MIN, FACTOR_MAX) } else { 1.0 };
+    let st = if semis.is_finite() { semis.clamp(-24.0, 24.0) } else { 0.0 };
+    let (orig, gen) = {
+        let mut g = lock();
+        let s = &mut g.slots[i];
+        if s.want == (f, st) { return; }
+        s.want = (f, st);
+        s.gen += 1;
+        (s.orig.clone(), s.gen)
+    };
+    let Some(orig) = orig else { return };
+    if (f - 1.0).abs() < 1e-9 && st.abs() < 1e-9 { swap_in(i, gen, orig, (1.0, 0.0)); return; }
+    std::thread::spawn(move || {
+        if let Some(out) = stretch_pcm(&orig, f, st) { swap_in(i, gen, Arc::new(out), (f, st)); }
+    });
+}
+
+/// a render into slot `i` if it is still the one asked for: the place it plays at moves with it
+fn swap_in(i: usize, gen: u64, pcm: Arc<Vec<i16>>, have: (f64, f64)) {
+    let old = {
+        let mut g = lock();
+        let s = &mut g.slots[i];
+        if s.gen != gen || s.orig.is_none() { return; }
+        let n = pcm.len() / 2;
+        let k = if s.frames > 0 { n as f64 / s.frames as f64 } else { 1.0 };
+        s.pos = ((s.pos as f64) * k) as i64;
+        s.sl_start = ((s.sl_start as f64) * k) as i64;
+        s.sl_len = (((s.sl_len as f64) * k) as i64).max(1);
+        s.sl_left = (((s.sl_left as f64) * k) as i64).max(1);
+        s.sl_cur = (((s.sl_cur as f64) * k) as i64).max(1);
+        s.frames = n;
+        s.have = have;
+        s.buf.replace(pcm)
+    };
+    drop(old);
+    publish_one(&lock(), i);
+}
+
+/// a render is being made for slot `i`
+pub fn rendering(i: usize) -> bool { i < SLOTS && { let g = lock(); g.slots[i].want != g.slots[i].have && g.slots[i].orig.is_some() } }
 
 /// Slot `i`'s sound (stereo 16-bit at 44.1 kHz), for a project to keep.
 pub fn pcm(i: usize) -> Option<Arc<Vec<i16>>> {
     if i >= SLOTS { return None; }
-    lock().slots[i].buf.clone()
+    lock().slots[i].orig.clone()
 }
 
 /// Empty slot `i`.
@@ -291,6 +551,9 @@ pub fn clear(i: usize) {
         let s = &mut g.slots[i];
         s.state = State::Empty;
         s.frames = 0;
+        s.orig = None;
+        s.have = (1.0, 0.0);
+        s.gen += 1;
         s.buf.take()
     };
     drop(old);
@@ -317,8 +580,8 @@ pub fn learn(i: i32) { LEARN.store(i, Relaxed); }
 /// A tap on slot `i`'s button: ready → plays or arms; armed → ready; playing → stops (as its setting says; a
 /// second tap while it stops: at once).
 pub fn tap(i: usize) {
-    if i >= SLOTS { return; }
-    let (_, _, midi) = clock();
+    if i >= SLOTS || !ALLOWED.load(Relaxed) { return; }
+    let midi = { let sync = lock().slots[i].s.sync; sync_moving(sync) };
     let mut g = lock();
     let any_playing = g.slots.iter().any(|s| matches!(s.state, State::Playing | State::Stopping));
     let mut restart_clock = false;
@@ -341,6 +604,15 @@ pub fn tap(i: usize) {
     }
     if restart_clock { g.beat = 0.0; }
     publish(&g);
+}
+
+/// The loop player may play (Réglages › Mon interface turns it off: no loop starts, nothing is mixed, no cost).
+pub static ALLOWED: AtomicBool = AtomicBool::new(true);
+
+/// Allow the loop player or not; off, what plays stops at once.
+pub fn set_allowed(on: bool) {
+    if !on { stop_all(); }
+    ALLOWED.store(on, Relaxed);
 }
 
 /// Stop everything at once (STOP), disarm what waits.
@@ -377,6 +649,12 @@ fn publish_one(g: &Loops, i: usize) {
 
 fn publish(g: &Loops) { for i in 0..SLOTS { publish_one(g, i); } }
 
+/// The beat grid of the block last mixed (for the recorder's armed start): its first frame's beat (f64 bits), the beats
+/// a frame, and whether anything moves (the MIDI clock comes, or a loop plays or waits).
+pub static GRID_B0: AtomicU64 = AtomicU64::new(0);
+pub static GRID_BPF: AtomicU64 = AtomicU64::new(0);
+pub static MOVING: AtomicBool = AtomicBool::new(false);
+
 /// The first frame in `0..n` where a beat that is a multiple of `q` falls, from beat `b0` at `bpf` beats a frame.
 fn boundary(b0: f64, bpf: f64, q: f64, n: usize) -> Option<usize> {
     if bpf <= 0.0 || q <= 0.0 { return None; }
@@ -409,37 +687,50 @@ pub const PARTS: usize = SLOTS + 1;
 /// (GAIN) is the caller's.
 pub fn process_split(parts: &mut [f32], n2: usize, ext: &[f32], ext_late_frames: f64) {
     let n = n2 / 2;
-    if n == 0 || parts.len() < PARTS * n2 { return; }
+    if n == 0 || parts.len() < PARTS * n2 || !ALLOWED.load(Relaxed) { return; }
     let (bpm, midi_beat, midi) = clock();
     let bpf = bpm / 60.0 / SR;
+    let ibpf = if midi { internal_bpm() / 60.0 / SR } else { bpf };
     let follow = FOLLOW.load(Relaxed);
-    let stop_hit = STOP_HIT.swap(false, Relaxed) && follow;
-    // (Continue: as Start, the slots from their beginning; the beat is not reset)
-    let go_hit = CONT_HIT.swap(false, Relaxed) && follow;
-    let start_hit = START_HIT.swap(false, Relaxed);
+    let (emu_master, emu_now, (e_start, e_cont, e_stop)) = emu_side();
     let mut g = lock();
-    if stop_hit {
-        for i in 0..SLOTS {
-            let s = &mut g.slots[i];
-            let on = matches!(s.state, State::Playing | State::Stopping | State::Armed);
-            if s.buf.is_none() || !on { continue; }
-            if s.state == State::Armed { s.state = State::Ready; } else { s.out = true; s.stop_at_end = false; }
-            g.resume[i] = true;
-        }
+    // the clocks a slot may follow: the plugged FM-1's (else the internal tempo), the emulated FM-1's (else the
+    // internal tempo); the master is one of them. (Continue: as Start, the slots from their beginning; the beat is
+    // not reset)
+    let ext_src = Src {
+        bpf, b0: if midi { midi_beat - ext_late_frames * bpf } else { g.beat },
+        start: START_HIT.swap(false, Relaxed), cont: CONT_HIT.swap(false, Relaxed) && follow,
+        stop: STOP_HIT.swap(false, Relaxed) && follow, moving: midi,
+    };
+    let emu_src = match emu_now {
+        Some((eb, b)) => Src { bpf: eb / 60.0 / SR, b0: b, start: e_start, cont: e_cont && follow, stop: e_stop && follow, moving: true },
+        None => Src { bpf: ibpf, b0: g.beat, start: e_start, cont: e_cont && follow, stop: e_stop && follow, moving: false },
+    };
+    let master = if emu_master { emu_src } else { ext_src };
+    let src: [Src; SLOTS] = std::array::from_fn(|i| match g.slots[i].s.sync { SYNC_EXT => ext_src, SYNC_EMU => emu_src, _ => master });
+    GRID_B0.store(master.b0.to_bits(), Relaxed);
+    GRID_BPF.store(master.bpf.to_bits(), Relaxed);
+    MOVING.store(master.moving || g.slots.iter().any(|s| matches!(s.state, State::Playing | State::Stopping | State::Armed)), Relaxed);
+    for i in 0..SLOTS {
+        if !src[i].stop { continue; }
+        let s = &mut g.slots[i];
+        let on = matches!(s.state, State::Playing | State::Stopping | State::Armed);
+        if s.buf.is_none() || !on { continue; }
+        if s.state == State::Armed { s.state = State::Ready; } else { s.out = true; s.stop_at_end = false; }
+        g.resume[i] = true;
     }
     // with follow, Start starts every slot remembered or running (and those set to Start), all from their beginning
     let restart: [bool; SLOTS] = std::array::from_fn(|i| {
         let s = &g.slots[i];
-        (start_hit || go_hit) && follow && s.buf.is_some()
+        (src[i].start || src[i].cont) && follow && s.buf.is_some()
             && (g.resume[i] || matches!(s.state, State::Playing | State::Stopping | State::Armed) || s.s.trig == TRIG_START)
     });
-    if start_hit || go_hit { g.resume = [false; SLOTS]; }
+    for i in 0..SLOTS { if src[i].start || src[i].cont { g.resume[i] = false; } }
     if g.pv.on { preview(&mut g, &mut parts[SLOTS * n2..(SLOTS + 1) * n2]); }
     if g.slots.iter().all(|s| s.state == State::Empty) {
-        g.beat += bpf * n as f64;
+        g.beat += ibpf * n as f64;
         return;
     }
-    let b0 = if midi { midi_beat - ext_late_frames * bpf } else { g.beat };
     // the threshold: where the real FM-1 first goes over it in this block
     let peak_at = |db: f32| -> Option<usize> {
         let t = 32768.0 * 10f32.powf(db / 20.0);
@@ -448,6 +739,7 @@ pub fn process_split(parts: &mut [f32], n2: usize, ext: &[f32], ext_late_frames:
     let mut ends: [Option<usize>; SLOTS] = [None; SLOTS];
     for i in 0..SLOTS {
         let note_hit = NOTE_HIT[i].swap(false, Relaxed);
+        let Src { bpf, b0, start: start_hit, .. } = src[i];
         let s = &mut g.slots[i];
         if s.buf.is_none() { continue; }
         let out = &mut parts[i * n2..(i + 1) * n2];
@@ -495,11 +787,19 @@ pub fn process_split(parts: &mut [f32], n2: usize, ext: &[f32], ext_late_frames:
         if s.state != State::Armed || s.s.trig != TRIG_AFTER || s.s.after == i { continue; }
         if let Some(o) = ends[s.s.after] {
             let s = &mut g.slots[i];
-            s.begin();
-            s.render(&mut parts[i * n2..(i + 1) * n2], o.min(n), n);
+            // after as many passes as drawn (between its two numbers) the other one has played
+            if s.plays_target == 0 {
+                let (lo, hi) = (s.s.after_min.max(1), s.s.after_max.max(s.s.after_min).max(1));
+                s.plays_target = lo + s.rand() % (hi - lo + 1);
+            }
+            s.plays += 1;
+            if s.plays >= s.plays_target {
+                s.begin();
+                s.render(&mut parts[i * n2..(i + 1) * n2], o.min(n), n);
+            }
         }
     }
-    g.beat += bpf * n as f64;
+    g.beat += ibpf * n as f64;
     publish(&g);
 }
 
@@ -724,6 +1024,7 @@ pub fn resample(x: &[f32], from: f64, to: f64) -> Vec<f32> {
 pub(crate) fn reset_for_test() {
     let mut g = lock();
     for s in g.slots.iter_mut() { *s = Slot::new(); }
+    *TEST_EMU.lock().unwrap_or_else(|p| p.into_inner()) = (false, None, (false, false, false));
     g.beat = 0.0;
     for i in 0..SLOTS { NOTE_OF[i].store(-1, Relaxed); NOTE_HIT[i].store(false, Relaxed); }
     START_HIT.store(false, Relaxed);
@@ -756,6 +1057,72 @@ mod tests {
     }
 
     fn state(i: usize) -> f32 { info()[4 * i] }
+
+    fn sine(freq: f64, secs: f64) -> Vec<f32> {
+        let n = (secs * SR) as usize;
+        (0..n * 2).map(|k| (0.5 * (2.0 * std::f64::consts::PI * freq * (k / 2) as f64 / SR).sin()) as f32).collect()
+    }
+
+    fn crossings(pcm: &[i16]) -> usize {
+        let l: Vec<i16> = pcm.iter().step_by(2).copied().collect();
+        // (the first and last tenth left out: the edges of a render)
+        let (a, b) = (l.len() / 10, l.len() * 9 / 10);
+        (a + 1..b).filter(|&k| (l[k - 1] < 0) != (l[k] < 0)).count()
+    }
+
+    fn rms(pcm: &[i16]) -> f64 { (pcm.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / pcm.len().max(1) as f64).sqrt() }
+
+    #[test]
+    fn stretch_keeps_the_pitch_and_transpose_keeps_the_length() {
+        let src: Vec<i16> = sine(440.0, 2.0).iter().map(|&v| (v * 32767.0) as i16).collect();
+        let n = src.len() / 2;
+        let long = stretch_pcm(&src, 1.25, 0.0).unwrap();
+        assert_eq!(long.len() / 2, (n as f64 * 1.25).round() as usize, "the length asked, to the frame");
+        let per_frame = |p: &[i16]| crossings(p) as f64 / (p.len() / 2) as f64 * 10.0 / 8.0;
+        let f0 = per_frame(&src);
+        assert!((per_frame(&long) / f0 - 1.0).abs() < 0.03, "stretched: the same pitch ({} vs {})", per_frame(&long), f0);
+        let up = stretch_pcm(&src, 1.0, 12.0).unwrap();
+        assert_eq!(up.len(), src.len(), "transposed: the same length");
+        assert!((per_frame(&up) / f0 - 2.0).abs() < 0.08, "an octave up: twice the crossings ({} vs {})", per_frame(&up), f0);
+        let same = stretch_pcm(&src, 1.0, 0.0).unwrap();
+        let k = rms(&same) / rms(&src);
+        assert!(k > 0.8 && k < 1.2, "the level kept ({k})");
+        assert!(stretch_pcm(&src[..20], 1.0, 0.0).is_none(), "too short: refused");
+        // a loop stays a loop: its end joins its start as smoothly as any two frames inside it
+        let lp: Vec<i16> = sine(220.0, 1.0).iter().map(|&v| (v * 32767.0) as i16).collect();
+        let s = stretch_pcm(&lp, 1.25, 0.0).unwrap();
+        let l: Vec<i32> = s.iter().step_by(2).map(|&v| v as i32).collect();
+        let inner = l.windows(2).skip(l.len() / 10).take(l.len() * 8 / 10).map(|w| (w[1] - w[0]).abs()).max().unwrap();
+        let join = (l[0] - l[l.len() - 1]).abs();
+        assert!(join <= inner * 2, "the join ({join}) as smooth as inside ({inner})");
+    }
+
+    #[test]
+    fn a_render_replaces_what_plays_and_the_project_keeps_the_sound_as_loaded() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        load(2, &sine(220.0, 1.0), 2, 44100).unwrap();
+        let n = lock().slots[2].frames;
+        set_render(2, 1.5, 0.0);
+        let t0 = std::time::Instant::now();
+        while rendering(2) && t0.elapsed().as_secs() < 20 { std::thread::sleep(std::time::Duration::from_millis(10)); }
+        assert!(!rendering(2), "the render ends");
+        assert_eq!(lock().slots[2].frames, (n as f64 * 1.5).round() as usize, "it plays the render");
+        assert_eq!(pcm(2).unwrap().len() / 2, n, "the project keeps the sound as loaded");
+        set_render(2, 1.0, 0.0);
+        assert_eq!(lock().slots[2].frames, n, "back to the sound as loaded, at once");
+        set_render(2, 9.0, 0.0);
+        assert_eq!(lock().slots[2].want.0, FACTOR_MAX, "the length is bounded");
+        // a newer ask wins over one still being made
+        set_render(2, 0.8, 0.0); set_render(2, 1.0, 0.0);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(lock().slots[2].frames, n, "the older render, finished late, is not taken");
+        clear(2);
+        assert!(!rendering(2));
+    }
+
+    /// the slot 1's generator seeded (the draws of the test differ from round to round)
+    fn g_seed(n: u32) { lock().slots[1].rng = 0x1234_5678u32.wrapping_mul(n + 1) | 1; }
 
     #[test]
     fn forward_loop_wraps_and_once_stops() {
@@ -895,6 +1262,142 @@ mod tests {
         assert_eq!(state(0), State::Stopping as i32 as f32);
         let _ = run(60);
         assert_eq!(state(0), State::Ready as i32 as f32);
+    }
+
+    /// a constant 1000 (of 32767), `frames` long
+    fn flat(frames: usize) -> Vec<f32> { vec![1000.0 / 32767.0; frames * 2] }
+
+    #[test]
+    fn after_a_number_of_passes_of_the_other() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        load(0, &ramp(100), 2, 44100).unwrap();
+        load(1, &ramp(100), 2, 44100).unwrap();
+        set(0, Settings { trig: TRIG_TOUCH, ..Default::default() });
+        set(1, Settings { trig: TRIG_AFTER, after: 0, once: true, after_min: 3, after_max: 3, ..Default::default() });
+        tap(1);
+        tap(0);
+        let _ = run(100); let _ = run(100);              // two passes: not yet (a block at a time: one pass end each)
+        assert_eq!(state(1), State::Armed as i32 as f32);
+        let _ = run(100);                                // the third pass ended at 300
+        assert_eq!(state(1), State::Playing as i32 as f32);
+    }
+
+    #[test]
+    fn the_number_of_passes_is_drawn_in_its_range() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut seen = std::collections::BTreeSet::new();
+        for round in 0..24 {
+            reset_for_test();
+            load(0, &ramp(100), 2, 44100).unwrap();
+            load(1, &ramp(100), 2, 44100).unwrap();
+            set(0, Settings { trig: TRIG_TOUCH, ..Default::default() });
+            set(1, Settings { trig: TRIG_AFTER, after: 0, once: true, after_min: 2, after_max: 4, ..Default::default() });
+            g_seed(round);
+            tap(1);
+            tap(0);
+            let mut passes = 0;
+            for p in 1..=6 {
+                let _ = run(100);
+                if state(1) == State::Playing as i32 as f32 { passes = p; break; }
+            }
+            assert!((2..=4).contains(&passes), "started after {passes} passes");
+            seen.insert(passes);
+        }
+        assert!(seen.len() >= 2, "always the same number: {seen:?}");
+    }
+
+    #[test]
+    fn the_envelope_shapes_the_start_and_the_stop_only() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        load(0, &flat(4410), 2, 44100).unwrap();
+        // 10 ms attack (441 frames), 10 ms decay to 50 %, release 20 ms
+        set(0, Settings { trig: TRIG_TOUCH, atk_ms: 10.0, dec_ms: 10.0, sus: 0.5, rel_ms: 20.0, ..Default::default() });
+        tap(0);
+        let o = run(2000);
+        assert!(o[2 * 220] > 400.0 && o[2 * 220] < 600.0, "half way up: {}", o[2 * 220]);        // ~ 500
+        assert!((o[2 * 441] - 1000.0).abs() < 20.0, "top of the attack: {}", o[2 * 441]);
+        assert!((o[2 * 1500] - 500.0).abs() < 5.0, "held at 50 %: {}", o[2 * 1500]);
+        // a second pass (4410 frames on): no new attack, it holds
+        let o = run(4410);
+        assert!((o[2 * 100] - 500.0).abs() < 5.0 && (o[2 * 3000] - 500.0).abs() < 5.0, "{} {}", o[200], o[6000]);
+        // the stop: a release of 20 ms (882 frames) from where it was
+        set(0, Settings { trig: TRIG_TOUCH, stop: STOP_NOW, atk_ms: 10.0, dec_ms: 10.0, sus: 0.5, rel_ms: 20.0, ..Default::default() });
+        tap(0);
+        let o = run(1200);
+        assert!(o[2 * 400] > 100.0 && o[2 * 400] < 450.0, "going down: {}", o[2 * 400]);
+        assert_eq!(o[2 * 1100], 0.0, "silent after the release");
+        assert_eq!(state(0), State::Ready as i32 as f32);
+    }
+
+    #[test]
+    fn random_plays_the_slices_in_another_order() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        // 16 slices of 200 frames, slice k holding the value 100 * k + 50 (flat, so it can be told by its middle)
+        let mut data = Vec::new();
+        for f in 0..3200 { let v = ((f / 200) * 100 + 50) as f32 / 32767.0; data.push(v); data.push(v); }
+        load(0, &data, 2, 44100).unwrap();
+        set(0, Settings { trig: TRIG_TOUCH, dir: DIR_RANDOM, ..Default::default() });
+        tap(0);
+        let o = run(3200 * 3);
+        let seq: Vec<i32> = (0..48).map(|k| (o[2 * (k * 200 + 100)] / 100.0).floor() as i32).collect();
+        // a slice at a time (its middle is whole), not in the file's order, and all slices come up over three passes
+        assert!(seq.iter().all(|&v| (0..16).contains(&v)), "{seq:?}");
+        assert!(seq.windows(2).any(|w| w[1] != (w[0] + 1) % 16), "in order: {seq:?}");
+        assert!(seq.windows(2).all(|w| w[0] != w[1]), "a slice twice in a row: {seq:?}");
+        let distinct: std::collections::BTreeSet<_> = seq.iter().collect();
+        assert!(distinct.len() >= 12, "{seq:?}");
+    }
+
+    #[test]
+    fn glitch_stutters_and_jumps_and_stays_in_the_file() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        let mut data = Vec::new();
+        for f in 0..1600 { let v = ((f / 100) * 100 + 50) as f32 / 32767.0; data.push(v); data.push(v); }
+        load(0, &data, 2, 44100).unwrap();
+        set(0, Settings { trig: TRIG_TOUCH, dir: DIR_GLITCH, atk_ms: 0.5, ..Default::default() });
+        tap(0);
+        let o = run(1600 * 8);
+        // it makes sound all the way (the joins fade 64 frames, never silent for long), stays inside the file, and
+        // does not play the file straight through
+        assert!(o.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1600.0), "out of range");
+        let straight: Vec<f32> = (0..1600 * 8).map(|f| (((f % 1600) / 100) * 100 + 50) as f32).collect();
+        let same = (0..1600 * 8).step_by(10).filter(|&f| (o[2 * f] - straight[f]).abs() < 1.0).count();
+        assert!(same < 1600 * 8 / 10 * 3 / 4, "it played straight: {same}");
+        assert_eq!(state(0), State::Playing as i32 as f32);
+    }
+
+    #[test]
+    fn a_slot_follows_the_clock_it_is_paired_with() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        load(0, &ramp(1000), 2, 44100).unwrap();
+        load(1, &ramp(1000), 2, 44100).unwrap();
+        // slot 0 on the emulated FM-1's clock, slot 1 on the master's (here the plugged one's: the internal tempo)
+        set(0, Settings { trig: TRIG_CLOCK, quant: 4, sync: SYNC_EMU, ..Default::default() });
+        set(1, Settings { trig: TRIG_CLOCK, quant: 4, sync: SYNC_MASTER, ..Default::default() });
+        // the emulated clock at 120 BPM, a hair before its bar (beat 3.99: 0.01 beat = 220.5 frames to go)
+        *TEST_EMU.lock().unwrap() = (false, Some((120.0, 3.99)), (false, false, false));
+        tap(0);
+        assert_eq!(state(0), State::Armed as i32 as f32);
+        // (slot 1, on the master, with no outside clock: a tap starts it at once, the internal tempo with it)
+        tap(1);
+        assert_eq!(state(1), State::Playing as i32 as f32);
+        tap(1);
+        let _ = run(1);
+        set(1, Settings { trig: TRIG_CLOCK, quant: 4, sync: SYNC_MASTER, stop: STOP_NOW, ..Default::default() });
+        let o = run(256);
+        // slot 0 started at frame 221 (its bar), not before
+        assert_eq!(state(0), State::Playing as i32 as f32);
+        assert_eq!(o[2 * 200], 0.0);
+        // the emulated FM-1's Start restarts the slot paired with it, from its beginning
+        *TEST_EMU.lock().unwrap() = (false, Some((120.0, 0.0)), (true, false, false));
+        let o = run(64);
+        assert!(o[2 * 10] < 12.0, "from its beginning: {}", o[20]);
+        *TEST_EMU.lock().unwrap() = (false, None, (false, false, false));
     }
 
     #[test]

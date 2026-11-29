@@ -6,7 +6,12 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * Output: one AudioTrack (44.1 kHz stereo) fed by Native.readMixed, sent where [target] says:
+ * Output, where [target] says:
+ *  - OUT_PHONE (since 0.49): the native AAudio stream (native/src/out.rs) at the phone's own rate (48 kHz on
+ *    most), its callback mixing and resampling: Android neither resamples it nor takes its slower path. If AAudio
+ *    refuses to open, the AudioTrack below plays on the phone instead.
+ *  - OUT_FM1: one AudioTrack (44.1 kHz stereo, the only rate the FM-1 takes) fed by Native.readMixed.
+ * Only one of the two reads the engine at a time. The AudioTrack's targets:
  *  - OUT_FM1: to the FM-1 over USB. Android picks it by itself as soon as a USB audio device is plugged in, and
  *    fm1-base (LOOM-8) plays what the phone sends on its speaker and headphones, mixed with its own sound. The FM-1's
  *    own sound is then NOT sent back to it (it would play twice, the second copy late).
@@ -23,11 +28,24 @@ class AudioIo(private val ctx: Context) {
     }
 
     @Volatile var gEmu = 1f
+        set(v) { field = v; pushGains() }
     @Volatile var gExt = 1f
+        set(v) { field = v; pushGains() }
+    /** the phone's output mixes the real FM-1 at its volume, heard and recorded alike */
+    private fun pushGains() = Native.outGains(gEmu, gExt, gExt)
+    /** the phone's output is the native AAudio stream (out.rs), on [nativeDevice]; its "rate burst buffer exclusive
+     *  lowLatency device" in [nativeInfo] */
+    @Volatile private var nativeOut = false
+    private var nativeDevice = -1
+    @Volatile private var nativeInfo = ""
+    /** why AAudio was not used last time ("" when it was) */
+    @Volatile var nativeError = ""
+        private set
+    private var watch: Thread? = null
     /** Where the sound goes (OUT_FM1 / OUT_PHONE); set [target] then call [route] to apply it while running. */
     @Volatile var target = OUT_FM1
     @Volatile private var running = false
-    private var track: AudioTrack? = null
+    @Volatile private var track: AudioTrack? = null
     @Volatile private var rec: AudioRecord? = null
     private var outThread: Thread? = null
     private var inThread: Thread? = null
@@ -110,10 +128,18 @@ class AudioIo(private val ctx: Context) {
         return null
     }
 
-    /** Apply [target] to the running output. */
-    fun route() {
-        val t = track ?: return
-        t.setPreferredDevice(outputFor(target))
+    /** Apply [target] to the running output (the device it plays on may have changed too). */
+    fun route() = applyOutput()
+
+    /** the phone's output as opened: "AAudio 48 kHz · MMAP · 2×96" ("" when it is not AAudio) */
+    fun nativeSummary(): String {
+        if (!nativeOut) return ""
+        val p = nativeInfo.split(" ").mapNotNull { it.toIntOrNull() }
+        if (p.size < 6) return "AAudio"
+        val v = IntArray(6); Native.outTune(v)
+        val buf = if (v[0] == 1) v[2] else p[2]
+        return "AAudio ${p[0] / 1000.0} kHz · " + (if (p[3] == 1) "MMAP" else tr("partagé", "shared")) +
+            " · ${buf / p[1].coerceAtLeast(1)}×${p[1]}" + (if (v[3] > 0) tr(" · ${v[3]} coupure(s)", " · ${v[3]} dropout(s)") else "")
     }
 
     /** What Android sees of the FM-1 over USB, for a diagnosis: each USB audio device, its direction, channels, rates. */
@@ -136,7 +162,8 @@ class AudioIo(private val ctx: Context) {
 
     /** What the sound plays on now, for the screen. */
     fun outputName(): String {
-        val d = track?.routedDevice ?: return "–"
+        val d = (if (nativeOut) am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == nativeDevice } else track?.routedDevice)
+            ?: return if (nativeOut) tr("téléphone", "phone") else "–"
         return when (d.type) {
             AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> tr("haut-parleur du téléphone", "phone speaker")
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth ${d.productName}"
@@ -170,6 +197,54 @@ class AudioIo(private val ctx: Context) {
 
     fun start(allowCapture: Boolean): String {
         if (running) return "already running"
+        running = true
+        pushGains()
+        applyOutput()
+        am.registerAudioDeviceCallback(devices, main)
+        // the native output, looked at twice a second: a burst more of buffer after it ran dry (out.rs), opened again
+        // when it died (headphones pulled, another app took the output)
+        watch = Thread({
+            val v = IntArray(6)
+            while (running) {
+                try { Thread.sleep(500) } catch (e: InterruptedException) { break }
+                if (!nativeOut) continue
+                Native.outTune(v)
+                if (v[0] == 0 || v[1] == 1) main.post { applyOutput(true) }
+            }
+        }, "fm1-out-watch").also { it.start() }
+
+        captureAllowed = allowCapture
+        captureState = tr("capture : recherche du FM-1…", "capture: looking for the FM-1…")
+        Thread { startCapture() }.start()            // (it may wait on Android's routing: not on the screen's thread)
+        return captureState
+    }
+
+    /**
+     * The output for [target]: on the phone, the native AAudio stream on the phone's best output (opened again when
+     * that changes, or when [force]); on the FM-1, the AudioTrack at 44.1 kHz. One stops before the other starts.
+     */
+    @Synchronized
+    private fun applyOutput(force: Boolean = false) {
+        if (!running) return
+        if (target == OUT_PHONE) {
+            val id = outputFor(OUT_PHONE)?.id ?: 0
+            if (nativeOut && id == nativeDevice && !force) return
+            stopTrack()
+            val r = Native.outStart(id)
+            if (!r.startsWith("!")) {
+                nativeOut = true; nativeDevice = id; nativeInfo = r; nativeError = ""
+                return
+            }
+            nativeOut = false; nativeError = r.drop(1)       // AAudio refused: the AudioTrack plays on the phone
+        } else if (nativeOut) {
+            Native.outStop(); nativeOut = false
+        }
+        if (track == null) startTrack()
+        track?.setPreferredDevice(outputFor(target))
+    }
+
+    /** the AudioTrack at 44.1 kHz and the thread that fills it */
+    private fun startTrack() {
         val minOut = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
         val t = AudioTrack.Builder()
             .setAudioAttributes(
@@ -186,24 +261,48 @@ class AudioIo(private val ctx: Context) {
             .setBufferSizeInBytes(maxOf(minOut, frames * 4 * 2))
             .build()
         track = t
-        route()
-        running = true
+        written = 0
+        t.setPreferredDevice(outputFor(target))
         t.play()
-        am.registerAudioDeviceCallback(devices, main)
         outThread = Thread({
             val buf = ShortArray(frames * 2)
-            while (running) {
+            while (running && track === t) {
                 // to the FM-1: only the emulated one (the FM-1 already plays its own sound)
                 val gx = if (target == OUT_FM1) 0f else gExt
                 Native.readMixed(buf, gEmu, gx, gExt)   // (a recording keeps the real FM-1)
+                if (track !== t) break
                 t.write(buf, 0, buf.size)   // blocking: paces the loop
+                written += frames
             }
         }, "fm1-out").also { it.priority = Thread.MAX_PRIORITY; it.start() }
+    }
 
-        captureAllowed = allowCapture
-        captureState = tr("capture : recherche du FM-1…", "capture: looking for the FM-1…")
-        Thread { startCapture() }.start()            // (it may wait on Android's routing: not on the screen's thread)
-        return captureState
+    private fun stopTrack() {
+        val t = track ?: return
+        track = null                                 // the filling thread ends on its next turn
+        runCatching { t.pause(); t.flush() }         // (and a blocked write returns)
+        runCatching { outThread?.join(500) }
+        runCatching { t.stop(); t.release() }
+        outThread = null
+    }
+
+    /** frames handed to the output since its start (for its latency) */
+    @Volatile private var written = 0L
+
+    /**
+     * How long a frame written now takes to be heard (ms), from the output's timestamp: what is still in Android's
+     * buffers and the device's own delay as Android knows it (a Bluetooth speaker adds more than it says). Null when
+     * the output gives no timestamp yet.
+     */
+    fun outLatencyMs(): Float? {
+        if (nativeOut) return Native.outLatencyMs().takeIf { it >= 0f }
+        val t = track ?: return null
+        val ts = android.media.AudioTimestamp()
+        if (!runCatching { t.getTimestamp(ts) }.getOrDefault(false)) return null
+        val now = System.nanoTime()
+        val played = ts.framePosition + (now - ts.nanoTime) * rate / 1_000_000_000.0
+        val ms = ((written - played) / rate * 1000.0).toFloat()
+        return if (ms in 0f..2000f) ms else null
     }
 
     @Volatile private var captureAllowed = false
@@ -293,9 +392,11 @@ class AudioIo(private val ctx: Context) {
     fun stop() {
         running = false
         runCatching { am.unregisterAudioDeviceCallback(devices) }
-        runCatching { outThread?.join(500) }
+        runCatching { watch?.interrupt() }
+        watch = null
+        if (nativeOut) { Native.outStop(); nativeOut = false }
+        nativeDevice = -1
+        stopTrack()
         stopCapture()
-        runCatching { track?.stop(); track?.release() }
-        track = null; outThread = null
     }
 }

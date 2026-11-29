@@ -17,11 +17,22 @@ class RecorderView(ctx: Context) : View(ctx) {
     var onRec: (() -> Unit)? = null
     /** open the last take in the slicer */
     var onSlice: (() -> Unit)? = null
+    /** open the slicer with its list of recordings (always on the page since 0.41: the top bar no longer has it) */
+    var onSlicer: (() -> Unit)? = null
     /** under the wave: what is recorded and how (Le mix · 24 bits · 44,1 kHz) */
     var info = ""
         set(v) { field = v; invalidate() }
     var recording = false
         private set
+    /** armed: waiting for the bar (something moves) or the first note */
+    var armed = false
+        set(v) { field = v; invalidate() }
+    /** the bars to record (0: until stopped), and the chip tapped */
+    var bars = 0
+        set(v) { field = v; invalidate() }
+    var onBars: ((Int) -> Unit)? = null
+    private val chips = ArrayList<Pair<RectF, Int>>()
+    private val choices = intArrayOf(0, 1, 2, 4, 8, 16)
     /** a finished take is there to slice */
     var hasTake = false
         set(v) { field = v; invalidate() }
@@ -35,6 +46,7 @@ class RecorderView(ctx: Context) : View(ctx) {
     private val mono = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     private val r = RectF()
     private var slice = RectF()
+    private var slicer = RectF()
     private var btn = RectF()
 
     fun setRecording(on: Boolean) {
@@ -93,7 +105,32 @@ class RecorderView(ctx: Context) : View(ctx) {
             }
         } else {
             p.textSize = 13f * d; p.typeface = Typeface.DEFAULT; p.color = 0xFF6E6F74.toInt()
-            c.drawText(if (recording) "…" else tr("Touche ● pour enregistrer", "Tap ● to record"), w / 2f, mid + 4f * d, p)
+            c.drawText(if (recording) "…" else if (armed) tr("Armé : j'attends la mesure ou la première note", "Armed: waiting for the bar or the first note")
+                else tr("Touche ● pour armer l'enregistrement", "Tap ● to arm the recording"), w / 2f, mid + 4f * d, p)
+        }
+        // the length: a number of bars, or until stopped
+        chips.clear()
+        p.typeface = Typeface.DEFAULT; p.textSize = 12f * d; p.textAlign = Paint.Align.LEFT; p.style = Paint.Style.FILL
+        p.color = 0xFF8E8C87.toInt()
+        val cy0 = h * 0.715f
+        val label = tr("Mesures", "Bars")
+        c.drawText(label, 18f * d, cy0 + 4f * d, p)
+        var cx = 18f * d + p.measureText(label) + 12f * d
+        val chipH = 26f * d
+        for (b in choices) {
+            val t = if (b == 0) "∞" else b.toString()
+            val cw = maxOf(34f * d, p.measureText(t) + 20f * d)
+            r.set(cx, cy0 - chipH / 2f, cx + cw, cy0 + chipH / 2f)
+            val on = b == bars
+            p.style = if (on) Paint.Style.FILL else Paint.Style.STROKE; p.strokeWidth = 1.5f * d
+            p.color = if (on) amber else 0xFF5A5C62.toInt()
+            c.drawRoundRect(r, chipH / 2f, chipH / 2f, p)
+            p.style = Paint.Style.FILL; p.textAlign = Paint.Align.CENTER
+            p.color = if (on) 0xFF1E1F22.toInt() else 0xFFD9D6CE.toInt()
+            c.drawText(t, r.centerX(), r.centerY() + 4.3f * d, p)
+            p.textAlign = Paint.Align.LEFT
+            chips.add(Pair(RectF(r), b))
+            cx += cw + 6f * d
         }
         // the button
         val br = minOf(h * 0.12f, 34f * d)
@@ -109,13 +146,22 @@ class RecorderView(ctx: Context) : View(ctx) {
         } else c.drawCircle(w / 2f, cy, br * 0.72f, p)
         // what is recorded, and the way to the slicer
         p.typeface = Typeface.DEFAULT; p.textSize = 12f * d; p.color = 0xFF8E8C87.toInt(); p.textAlign = Paint.Align.LEFT
-        c.drawText(info, 18f * d, h * 0.72f + 4f * d, p)
+        p.textAlign = Paint.Align.CENTER; p.textSize = 11f * d
+        c.drawText(info, w / 2f, h - 6f * d, p)
+        p.textAlign = Paint.Align.LEFT
         if (hasTake && !recording) {
             p.textAlign = Paint.Align.RIGHT; p.color = amber; p.textSize = 15f * d
             val tx = w - 20f * d
             c.drawText(tr("Découper ›", "Slice ›"), tx, cy + 5f * d, p)
             slice.set(tx - p.measureText(tr("Découper ›", "Slice ›")) - 12f * d, cy - 24f * d, tx + 12f * d, cy + 24f * d)
         } else slice.setEmpty()
+        // the slicer, always one tap away (its list of recordings): on the left, level with the button
+        if (!recording) {
+            p.textAlign = Paint.Align.LEFT; p.color = 0xFFD9D6CE.toInt(); p.textSize = 15f * d
+            val tx = 20f * d
+            c.drawText("✂ " + tr("Découpeur", "Slicer"), tx, cy + 5f * d, p)
+            slicer.set(tx - 12f * d, cy - 24f * d, tx + p.measureText("✂ " + tr("Découpeur", "Slicer")) + 12f * d, cy + 24f * d)
+        } else slicer.setEmpty()
         if (recording) postInvalidateDelayed(100)
     }
 
@@ -126,6 +172,10 @@ class RecorderView(ctx: Context) : View(ctx) {
                 performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 onRec?.invoke()
             } else if (slice.contains(e.x, e.y)) onSlice?.invoke()
+            else if (slicer.contains(e.x, e.y)) onSlicer?.invoke()
+            else chips.firstOrNull { it.first.contains(e.x, e.y) }?.let {
+                if (!recording && !armed) { performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); onBars?.invoke(it.second) }
+            }
         }
         return true
     }

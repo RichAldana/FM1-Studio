@@ -19,6 +19,7 @@ object BarIcons {
     const val SAVE = 6        // a floppy: save the project
     const val OPEN = 7        // a folder: open a project
     const val EXPORT = 8      // an arrow out of a tray: export, send
+    const val STOP = 9        // a square: stop everything that plays
 
     private val path = Path()
     private val r = RectF()
@@ -100,6 +101,10 @@ object BarIcons {
                 path.moveTo(X(0.10f), Y(0.82f)); path.lineTo(X(0.24f), Y(0.46f)); path.lineTo(X(0.94f), Y(0.46f))
                 path.lineTo(X(0.80f), Y(0.82f)); path.close()
                 c.drawPath(path, p)
+            }
+            STOP -> {
+                p.style = Paint.Style.FILL
+                r.set(X(0.24f), Y(0.24f), X(0.76f), Y(0.76f)); c.drawRoundRect(r, s * 0.08f, s * 0.08f, p)
             }
             EXPORT -> {
                 p.style = Paint.Style.STROKE; p.strokeWidth = s * 0.09f

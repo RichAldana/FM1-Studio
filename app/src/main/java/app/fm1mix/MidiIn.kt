@@ -16,6 +16,15 @@ class MidiIn(ctx: Context) {
     var onPanelOct: ((Int) -> Unit)? = null
     /** while the firmware manager talks to the FM-1 (a flash, a backup): what it sends is not the emulated one's */
     @Volatile var paused = false
+    /** a MIDI device was opened: the names it goes by (name, product, manufacturer), from the main thread's handler */
+    var onDevice: ((List<String>) -> Unit)? = null
+    /** teaching a controller: the next note or CC heard goes here (set to null once taken) */
+    @Volatile var learner: ((MidiProfiles.Heard) -> Unit)? = null
+    /** a plugged controller's CC that belongs to a fader of the faders panel: (fader, value) */
+    @Volatile var faders: ((Int, Int) -> Unit)? = null
+    /** the names of the devices plugged now, one list each */
+    private val known = mutableListOf<List<String>>()
+    fun deviceNames(): List<List<String>> = synchronized(known) { known.toList() }
 
     private val mm = ctx.getSystemService(Context.MIDI_SERVICE) as MidiManager
     private val devices = mutableListOf<MidiDevice>()
@@ -32,7 +41,12 @@ class MidiIn(ctx: Context) {
                 else if (tmp[i] == 0x9E.toByte() && i + 2 < n && tmp[i + 2] > 0 && (tmp[i + 1] == 0.toByte() || tmp[i + 1] == 1.toByte()))
                     onPanelOct?.invoke(if (tmp[i + 1] == 0.toByte()) -1 else 1)
             }
-            Native.midiAt(tmp, n, timestamp)     // (when it came: the clock is evened out from there)
+            // (teaching: the control touched is taken by the screen, it does not play the panel)
+            learner?.let { l -> MidiProfiles.hear(tmp, n)?.let { h -> learner = null; l(h); return } }
+            // the faders panel's CCs: they move the screen's faders and reach the firmware from there
+            var len = n
+            faders?.let { f -> len = Faders.takeOut(tmp, n, f); if (len == 0) return }
+            Native.midiAt(tmp, len, timestamp)     // (when it came: the clock is evened out from there)
         }
     }
 
@@ -41,6 +55,10 @@ class MidiIn(ctx: Context) {
         mm.devices.forEach { open(it, handler) }
         val cb = object : MidiManager.DeviceCallback() {
             override fun onDeviceAdded(info: MidiDeviceInfo) = open(info, handler)
+            override fun onDeviceRemoved(info: MidiDeviceInfo) {
+                val n = info.properties.getString(MidiDeviceInfo.PROPERTY_NAME)
+                synchronized(known) { known.removeAll { it.firstOrNull() == n } }
+            }
         }
         callback = cb
         mm.registerDeviceCallback(cb, handler)
@@ -48,6 +66,11 @@ class MidiIn(ctx: Context) {
 
     private fun open(info: MidiDeviceInfo, handler: Handler) {
         if (info.outputPortCount == 0) return   // nothing sends to us
+        val pr = info.properties
+        val names = listOf(MidiDeviceInfo.PROPERTY_NAME, MidiDeviceInfo.PROPERTY_PRODUCT, MidiDeviceInfo.PROPERTY_MANUFACTURER)
+            .mapNotNull { pr.getString(it)?.takeIf { s -> s.isNotBlank() } }.distinct()
+        synchronized(known) { known.add(names) }
+        handler.post { onDevice?.invoke(names) }
         mm.openDevice(info, { dev ->
             if (dev != null) {
                 dev.openOutputPort(0)?.connect(receiver)

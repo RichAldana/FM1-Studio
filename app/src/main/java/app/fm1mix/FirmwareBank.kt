@@ -20,6 +20,7 @@ import java.util.zip.ZipOutputStream
  *
  *   Documents/FM1 Mix/Firmwares/
  *     Initial/                     the packages as the Hub publishes them (each one the app downloaded or flashed)
+ *     Importes/                    the packages the user imported from a file (a copy, listed with the others)
  *     Sauvegardes/<firmware>/<date>/
  *       firmware.fwsc              the package that was on the FM-1 (when the app knows it) or the one written
  *       donnees.<ext>              what the firmware saved (Fm1Backup: its file, its sections: LOOM-8's sounds)
@@ -34,6 +35,9 @@ class FirmwareBank(private val ctx: Context) {
         val REL get() = Environment.DIRECTORY_DOCUMENTS + "/$ROOT/Firmwares/"
         val INITIAL get() = REL + "Initial/"
         val SAVES get() = REL + "Sauvegardes/"
+        val IMPORTED get() = REL + "Importes/"
+        /** the set-ups (Sources.kt): Documents/FM1 Mix/Set-ups */
+        val SETUPS get() = Environment.DIRECTORY_DOCUMENTS + "/$ROOT/Set-ups/"
         const val HISTORY = "Historique.json"
         private val STAMP = SimpleDateFormat("yyyy-MM-dd HH-mm", Locale.ROOT)
 
@@ -61,12 +65,19 @@ class FirmwareBank(private val ctx: Context) {
         return out
     }
 
+    /** the set-ups saved, newest first */
+    fun setups(): List<Item> = query("$SETUPS%").filter { it.name.endsWith(".fm1setup", true) }
+
     /** every file of the bank */
     fun all(): List<Item> = query("$REL%")
 
     fun read(uri: Uri): ByteArray = cr.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException(tr("fichier illisible", "unreadable file"))
 
-    private fun mime(name: String) = if (name.endsWith(".json")) "application/json" else "application/octet-stream"
+    private fun mime(name: String) = when {
+        name.endsWith(".json") -> "application/json"
+        name.endsWith(".fm1setup") -> "text/plain"
+        else -> "application/octet-stream"
+    }
 
     /** [bytes] as [dir]/[name] (over the file of that name when there is one), whole or not at all */
     fun write(dir: String, name: String, bytes: ByteArray): Uri {
@@ -101,6 +112,18 @@ class FirmwareBank(private val ctx: Context) {
         if (initials().any { it.name == n && it.size == bytes.size.toLong() }) return
         write(INITIAL, n, bytes)
     }
+
+    // ------------------------------------------------------------------ Importes
+
+    /** a package the user imported from a file, kept once (same name and size): Documents/FM1 Mix/Firmwares/Importes */
+    fun keepImported(name: String, bytes: ByteArray) {
+        val n = clean(name)
+        if (query("$IMPORTED%").any { it.name == n && it.size == bytes.size.toLong() }) return
+        write(IMPORTED, n, bytes)
+    }
+
+    /** the packages the user brought, from the bank's Importes folder (they stay when the app is reinstalled) */
+    fun imported(): List<Item> = query("$IMPORTED%").filter { it.name.endsWith(".fwsc", true) }
 
     // ------------------------------------------------------------------ Sauvegardes
 
@@ -165,6 +188,10 @@ class FirmwareBank(private val ctx: Context) {
         }
         return null
     }
+
+    /** whether the bank holds the package of a firmware that says [identity]: one the app wrote, or one given to keep */
+    fun holds(identity: String): Boolean =
+        packageFor(identity) != null || saves().any { it.pkg != null && it.identity == identity }
 
     /** whether the app installed m-bootloader on an FM-1 (the last flash that said so) */
     fun bootInstalled(): Boolean {

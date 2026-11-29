@@ -15,6 +15,13 @@ use std::time::{Duration, Instant};
 
 const RAM_BASE: u32 = 0x01c0_0000;
 const RAM_SIZE: usize = 1 << 20;
+/// After underruns, the emulated FM-1's queue grows (4 ms each, 40 ms at most); it is given back 1 ms every CALM_STEP
+/// without one.
+const CALM_STEP: Duration = Duration::from_secs(10);
+/// How long the emulated FM-1's queue is watched, once the sound has started, before its target is set: the setting
+/// is the most it keeps; under it, how low it really fell plus a margin (4 ms in low latency, at least 8; 10 ms
+/// otherwise, at least 20). An underrun puts 2 ms back for good.
+const EMU_LEARN: Duration = Duration::from_secs(8);
 /// Machine time kept ahead of the wall clock while no audio has started yet.
 const LEAD_MS: f64 = 60.0;
 /// the transport bytes reach the firmware this much after the audio queue's length (clocksync.rs): the queue is a
@@ -112,6 +119,8 @@ enum Cmd {
     Midi(Vec<u8>),
     /// MIDI bytes and when they arrived (ms, CLOCK_MONOTONIC: Android's timestamp): the transport bytes are evened out
     MidiAt(Vec<u8>, f64),
+    /// bytes straight to the firmware's MIDI IN, whatever the mode (the screen's faders)
+    MidiIn(Vec<u8>),
     Mode(MidiMode, Option<Box<Profile>>),
     /// a message to the emulated FM-1 over its USB-MIDI (EMU_USB)
     Usb(Vec<u8>),
@@ -182,6 +191,14 @@ impl MidiParser {
 /// detents a second plays a little late (tests/enc_bursts.rs). (0.13 spaced them 20 ms and dropped past 40 waiting:
 /// a fast turn lagged and lost travel.)
 const ENC_MIN_MS: u64 = 9;
+/// Detents handed over together are played at the pace they were turned: spread over the time since the encoder's
+/// previous ones (up to ENC_MAX_MS a detent), not back to back at ENC_MIN_MS. A firmware that speeds up when the
+/// detents come fast (its acceleration) took a slow turn bunched by USB and Android (4 detents in a packet every
+/// 80 ms) for a turn at 111 a second: jumps. After ENC_IDLE_MS without a detent the turn starts afresh (its pace
+/// unknown: ENC_MIN_MS); past ENC_BACKLOG waiting, it catches up at ENC_MIN_MS (no lag piling up).
+const ENC_MAX_MS: u64 = 40;
+const ENC_IDLE_MS: u64 = 250;
+const ENC_BACKLOG: i32 = 8;
 
 struct Router {
     mode: MidiMode,
@@ -191,6 +208,12 @@ struct Router {
     /// detents waiting per encoder (+ clockwise), and the machine cycle the next may go at
     enc_q: [i32; 8],
     enc_due: [u64; 8],
+    /// when each encoder's last detents came (machine cycles), and the gap its waiting ones are played at
+    enc_seen: [u64; 8],
+    enc_gap: [u64; 8],
+    /// the machine's time and rate, as of the last tick
+    now: u64,
+    hz: u64,
     /// the knob speed's leftovers per encoder, in quarter detents (|x| < 4)
     enc_frac: [i32; 8],
     /// the transport bytes (clock, Start, Continue, Stop), scheduled to reach the firmware evenly (clocksync.rs)
@@ -208,6 +231,19 @@ struct Router {
 pub static KNOB_SPEED_Q: AtomicU32 = AtomicU32::new(4);
 pub static KNOB_SPEED_ALL: AtomicBool = AtomicBool::new(false);
 
+/// The gap (machine cycles) to play an encoder's waiting detents at: `n` new ones came at `now`, its previous ones at
+/// `seen`, `waiting` in all. The time they took to turn, spread over them; at ENC_MIN_MS for a fresh turn or a
+/// backlog; ENC_MAX_MS at most.
+fn enc_pace(now: u64, seen: u64, n: i32, waiting: i32, hz: u64) -> u64 {
+    let ms = hz / 1000;
+    let (min, max) = (ms * ENC_MIN_MS, ms * ENC_MAX_MS);
+    let since = now.saturating_sub(seen);
+    if hz == 0 || seen == 0 || since >= ms * ENC_IDLE_MS || waiting > ENC_BACKLOG || n <= 0 {
+        return min;
+    }
+    (since / n as u64).clamp(min, max)
+}
+
 /// `clicks` detents turned at speed `q` (quarters), with `frac` the encoder's leftover: the detents to play.
 fn scale_detents(clicks: i32, q: i32, frac: &mut i32) -> i32 {
     if q == 4 {
@@ -221,7 +257,7 @@ fn scale_detents(clicks: i32, q: i32, frac: &mut i32) -> i32 {
 
 impl Router {
     fn new() -> Self {
-        Router { mode: MidiMode::ClockOnly, mapper: None, parser: MidiParser::default(), outs: Vec::new(), enc_q: [0; 8], enc_due: [0; 8], enc_frac: [0; 8],
+        Router { mode: MidiMode::ClockOnly, mapper: None, parser: MidiParser::default(), outs: Vec::new(), enc_q: [0; 8], enc_due: [0; 8], enc_seen: [0; 8], enc_gap: [0; 8], now: 0, hz: 0, enc_frac: [0; 8],
                  sync: Default::default(), t_arr: 0.0, pot_msb: None, pot_hi: 0 }
     }
 
@@ -232,6 +268,7 @@ impl Router {
         }
         self.flush(m);
         self.enc_q = [0; 8];
+        self.enc_gap = [0; 8];
         self.enc_frac = [0; 8];
         self.mapper = profile.map(|p| Mapper::new(*p));
         self.mode = mode;
@@ -266,19 +303,26 @@ impl Router {
         }
         let scaled = (2..=5).contains(&i) || KNOB_SPEED_ALL.load(Ordering::Relaxed);
         let n = if scaled { scale_detents(clicks, KNOB_SPEED_Q.load(Ordering::Relaxed) as i32, &mut self.enc_frac[i]) } else { clicks };
+        if n == 0 {
+            return;
+        }
         self.enc_q[i] = (self.enc_q[i] + n).clamp(-1000, 1000);
+        self.enc_gap[i] = enc_pace(self.now, self.enc_seen[i], n.abs(), self.enc_q[i].abs(), self.hz);
+        self.enc_seen[i] = self.now;
     }
 
     /// The detents due now, one per encoder (called at each turn of the machine loop).
     fn tick(&mut self, m: &mut Machine) {
         let now = m.soc.periph.cycles;
-        let gap = m.soc.periph.hz / 1000 * ENC_MIN_MS;
+        self.now = now;
+        self.hz = m.soc.periph.hz;
+        let min_gap = self.hz / 1000 * ENC_MIN_MS;
         for i in 0..8 {
             let q = self.enc_q[i];
             if q != 0 && now >= self.enc_due[i] {
                 m.soc.periph.apply(&Action::Enc { enc: i as u8, clicks: q.signum() });
                 self.enc_q[i] -= q.signum();
-                self.enc_due[i] = now + gap;
+                self.enc_due[i] = now + self.enc_gap[i].max(min_gap);
             }
         }
     }
@@ -306,8 +350,9 @@ impl Router {
         if st == 0xfb { crate::loops::midi_continue(); }
         if st == 0xfc { crate::loops::midi_stop(); }
         if (0xf8..=0xfc).contains(&st) {
-            // to the firmware evenly spaced, a fixed time after they came (clocksync.rs; the machine loop plays them)
-            self.sync.push(st, self.t_arr);
+            // to the firmware evenly spaced, a fixed time after they came (clocksync.rs; the machine loop plays them);
+            // not when the emulated FM-1 is the master (clock.rs: it keeps its own time, or the app's)
+            if !crate::clock::master_emu() { self.sync.push(st, self.t_arr); }
             return;
         }
         if st >= 0xf8 {
@@ -399,8 +444,21 @@ pub struct Shared {
     load: AtomicU32,
     halted: AtomicBool,
     /// what the emulated FM-1 keeps queued at least, and the captured one's target (ms): the latency settings
-    emu_base_ms: AtomicU32,
+    /// the emulated FM-1's queue: its setting (the most), the alignment delay on top, low latency, learn again; and
+    /// the fewest frames left in it after a read since the learning started (machine_loop learns how little it needs)
+    emu_cap_ms: AtomicU32,
+    emu_align_ms: AtomicU32,
+    emu_low: AtomicBool,
+    emu_relearn: AtomicBool,
+    emu_min_left: AtomicU64,
+    /// what it learned (f32 bits, ms; 0 while learning), for the screen
+    emu_learned_ms: AtomicU32,
+    /// the captured FM-1's queue: the most it keeps (the setting), the alignment delay on top, low latency (1/0); the
+    /// drift reader learns how little it needs under the cap (dsp.rs read_adaptive)
     ext_target_ms: AtomicU32,
+    ext_extra_ms: AtomicU32,
+    ext_low: AtomicBool,
+    ext_relearn: AtomicBool,
     ext_reader: Mutex<crate::dsp::DriftReader>,
     limiter: Mutex<crate::dsp::Limiter>,
     /// the EQs: the emulated FM-1, the real one, the master of what plays, the master of what is recorded, the loops
@@ -412,6 +470,8 @@ pub struct Shared {
     peak_loop: AtomicU32,
     /// the firmware's saved state (state.rs) and its generation, published when the flash settles after a change
     saved: Mutex<Option<(u64, Vec<u8>)>>,
+    /// the output's dither noise (dsp::to_i16_dithered): xorshift32's state
+    dither: AtomicU32,
 }
 
 impl Shared {
@@ -440,8 +500,16 @@ impl Shared {
             load: AtomicU32::new(0),
             hint: AtomicBool::new(false),
             halted: AtomicBool::new(false),
-            emu_base_ms: AtomicU32::new(EMU_MS_NORMAL),
+            emu_cap_ms: AtomicU32::new(EMU_MS_NORMAL),
+            emu_align_ms: AtomicU32::new(0),
+            emu_low: AtomicBool::new(false),
+            emu_relearn: AtomicBool::new(false),
+            emu_min_left: AtomicU64::new(u64::MAX),
+            emu_learned_ms: AtomicU32::new(0),
             ext_target_ms: AtomicU32::new(EXT_MS_NORMAL),
+            ext_extra_ms: AtomicU32::new(0),
+            ext_low: AtomicBool::new(false),
+            ext_relearn: AtomicBool::new(false),
             ext_reader: Mutex::new(crate::dsp::DriftReader::default()),
             limiter: Mutex::new(crate::dsp::Limiter::default()),
             eq: Mutex::new([crate::dsp::Eq3::default(); 5]),
@@ -449,6 +517,7 @@ impl Shared {
             peak_rec: AtomicU32::new(0),
             peak_loop: AtomicU32::new(0),
             saved: Mutex::new(None),
+            dither: AtomicU32::new(0x9E37_79B9),
         }
     }
 }
@@ -467,6 +536,7 @@ impl Engine {
     /// Boot a firmware package (.fwsc). `flash`: what an earlier run saved (`stop`, `saved_if_changed`: state.rs).
     pub fn start(pkg: &[u8], flash: Option<&[u8]>, mhz: u64, new_chip: bool) -> Result<Engine, String> {
         let mut m = Machine::new(pkg, flash, mhz, new_chip)?;
+        crate::clock::reset();
         if EMU_USB.load(Ordering::Relaxed) {
             m.soc.usb_plug(); // (the cable, and the host's frame every millisecond)
         }
@@ -515,6 +585,10 @@ impl Engine {
     /// What reaches the firmware depends on the mode (see [`MidiMode`]).
     pub fn midi(&self, bytes: &[u8]) {
         let _ = self.tx.send(Cmd::Midi(bytes.to_vec()));
+    }
+    /// Bytes to the firmware's MIDI IN as they are, whatever the mode: what the screen's faders send.
+    pub fn midi_in(&self, bytes: &[u8]) {
+        let _ = self.tx.send(Cmd::MidiIn(bytes.to_vec()));
     }
     /// The same, with when they arrived (ms, CLOCK_MONOTONIC): the clock is evened out from there.
     pub fn midi_at(&self, bytes: &[u8], t_ms: f64) {
@@ -578,8 +652,13 @@ impl Engine {
     /// < 0 the emulated one, to line the two up.
     pub fn set_latency(&self, low: bool, offset_ms: i32) {
         let (e, x) = if low { (EMU_MS_LOW, EXT_MS_LOW) } else { (EMU_MS_NORMAL, EXT_MS_NORMAL) };
-        self.shared.emu_base_ms.store(e + (-offset_ms).max(0) as u32, Ordering::Relaxed);
-        self.shared.ext_target_ms.store(x + offset_ms.max(0) as u32, Ordering::Relaxed);
+        let sh = &self.shared;
+        let emu_changed = sh.emu_cap_ms.swap(e, Ordering::Relaxed) != e || sh.emu_low.swap(low, Ordering::Relaxed) != low;
+        sh.emu_align_ms.store((-offset_ms).max(0) as u32, Ordering::Relaxed);
+        if emu_changed { sh.emu_relearn.store(true, Ordering::Relaxed); }
+        let changed = sh.ext_target_ms.swap(x, Ordering::Relaxed) != x || sh.ext_low.swap(low, Ordering::Relaxed) != low;
+        sh.ext_extra_ms.store(offset_ms.max(0) as u32, Ordering::Relaxed);
+        if changed { sh.ext_relearn.store(true, Ordering::Relaxed); }
     }
 
     /// Fill `out` (stereo i16 interleaved) with the emulated FM-1 and the captured audio, each
@@ -592,6 +671,7 @@ impl Engine {
     /// is recorded (sent to the FM-1 itself, the output leaves it out; a recording keeps it).
     pub fn read_mixed_rec(&self, out: &mut [i16], g_emu: f32, g_ext: f32, g_ext_rec: f32) {
         let t_start = std::time::Instant::now();
+        let mut laps = crate::perf::Laps::new();
         let sh = &self.shared;
         let n = out.len();
         let mut emu = vec![0i16; n];
@@ -602,6 +682,10 @@ impl Engine {
             for (i, s) in q.drain(..take).enumerate() {
                 emu[i] = s;
             }
+            if sh.started.load(Ordering::Relaxed) { sh.emu_min_left.fetch_min((q.len() / 2) as u64, Ordering::Relaxed); }
+            // the frame heard now, and the emulated clock there (clock.rs)
+            let f0 = crate::clock::EMU_HEAD.fetch_add((take / 2) as u64, Ordering::Relaxed);
+            crate::clock::grid(f0, n / 2);
             if take < n && sh.started.load(Ordering::Relaxed) {
                 sh.underruns.fetch_add(1, Ordering::Relaxed);
             }
@@ -610,12 +694,20 @@ impl Engine {
         {
             // the real FM-1, read at the phone's clock however its own drifts (dsp.rs): no cut, no repeat
             let mut extf = vec![0f32; n & !1];
-            let target = (sh.ext_target_ms.load(Ordering::Relaxed) as f64 * SAMPLES_PER_MS / 2.0) as usize;
+            // its queue: the setting is the most it keeps; under it, what the USB's unevenness needs (learned in the
+            // first seconds), the alignment delay on top
+            let fpm = SAMPLES_PER_MS / 2.0;
+            let cap = (sh.ext_target_ms.load(Ordering::Relaxed) as f64 * fpm) as usize;
+            let extra = (sh.ext_extra_ms.load(Ordering::Relaxed) as f64 * fpm) as usize;
+            let low = sh.ext_low.load(Ordering::Relaxed);
+            let (margin, floor) = if low { (2.0 * fpm, 4.0 * fpm) } else { (6.0 * fpm, 8.0 * fpm) };
             let mut q = sh.ext.lock().unwrap();
             let mut r = sh.ext_reader.lock().unwrap();
+            if sh.ext_relearn.swap(false, Ordering::Relaxed) { r.relearn(); }
             let was = r.underruns;
-            r.read(&mut q, &mut extf, target);
+            r.read_adaptive(&mut q, &mut extf, cap, extra, margin as usize, floor as usize);
             ext_late = r.latency_frames(&q);
+            crate::clock::EXT_LATE.store(ext_late.to_bits(), Ordering::Relaxed);
             if r.underruns != was {
                 sh.ext_underruns.fetch_add(1, Ordering::Relaxed);
             }
@@ -640,7 +732,9 @@ impl Engine {
         // the loop player (loops.rs): a part per slot (each its track's effect), and the passage screen's preview
         let n2 = n & !1;
         let mut parts = vec![0f32; crate::loops::PARTS * n2];
+        laps.skip();
         crate::loops::process_split(&mut parts, n2, &xf, ext_late);
+        laps.lap(crate::perf::LOOPS);
         eq[0].process(&mut ef);
         eq[1].process(&mut xf);
         // the tracks (fx.rs), each through its effect: the emulated FM-1 (1), the real one (2: only when it plays from
@@ -659,9 +753,12 @@ impl Engine {
         // (never waits: while the screen changes an effect, this block goes dry rather than late)
         let mut fxb = crate::fx::ENGINE.try_lock().ok();
         if let Some(bank) = fxb.as_mut().and_then(|g| g.as_mut()) {
+            laps.skip();
             bank.process(1, &mut eb);
+            laps.lap(crate::perf::FX0 + 1);
             if phone { bank.process(2, &mut xb); }
-            for k in 0..crate::loops::SLOTS { bank.process(3 + k, &mut parts[k * n2..(k + 1) * n2]); }
+            laps.lap(crate::perf::FX0 + 2);
+            for k in 0..crate::loops::SLOTS { bank.process(3 + k, &mut parts[k * n2..(k + 1) * n2]); laps.lap(crate::perf::FX0 + 3 + k); }
         }
         // the loops' strip: their sum through its EQ, at its volume and the master's
         let mut lp = vec![0f32; n2];
@@ -671,14 +768,17 @@ impl Engine {
         eq[4].set(eq_db(EQ_LOOP));
         eq[4].process(&mut lp);
         let lg = f32::from_bits(crate::loops::GAIN.load(Ordering::Relaxed));
-        let gl = lr(lg, 0.0, gm);
+        let gl = lr(lg, get_f(&crate::dsp::BAL_LOOP), gm);
+        let rd = crate::radio::pull(n);                      // the web radio's strip (empty when off)
         let mut mix = vec![0f32; n];
+        let mut lrec = vec![0f32; n];                       // the loops' strip as it plays: a file of its own for the recorder
         for i in 0..n {
             let l = if i < n2 { lp[i] * gl[i & 1] } else { 0.0 };
             pl = pl.max(l.abs() as u32);
-            mix[i] = eb[i] + xb[i] + l;
+            lrec[i] = l;
+            mix[i] = eb[i] + xb[i] + l + rd.get(i).copied().unwrap_or(0.0);
         }
-        if let Some(bank) = fxb.as_mut().and_then(|g| g.as_mut()) { bank.process(0, &mut mix); }
+        if let Some(bank) = fxb.as_mut().and_then(|g| g.as_mut()) { laps.skip(); bank.process(0, &mut mix); laps.lap(crate::perf::FX0); }
         drop(fxb);
         let mut rec = vec![0f32; n];
         for i in 0..n {
@@ -691,17 +791,29 @@ impl Engine {
         sh.peak_out.fetch_max(mix.iter().fold(0f32, |m, v| m.max(v.abs())) as u32, Ordering::Relaxed);
         sh.peak_rec.fetch_max(rec.iter().fold(0f32, |m, v| m.max(v.abs())) as u32, Ordering::Relaxed);
         if crate::dsp::LIMIT.load(Ordering::Relaxed) {
+            laps.skip();
             sh.limiter.lock().unwrap().process(&mut mix);
+            laps.lap(crate::perf::LIMITER);
         }
-        for i in 0..n {
-            out[i] = clamp16(mix[i]);
+        {
+            // to 16 bits, dithered where a sample falls between two steps (dsp.rs)
+            let mut rng = sh.dither.load(Ordering::Relaxed);
+            for i in 0..n {
+                out[i] = crate::dsp::to_i16_dithered(mix[i], &mut rng);
+            }
+            sh.dither.store(rng, Ordering::Relaxed);
         }
         sh.peak_emu.fetch_max(pe, Ordering::Relaxed);
         sh.peak_ext.fetch_max(px, Ordering::Relaxed);
         sh.peak_loop.fetch_max(pl, Ordering::Relaxed);
-        crate::recorder::feed_mix(&emu, &ext, rec);
+        laps.skip();
+        crate::recorder::feed_mix_lr(&emu, &ext, lrec, rd, rec);
+        laps.lap(crate::perf::RECORDER);
         // the audio thread's load: this block's work against its length (the peak, falling 2 % a block)
         let spent = t_start.elapsed().as_secs_f64();
+        crate::perf::add(crate::perf::BLOCK, (spent * 1e9) as u64);
+        crate::perf::frames((n / 2) as u64);
+        crate::perf::EXT_QUEUE_US.store((ext_late / 44.1 * 1000.0).max(0.0) as u64, Ordering::Relaxed);
         let pct = (spent / ((n / 2).max(1) as f64 / 44100.0) * 100.0) as f32;
         let old = f32::from_bits(crate::fx::AUDIO_LOAD.load(Ordering::Relaxed));
         crate::fx::AUDIO_LOAD.store(pct.max(old * 0.98).to_bits(), Ordering::Relaxed);
@@ -725,6 +837,11 @@ impl Engine {
         drop(q);
         (ms, ppm, self.shared.limiter.lock().unwrap().reduction_db())
     }
+
+    /// The emulated FM-1's queue target learned (ms), 0 while it is still learning.
+    pub fn emu_learned_ms(&self) -> f32 { f32::from_bits(self.shared.emu_learned_ms.load(Ordering::Relaxed)) }
+    /// The captured FM-1's queue target learned (ms, the alignment delay not counted), 0 while it is still learning.
+    pub fn ext_learned_ms(&self) -> f32 { (self.shared.ext_reader.lock().unwrap().learned / 44.1) as f32 }
 
     pub fn status(&self) -> String {
         let s = self.shared.status.lock().unwrap().clone();
@@ -769,7 +886,10 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
     let mut router = Router::new();
     let start = Instant::now();
     let mut offset_ms = 0.0f64;
-    let mut extra_ms = 0.0f64;      // added after underruns, up to 40 ms
+    let mut extra_ms = 0.0f64;      // added after underruns, up to 40 ms; given back a millisecond every CALM_STEP after
+    let mut calm_since = Instant::now();
+    // the queue's target, learned from how low it falls in the first seconds (0: learning; EMU_LEARN)
+    let (mut learned_ms, mut learn_from, mut warm_from) = (0.0f64, None::<Instant>, None::<Instant>);
     let mut underruns_seen = 0u64;
     let mut last_ui = Instant::now();
     let mut last_stat = Instant::now();
@@ -792,6 +912,7 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
                 Cmd::Act(a) => m.soc.periph.apply(&a),
                 Cmd::Midi(b) => { router.t_arr = crate::clocksync::now_ms(); router.bytes(m, sh, &b) }
                 Cmd::MidiAt(b, t) => { router.t_arr = t; router.bytes(m, sh, &b) }
+                Cmd::MidiIn(b) => { for &x in &b { m.soc.periph.apply(&Action::Midi { b: x }) } }
                 Cmd::Mode(mode, p) => { router.set_mode(m, mode, p); sh.panel_held.store(0, Ordering::Relaxed) }
                 Cmd::Usb(b) => m.soc.usb.midi_send(&b),
             }
@@ -805,6 +926,12 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
                 }
             }
             let got = m.soc.usb.midi_take();
+            if !got.is_empty() && crate::clock::fw_clock() {
+                // the clock the emulated firmware sends (clock.rs), at the frame it makes now
+                let p = crate::clock::EMU_HEAD.load(Ordering::Relaxed) + (sh.emu.lock().unwrap().len() / 2) as u64;
+                let wall = crate::clocksync::now_ms();
+                for msg in &got { crate::clock::from_emu(p, msg, wall); }
+            }
             if !got.is_empty() {
                 let mut q = sh.usb_in.lock().unwrap();
                 q.extend(got);
@@ -817,13 +944,51 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
         if real - emu_ms > 250.0 {
             offset_ms += real - emu_ms - LEAD_MS; // too far behind: resync, do not race
         }
+        // the queue's target learned (EMU_LEARN after the sound starts): how low it fell under its setting, plus a margin
+        if sh.emu_relearn.swap(false, Ordering::Relaxed) { learned_ms = 0.0; learn_from = None; warm_from = None; }
+        if learned_ms == 0.0 && sh.started.load(Ordering::Relaxed) {
+            // (the first 2 s are the queue filling up and the firmware starting: not watched)
+            let warm = *warm_from.get_or_insert_with(Instant::now);
+            match learn_from {
+                None if warm.elapsed() >= Duration::from_secs(2) => { learn_from = Some(Instant::now()); sh.emu_min_left.store(u64::MAX, Ordering::Relaxed); }
+                None => {}
+                Some(t) if t.elapsed() >= EMU_LEARN => {
+                    let cap = sh.emu_cap_ms.load(Ordering::Relaxed) as f64;
+                    let held = cap + sh.emu_align_ms.load(Ordering::Relaxed) as f64 + extra_ms;
+                    let left = sh.emu_min_left.load(Ordering::Relaxed);
+                    let left_ms = if left == u64::MAX { held } else { left as f64 / 44.1 };
+                    let (margin, floor) = if sh.emu_low.load(Ordering::Relaxed) { (4.0, 8.0) } else { (10.0, 20.0) };
+                    learned_ms = ((held - left_ms).max(0.0) + margin).clamp(floor, cap);
+                    sh.emu_learned_ms.store((learned_ms as f32).to_bits(), Ordering::Relaxed);
+                }
+                _ => {}
+            }
+        }
         let u = sh.underruns.load(Ordering::Relaxed);
         if u > underruns_seen {
             extra_ms = (extra_ms + 4.0).min(40.0); // an underrun: queue a little more
+            calm_since = Instant::now();
+            // and for good, under the setting: 2 ms more than learned (or the setting, when it was still learning)
+            let cap = sh.emu_cap_ms.load(Ordering::Relaxed) as f64;
+            learned_ms = if learned_ms == 0.0 { cap } else { (learned_ms + 2.0).min(cap) };
+            sh.emu_learned_ms.store((learned_ms as f32).to_bits(), Ordering::Relaxed);
+        } else if extra_ms > 0.0 && calm_since.elapsed() >= CALM_STEP {
+            // ten seconds without one: a millisecond back (it only grew until 0.48: the latency chosen came back
+            // only with a new start)
+            extra_ms = (extra_ms - 1.0).max(0.0);
+            calm_since = Instant::now();
         }
         underruns_seen = u;
-        let target_ms = sh.emu_base_ms.load(Ordering::Relaxed) as f64 + extra_ms;
-        let buffered = sh.emu.lock().unwrap().len() as f64 / SAMPLES_PER_MS;
+        let cap_ms = sh.emu_cap_ms.load(Ordering::Relaxed) as f64;
+        let base_ms = if learned_ms > 0.0 { learned_ms.min(cap_ms) } else { cap_ms };
+        let target_ms = base_ms + sh.emu_align_ms.load(Ordering::Relaxed) as f64 + extra_ms;
+        let queued = sh.emu.lock().unwrap().len();
+        let buffered = queued as f64 / SAMPLES_PER_MS;
+        // the app's tempo into the emulated firmware (clock.rs), at the frame it makes next
+        if crate::clock::app_clock() || crate::clock::app_running() {
+            let p = crate::clock::EMU_HEAD.load(Ordering::Relaxed) + (queued / 2) as u64;
+            crate::clock::machine(p, crate::fx::bpm_internal(), crate::clocksync::now_ms(), &mut |b| m.soc.periph.apply(&Action::Midi { b }));
+        }
         let behind = if m.soc.periph.audio_halves > 0 { buffered < target_ms } else { emu_ms < real + LEAD_MS };
         // the transport bytes due (clocksync.rs): the emulated time heard now is at the head of the audio queue; a
         // byte that came at phone time t is played at emulated time t + (heard - phone) + the queue's length and a
@@ -875,6 +1040,7 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
             if q.len() > cap {
                 let extra = (q.len() - cap) & !1;
                 q.drain(..extra);
+                crate::clock::EMU_HEAD.fetch_add((extra / 2) as u64, Ordering::Relaxed);
             }
         }
         if let Some(h) = hint.as_mut() {
@@ -907,6 +1073,8 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
             let wall = stat_wall.elapsed();
             let speed = (e - stat_emu) as f64 / wall.as_secs_f64() / 1000.0;
             sh.load.store((busy.as_secs_f64() / wall.as_secs_f64() * 100.0).round() as u32, Ordering::Relaxed);
+            crate::perf::emu(busy.as_nanos() as u64, wall.as_nanos() as u64);
+            crate::perf::EMU_QUEUE_US.store((buffered * 1000.0) as u64, Ordering::Relaxed);
             busy = Duration::ZERO;
             *sh.status.lock().unwrap() =
                 format!("{:.2}x real time | {} MHz | queued {:.0} ms{}", speed, m.soc.periph.hz / 1_000_000, buffered,
@@ -922,6 +1090,25 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
 #[cfg(test)]
 mod tests {
     use super::MidiParser;
+
+    #[test]
+    fn detents_keep_the_pace_they_were_turned_at() {
+        use super::enc_pace;
+        let hz = 1_000_000;                                     // 1000 cycles a ms
+        let ms = |v: u64| v * 1000;
+        // 4 detents 80 ms after the last ones: 20 ms apart, as turned
+        assert_eq!(enc_pace(ms(1080), ms(1000), 4, 4, hz), ms(20));
+        // one detent 30 ms after the last: 30 ms
+        assert_eq!(enc_pace(ms(1030), ms(1000), 1, 1, hz), ms(30));
+        // a fast turn (3 in 16 ms): no slower than it can play, 9 ms
+        assert_eq!(enc_pace(ms(1016), ms(1000), 3, 3, hz), ms(9));
+        // slow (one every 200 ms): 40 ms at most, it does not lag
+        assert_eq!(enc_pace(ms(1200), ms(1000), 1, 1, hz), ms(40));
+        // a fresh turn (nothing for a while), or a backlog: at once
+        assert_eq!(enc_pace(ms(2000), ms(1000), 4, 4, hz), ms(9));
+        assert_eq!(enc_pace(ms(1080), ms(1000), 4, 12, hz), ms(9));
+        assert_eq!(enc_pace(ms(1080), 0, 4, 4, hz), ms(9));
+    }
 
     #[test]
     fn knob_speed_keeps_what_is_left() {

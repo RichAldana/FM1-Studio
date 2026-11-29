@@ -145,7 +145,12 @@ object FxState {
  *    pattern playing (green);
  *  - under the pad, its motions (Motion.kt): REC, the length of the next recording, the patterns A B C D (a tap: it
  *    plays from the next bar; an empty one: REC writes there; a long press: its menu), HOLD;
- *  - then the effect, by its type then its name; the tempo (the MIDI clock's, else TAP's).
+ *  - then, side by side: on the left the scope (the pad's curve drawing itself as it plays: Y amber, X faint; green
+ *    when a pattern plays it; a tap: draw a curve, CurveDrawView.kt), on the right the two rows: the effect's type
+ *    (row 1) and its name (row 2); the tempo (the MIDI clock's, else TAP's).
+ * CHAÎNE (in the strip) writes a chain of patterns (Motion.kt): the patterns touched then are its steps, written on
+ * the pad's top as they come, each with its times and its way; nothing plays until LANCER. A chain playing is shown
+ * there too, its step lit.
  * A pattern playing shows its finger on the pad, green.
  */
 class FxPadView(ctx: Context) : View(ctx) {
@@ -172,6 +177,17 @@ class FxPadView(ctx: Context) : View(ctx) {
     private var dragMoved = false
     private var pressPat = -1
     private var pressLong = false
+    /** the chain being written: its place on the pad (touches there are its buttons), the step chosen */
+    private val band = RectF()
+    private var chainSel = -1
+    /** the scope's history: when (ms), x, y, and 0 off / 1 the hand / 2 a pattern */
+    private val hT = LongArray(400)
+    private val hX = FloatArray(400)
+    private val hY = FloatArray(400)
+    private val hS = IntArray(400)
+    private var hN = 0
+    private var hTrack = -1
+    private val scope = RectF()
     private val longPress = Runnable {
         if (pressPat >= 0) {
             pressLong = true
@@ -208,6 +224,7 @@ class FxPadView(ctx: Context) : View(ctx) {
     private fun effectsTop() = height - rowH() - 2f * d
     private fun typesTop() = effectsTop() - rowH()
     private fun stripTop() = typesTop() - stripH() - 4f * d
+    private fun scopeW() = 96f * d
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
@@ -273,8 +290,14 @@ class FxPadView(ctx: Context) : View(ctx) {
         p.color = if (lit) amber else 0xFF55575C.toInt()
         c.drawCircle(px, py, 10f * d, p)
         p.style = Paint.Style.FILL
-        // ---- the motions: REC, the length, A B C D, HOLD
+        // ---- the chain: being written (its buttons), or playing (shown)
+        band.setEmpty()
+        if (Motion.chainEditing(t)) drawChainEditor(c, t)
+        else if (Motion.hasChain(t) && (Motion.chainPlaying(t) || Motion.chainWaiting(t))) drawChainLine(c, t)
+        // ---- the motions: REC, the length, CHAÎNE, A B C D, HOLD
         drawStrip(c, w, t)
+        // ---- the scope, left of the two rows
+        drawScope(c, t, cur != null)
         // ---- the types and the effects (TAP pinned at the right of the types)
         val rh = rowH()
         val ch = minOf(rh - 8f * d, 32f * d)
@@ -290,26 +313,75 @@ class FxPadView(ctx: Context) : View(ctx) {
         p.color = 0xFF8E8C87.toInt(); p.textSize = 9.5f * d
         c.drawText(if (info[2] > 0.5f) tr("horloge MIDI", "MIDI clock") else tr("interne", "internal"), w - 18f * d - tapW, y1 + ch / 2f + 11f * d, p)
         if (cat != null) {
-            rowRect[0].set(0f, typesTop(), w - tapW - tempoW - 20f * d, typesTop() + rh)
+            rowRect[0].set(scope.right + 4f * d, typesTop(), w - tapW - tempoW - 20f * d, typesTop() + rh)
             c.save(); c.clipRect(rowRect[0])
-            x = 12f * d - scroll[0]
+            x = scope.right + 8f * d - scroll[0]
             for (ty in cat.types) x = chip(c, x, y1, ch, cat.shown(ty).uppercase(), ty == s.type[t], true) {
                 s.type[t] = ty
                 scroll[1] = 0f
                 s.onChange?.invoke(); invalidate()
             }
             c.restore()
-            rowRect[1].set(0f, effectsTop(), w, effectsTop() + rh)
+            rowRect[1].set(scope.right + 4f * d, effectsTop(), w, effectsTop() + rh)
             c.save(); c.clipRect(rowRect[1])
-            x = 12f * d - scroll[1]
+            x = scope.right + 8f * d - scroll[1]
             val y2 = effectsTop() + (rh - ch) / 2f
             for (e in cat.ofType(s.type[t])) x = chip(c, x, y2, ch, cat.shown(e.label), e.index == s.selected[t], true) {
                 s.pick(t, if (s.selected[t] == e.index) -1 else e.index)    // (a second tap: no effect)
             }
             c.restore()
         }
-        val busy = Motion.recState(t) != Motion.EMPTY || Motion.isPlaying(t)
+        val busy = Motion.recState(t) != Motion.EMPTY || Motion.isPlaying(t) || s.hold[t]
         postInvalidateDelayed(if (down || busy) 33 else 250)
+    }
+
+    /**
+     * The scope: the last two bars (at the tempo; 4 s without one) of the pad's position on track [t], drawn as it
+     * comes: Y in amber, X faint; a pattern's in green. A tap opens the drawing of a curve (CurveDrawView).
+     */
+    private fun drawScope(c: Canvas, t: Int, hasFx: Boolean) {
+        scope.set(12f * d, typesTop() + 4f * d, 12f * d + scopeW(), effectsTop() + rowH() - 6f * d)
+        // (sample now: the hand, else a pattern playing, else nothing)
+        if (hTrack != t) { hN = 0; hTrack = t }
+        val mt = Motion.tracks[t]
+        val src = when { down || (FxState.hold[t] && hasFx) -> 1; Motion.isPlaying(t) && mt.pdown -> 2; else -> 0 }
+        val now = System.currentTimeMillis()
+        if (hN == hT.size) { System.arraycopy(hT, 1, hT, 0, hN - 1); System.arraycopy(hX, 1, hX, 0, hN - 1); System.arraycopy(hY, 1, hY, 0, hN - 1); System.arraycopy(hS, 1, hS, 0, hN - 1); hN-- }
+        hT[hN] = now; hX[hN] = if (src == 2) mt.px else fx; hY[hN] = if (src == 2) mt.py else fy; hS[hN] = src; hN++
+        p.style = Paint.Style.FILL; p.color = 0xFF16171A.toInt()
+        c.drawRoundRect(scope, 10f * d, 10f * d, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = 0xFF3A3C41.toInt()
+        c.drawRoundRect(scope, 10f * d, 10f * d, p)
+        p.style = Paint.Style.FILL
+        val bpm = info[0].takeIf { it > 20f } ?: 0f
+        val spanMs = if (bpm > 0f) (8 * 60000f / bpm).toLong() else 4000L
+        val inner = RectF(scope.left + 4f * d, scope.top + 14f * d, scope.right - 4f * d, scope.bottom - 4f * d)
+        // a line a beat
+        if (bpm > 0f) for (k in 1 until 8) { val x = inner.left + inner.width() * k / 8f; p.color = if (k == 4) 0xFF34363B.toInt() else 0xFF222428.toInt(); c.drawRect(x, inner.top, x + 0.8f * d, inner.bottom, p) }
+        p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND
+        for (lane in 0..1) {
+            var px0 = Float.NaN; var py0 = 0f
+            for (i in 0 until hN) {
+                val age = now - hT[i]
+                if (age > spanMs) continue
+                val x = inner.right - inner.width() * age / spanMs
+                if (hS[i] == 0) { px0 = Float.NaN; continue }
+                val v = if (lane == 0) hX[i] else hY[i]
+                val yy = inner.bottom - v * inner.height()
+                if (!px0.isNaN()) {
+                    p.strokeWidth = (if (lane == 1) 2f else 1.2f) * d
+                    p.color = if (hS[i] == 2) (if (lane == 1) green else 0x8862D36E.toInt()) else (if (lane == 1) amber else 0x88A9C7E8.toInt())
+                    c.drawLine(px0, py0, x, yy, p)
+                }
+                px0 = x; py0 = yy
+            }
+        }
+        p.style = Paint.Style.FILL
+        p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 8.5f * d; p.textAlign = Paint.Align.LEFT; p.color = 0xFF8E8C87.toInt()
+        c.drawText(if (src == 0) "LIVE" else if (src == 2) tr("PATTERN", "PATTERN") else "LIVE ●", scope.left + 7f * d, scope.top + 11f * d, p)
+        p.textAlign = Paint.Align.RIGHT; p.color = amber
+        c.drawText(tr("✎ dessiner", "✎ draw"), scope.right - 7f * d, scope.top + 11f * d, p)
+        chips.add(Pair(RectF(scope), { CurveDrawView.open(context, t) }))
     }
 
     /** REC, the length of the next recording, the patterns, HOLD: [t]'s */
@@ -344,7 +416,27 @@ class FxPadView(ctx: Context) : View(ctx) {
         p.typeface = Typeface.DEFAULT; p.textSize = 9f * d; p.color = 0xFF8E8C87.toInt()
         c.drawText(tr("mes.", "bars"), r.centerX(), r.centerY() + 11f * d, p)
         chips.add(Pair(RectF(r), { Motion.cycleBars(t) }))
-        x = r.right + 8f * d
+        x = r.right + 6f * d
+        // CHAÎNE: writing (amber), playing (green), waiting for its bar (blinking)
+        r.set(x, top + 6f * d, x + 50f * d, top + h - 6f * d)
+        val editing = Motion.chainEditing(t)
+        val chOn = Motion.chainPlaying(t)
+        val chWait = Motion.chainWaiting(t)
+        p.style = if (editing) Paint.Style.FILL else Paint.Style.STROKE; p.strokeWidth = 1.4f * d
+        p.color = when { editing -> amber; chOn -> green; chWait -> if (blink) amber else 0xFF3A3C41.toInt(); else -> 0xFF3A3C41.toInt() }
+        c.drawRoundRect(r, 9f * d, 9f * d, p)
+        p.style = Paint.Style.FILL; p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 9.5f * d
+        p.color = if (editing) 0xFF1E1F22.toInt() else if (chOn) green else 0xFFD9D6CE.toInt()
+        c.drawText(tr("CHAÎNE", "CHAIN"), r.centerX(), r.centerY() - 1f * d, p)
+        p.typeface = Typeface.DEFAULT; p.textSize = 8.5f * d
+        p.color = if (editing) 0xFF1E1F22.toInt() else 0xFF8E8C87.toInt()
+        c.drawText(when { editing -> tr("ÉCRIRE", "WRITING"); chOn -> tr("JOUE", "PLAYS"); chWait -> tr("ATTEND", "WAITS"); Motion.hasChain(t) -> "${Motion.chainShown(t).first.size} " + tr("pas", "steps"); else -> "" },
+            r.centerX(), r.centerY() + 11f * d, p)
+        chips.add(Pair(RectF(r), {
+            Motion.chainEdit(t)
+            chainSel = if (Motion.chainEditing(t)) Motion.chainShown(t).first.size - 1 else -1
+        }))
+        x = r.right + 6f * d
         // HOLD at the right
         p.textSize = 12f * d; p.typeface = Typeface.DEFAULT_BOLD
         val holdW = p.measureText("HOLD") + 22f * d
@@ -387,11 +479,117 @@ class FxPadView(ctx: Context) : View(ctx) {
         }
     }
 
+    /** a step of the chain: "A", "A ×2", "B ←", "C ↔"; [lit]: the one playing (green) or chosen (amber) */
+    private fun stepLabel(st: Motion.Step) = "ABCD"[st.pat].toString() +
+        (if (st.times > 1) " ×${st.times}" else "") + when (st.dir) { Motion.DIR_REV -> " ←"; Motion.DIR_PING -> " ↔"; else -> "" }
+
+    private fun stepChip(c: Canvas, x: Float, y: Float, h: Float, label: String, playing: Boolean, chosen: Boolean, act: (() -> Unit)?): Float {
+        p.textSize = 12f * d; p.typeface = Typeface.DEFAULT_BOLD; p.textAlign = Paint.Align.CENTER
+        val cw = p.measureText(label) + 16f * d
+        r.set(x, y, x + cw, y + h)
+        p.style = Paint.Style.FILL
+        p.color = when { playing -> green; chosen -> amber; else -> 0xFF2E3035.toInt() }
+        c.drawRoundRect(r, 8f * d, 8f * d, p)
+        p.color = if (playing || chosen) 0xFF1E1F22.toInt() else 0xFFD9D6CE.toInt()
+        c.drawText(label, r.centerX(), r.centerY() + 4.2f * d, p)
+        if (act != null) chips.add(Pair(RectF(r), act))
+        return x + cw + 4f * d
+    }
+
+    private fun loopsLabel(n: Int) = if (n == 0) tr("∞ boucle", "∞ loop") else tr("$n fois", "$n times")
+
+    /** the chain playing: one line on the pad's top, its step lit (the pad stays the pad) */
+    private fun drawChainLine(c: Canvas, t: Int) {
+        val (steps, loops, cur) = Motion.chainShown(t)
+        val h = 24f * d
+        val y = pad.top + 32f * d
+        p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 10f * d; p.textAlign = Paint.Align.LEFT
+        p.color = if (Motion.chainPlaying(t)) green else amber
+        val round = if (loops > 0 && Motion.chainPlaying(t)) " ${minOf(Motion.chainRoundShown(t) + 1, loops)}/$loops" else if (loops == 0) " ∞" else ""
+        val head = tr("CHAÎNE", "CHAIN") + round
+        c.drawText(head, pad.left + 14f * d, y + h / 2f + 3.5f * d, p)
+        var x = pad.left + 20f * d + p.measureText(head)
+        c.save(); c.clipRect(x, y, pad.right - 10f * d, y + h)
+        for ((k, st) in steps.withIndex()) {
+            if (k > 0) { p.color = 0xFF6A6C72.toInt(); p.textSize = 11f * d; p.textAlign = Paint.Align.CENTER; c.drawText("→", x + 5f * d, y + h / 2f + 4f * d, p); x += 12f * d }
+            x = stepChip(c, x, y, h, stepLabel(st), k == cur, false, null)
+        }
+        c.restore()
+    }
+
+    /** writing the chain: its steps (a tap: that one chosen), the chosen one's times and way, then how it plays and LANCER */
+    private fun drawChainEditor(c: Canvas, t: Int) {
+        val (steps, loops, cur) = Motion.chainShown(t)
+        if (chainSel >= steps.size) chainSel = steps.size - 1
+        val rowH = 30f * d
+        val gap = 6f * d
+        band.set(pad.left + 6f * d, pad.top + 30f * d, pad.right - 6f * d, pad.top + 30f * d + 3 * rowH + 4 * gap)
+        p.style = Paint.Style.FILL; p.color = 0xEE16171A.toInt()
+        c.drawRoundRect(band, 12f * d, 12f * d, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = amber
+        c.drawRoundRect(band, 12f * d, 12f * d, p)
+        p.style = Paint.Style.FILL
+        val left = band.left + 10f * d
+        val right = band.right - 10f * d
+        // ---- row 1: the steps as they are written (the last ones in view when they are many)
+        var y = band.top + gap
+        if (steps.isEmpty()) {
+            p.typeface = Typeface.DEFAULT; p.textSize = 11.5f * d; p.textAlign = Paint.Align.LEFT; p.color = 0xFFB8B5AE.toInt()
+            c.drawText(tr("Touche les patterns dans l'ordre (A B C D en bas)", "Touch the patterns in order (A B C D below)"), left, y + rowH / 2f + 4f * d, p)
+        } else {
+            p.textSize = 12f * d; p.typeface = Typeface.DEFAULT_BOLD
+            var total = 0f
+            for ((k, st) in steps.withIndex()) total += p.measureText(stepLabel(st)) + 20f * d + (if (k > 0) 12f * d else 0f)
+            var x = if (total > right - left) right - total else left
+            c.save(); c.clipRect(left, y, right, y + rowH)
+            for ((k, st) in steps.withIndex()) {
+                if (k > 0) { p.color = 0xFF6A6C72.toInt(); p.textSize = 11f * d; p.textAlign = Paint.Align.CENTER; c.drawText("→", x + 5f * d, y + rowH / 2f + 4f * d, p); x += 12f * d }
+                x = stepChip(c, x, y, rowH, stepLabel(st), k == cur, k == chainSel) { chainSel = k }
+            }
+            c.restore()
+        }
+        // ---- row 2: the chosen step: its times, its way; the last one off
+        y += rowH + gap
+        var x = left
+        val sel = steps.getOrNull(chainSel)
+        p.typeface = Typeface.DEFAULT; p.textSize = 10.5f * d; p.textAlign = Paint.Align.LEFT; p.color = 0xFF8E8C87.toInt()
+        if (sel != null) {
+            val name = tr("Pas ${chainSel + 1} :", "Step ${chainSel + 1}:")
+            c.drawText(name, x, y + rowH / 2f + 4f * d, p)
+            x += p.measureText(name) + 6f * d
+            x = chip(c, x, y, rowH, "−", false, sel.times > 1, 13f) { Motion.chainTimes(t, chainSel, -1) }
+            p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 12f * d; p.textAlign = Paint.Align.CENTER; p.color = 0xFFD9D6CE.toInt()
+            c.drawText("×${sel.times}", x + 12f * d, y + rowH / 2f + 4f * d, p)
+            x += 30f * d
+            x = chip(c, x, y, rowH, "+", false, sel.times < Motion.MAX_TIMES, 13f) { Motion.chainTimes(t, chainSel, 1) }
+            val way = when (sel.dir) { Motion.DIR_REV -> tr("← envers", "← backward"); Motion.DIR_PING -> tr("↔ ping-pong", "↔ ping-pong"); else -> tr("→ endroit", "→ forward") }
+            x = chip(c, x, y, rowH, way, false, true, 11.5f) { Motion.chainCycleDir(t, chainSel) }
+        }
+        chip(c, maxOf(x, right - 44f * d), y, rowH, "⌫", false, steps.isNotEmpty(), 13f) {
+            Motion.chainBack(t); chainSel = Motion.chainShown(t).first.size - 1 }
+        // ---- row 3: how it plays; empty it, give up, LANCER
+        y += rowH + gap
+        x = chip(c, left, y, rowH, loopsLabel(loops), false, true, 11.5f) { Motion.chainCycleLoops(t) }
+        x = chip(c, x, y, rowH, tr("Vider", "Clear"), false, steps.isNotEmpty(), 11.5f) { Motion.chainClear(t); chainSel = -1 }
+        x = chip(c, x, y, rowH, tr("Annuler", "Cancel"), false, true, 11.5f) { Motion.chainEdit(t); chainSel = -1 }
+        val go = when { steps.isEmpty() && Motion.chainPlaying(t) -> tr("ARRÊTER", "STOP"); Motion.chainPlaying(t) -> tr("APPLIQUER", "APPLY"); else -> tr("LANCER", "LAUNCH") }
+        p.textSize = 12f * d; p.typeface = Typeface.DEFAULT_BOLD
+        val gw = p.measureText(go) + 24f * d
+        r.set(maxOf(x, right - gw), y, maxOf(x, right - gw) + gw, y + rowH)
+        val can = steps.isNotEmpty() || Motion.chainPlaying(t)
+        p.style = Paint.Style.FILL; p.color = if (can) green else 0xFF3A3B40.toInt()
+        c.drawRoundRect(r, rowH / 2f, rowH / 2f, p)
+        p.color = if (can) 0xFF10210F.toInt() else 0xFF5A5C62.toInt(); p.textAlign = Paint.Align.CENTER
+        c.drawText(go, r.centerX(), r.centerY() + 4.3f * d, p)
+        if (can) chips.add(Pair(RectF(r), { Motion.chainLaunch(t); chainSel = -1 }))
+    }
+
     private fun selectTrack(k: Int) {
         if (FxState.track == k) return
         // (the finger leaves the track it was on)
         if (down) { Native.fxTouch(FxState.track, fx, fy, false); FxState.onPad?.invoke(FxState.track, fx, fy, false); down = false; finger = -1 }
         FxState.track = k
+        chainSel = if (Motion.chainEditing(k)) Motion.chainShown(k).first.size - 1 else -1
         val cat = FxState.catalog
         if (FxState.type[k].isEmpty() && cat != null)
             FxState.type[k] = cat.all.getOrNull(FxState.selected[k])?.type ?: cat.types.firstOrNull() ?: ""
@@ -450,7 +648,7 @@ class FxPadView(ctx: Context) : View(ctx) {
                 val edge = 36f * d
                 pressPat = -1; pressLong = false
                 val pat = patRects.firstOrNull { it.first.contains(e.x, e.y) }
-                if (pad.contains(e.x, e.y) && e.x > edge && e.x < width - edge) {
+                if (pad.contains(e.x, e.y) && !band.contains(e.x, e.y) && e.x > edge && e.x < width - edge) {
                     finger = e.getPointerId(0)
                     setFrom(e.x, e.y)
                     down = true
@@ -468,7 +666,7 @@ class FxPadView(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_POINTER_DOWN -> if (finger >= 0 && FxState.catalog != null) {
                 // a second finger on the pad while one plays: HOLD on or off
                 val i = e.actionIndex
-                if (pad.contains(e.getX(i), e.getY(i))) {
+                if (pad.contains(e.getX(i), e.getY(i)) && !band.contains(e.getX(i), e.getY(i))) {
                     val t = FxState.track
                     FxState.hold[t] = !FxState.hold[t]
                     FxState.onChange?.invoke(); FxState.send(t)
@@ -497,7 +695,16 @@ class FxPadView(ctx: Context) : View(ctx) {
                     invalidate()
                 } else if (pressPat >= 0) {
                     val pat = patRects.firstOrNull { it.first.contains(e.x, e.y) }
-                    if (!pressLong && pat != null && pat.second == pressPat) { Motion.tapPattern(FxState.track, pressPat); invalidate() }
+                    if (!pressLong && pat != null && pat.second == pressPat) {
+                        val t = FxState.track
+                        if (Motion.chainEditing(t)) {
+                            // writing the chain: the pattern is its next step (an empty one is not taken)
+                            if (Motion.chainAdd(t, pressPat)) chainSel = Motion.chainShown(t).first.size - 1
+                            else if (Motion.tracks[t].pats[pressPat].isEmpty())
+                                FxState.onRefused?.invoke(tr("Le pattern ${"ABCD"[pressPat]} est vide : enregistre-le d'abord.", "Pattern ${"ABCD"[pressPat]} is empty: record it first."))
+                        } else Motion.tapPattern(t, pressPat)
+                        invalidate()
+                    }
                 } else if (!dragMoved) {
                     for ((rect, act) in chips) if (rect.contains(e.x, e.y)) { act(); invalidate(); break }
                 }

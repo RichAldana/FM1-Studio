@@ -25,7 +25,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -168,6 +168,10 @@ pub struct Profile {
     pub rest_at: Option<[f32; 2]>,
     #[serde(default = "d_return")]
     pub gesture: String,
+    /// "action" gesture: what drives the action (Clouds' freeze...): "touch" (the finger down, unsaid) or "hold"
+    /// (HOLD on while the effect plays: the finger alone plays it live, HOLD freezes it)
+    #[serde(default)]
+    pub action_on: Option<String>,
     #[serde(default)]
     pub fixed: HashMap<String, f32>,
 }
@@ -253,12 +257,18 @@ impl Map {
 
 /// the tracks: 0 the whole mix, 1 the emulated FM-1, 2 the real one, 3-6 the loops 1-4
 pub const TRACKS: usize = 7;
-static SELECT: [AtomicI32; TRACKS] = [const { AtomicI32::new(-1) }; TRACKS];
-static TX: [AtomicU32; TRACKS] = [const { AtomicU32::new(0x3f00_0000) }; TRACKS];
-static TY: [AtomicU32; TRACKS] = [const { AtomicU32::new(0x3f00_0000) }; TRACKS];
-static DOWN: [AtomicBool; TRACKS] = [const { AtomicBool::new(false) }; TRACKS];
-static TOUCHES: [AtomicU32; TRACKS] = [const { AtomicU32::new(0) }; TRACKS];   // touches down (a tap between two blocks is not lost)
-static HOLD: [AtomicBool; TRACKS] = [const { AtomicBool::new(false) }; TRACKS];
+/// the controls: the tracks', then the bench's own (never one the app plays)
+const CTRL: usize = TRACKS + 1;
+const BENCH: usize = TRACKS;
+static SELECT: [AtomicI32; CTRL] = [const { AtomicI32::new(-1) }; CTRL];
+static TX: [AtomicU32; CTRL] = [const { AtomicU32::new(0x3f00_0000) }; CTRL];
+static TY: [AtomicU32; CTRL] = [const { AtomicU32::new(0x3f00_0000) }; CTRL];
+static DOWN: [AtomicBool; CTRL] = [const { AtomicBool::new(false) }; CTRL];
+static TOUCHES: [AtomicU32; CTRL] = [const { AtomicU32::new(0) }; CTRL];   // touches down (a tap between two blocks is not lost)
+static HOLD: [AtomicBool; CTRL] = [const { AtomicBool::new(false) }; CTRL];
+/// how a released effect's parameters come back to rest: 0 as its profile says, 1 at once, 2 slowly (three times longer)
+static RETURN_MODE: AtomicU8 = AtomicU8::new(0);
+pub fn set_return_mode(m: u8) { RETURN_MODE.store(m.min(2), Relaxed); }
 /// the audio thread's work against the time it has, in percent (engine.rs measures it; decays slowly)
 pub static AUDIO_LOAD: AtomicU32 = AtomicU32::new(0);
 static BPM_INTERNAL: AtomicU32 = AtomicU32::new(0x42f0_0000); // 120.0
@@ -277,17 +287,19 @@ fn now_ns() -> u64 {
 fn f(a: &AtomicU32) -> f32 { f32::from_bits(a.load(Relaxed)) }
 
 /// Track `t`'s effect (index in the list, -1 none): its instance made first (`choose` does both for the app).
-pub fn select_on(t: usize, index: i32) { if t < TRACKS { SELECT[t].store(index, Relaxed); } }
+pub fn select_on(t: usize, index: i32) { if t < CTRL { SELECT[t].store(index, Relaxed); } }
 pub fn touch_on(t: usize, x: f32, y: f32, down: bool) {
-    if t >= TRACKS { return; }
+    if t >= CTRL { return; }
     TX[t].store(x.clamp(0.0, 1.0).to_bits(), Relaxed);
     TY[t].store(y.clamp(0.0, 1.0).to_bits(), Relaxed);
     if down && !DOWN[t].load(Relaxed) { TOUCHES[t].fetch_add(1, Relaxed); }
     DOWN[t].store(down, Relaxed);
 }
-pub fn hold_on(t: usize, on: bool) { if t < TRACKS { HOLD[t].store(on, Relaxed); } }
+pub fn hold_on(t: usize, on: bool) { if t < CTRL { HOLD[t].store(on, Relaxed); } }
 // (track 0's, for the tests and the bench)
 pub fn select(index: i32) { select_on(0, index) }
+/// The effect track `t` is set to play now (-1: none).
+pub fn selected(t: usize) -> i32 { if t < CTRL { SELECT[t].load(Relaxed) } else { -1 } }
 pub fn touch(x: f32, y: f32, down: bool) { touch_on(0, x, y, down) }
 pub fn hold(on: bool) { hold_on(0, on) }
 pub fn set_bpm(bpm: f32) { BPM_INTERNAL.store(bpm.clamp(30.0, 300.0).to_bits(), Relaxed); }
@@ -371,8 +383,22 @@ fn clock_tick_at(t: u64) {
 }
 pub fn clock_start() { CLOCK_PULSES.store(0, Relaxed); }
 
-/// (tempo, beat position, true when it is the MIDI clock's)
+/// (tempo, beat position, true when it is an outside clock's): the master's (clock.rs). The emulated FM-1 as the master:
+/// its clock, at the frame of its sound being mixed; else the plugged FM-1's MIDI clock when it comes, else the
+/// internal tempo.
 fn transport(internal_beat: f64) -> (f64, f64, bool) {
+    #[cfg(not(test))]
+    if crate::clock::master_emu() {
+        return match crate::clock::emu_now() {
+            Some((bpm, beat)) => (bpm, beat, true),
+            None => (f(&BPM_INTERNAL) as f64, internal_beat, false),
+        };
+    }
+    transport_ext(internal_beat)
+}
+
+/// (tempo, beat position, true when it is the MIDI clock's): the plugged FM-1's, else the internal tempo.
+fn transport_ext(internal_beat: f64) -> (f64, f64, bool) {
     let last = CLOCK_LAST_NS.load(Relaxed);
     let p = CLOCK_PERIOD_NS.load(Relaxed);
     let now = now_ns();
@@ -386,16 +412,22 @@ fn transport(internal_beat: f64) -> (f64, f64, bool) {
     }
 }
 
-/// (tempo, beat position, true when it is the MIDI clock's), for the loop player (loops.rs)
+/// (tempo, beat position, true when it is the MIDI clock's), for the loop player (loops.rs): the master's
 pub fn clock() -> (f64, f64, bool) { transport(*INTERNAL_BEAT.lock().unwrap()) }
+
+/// As [clock], the plugged FM-1's (or the internal tempo), whoever the master is: the loops that follow it
+pub fn clock_ext() -> (f64, f64, bool) { transport_ext(*INTERNAL_BEAT.lock().unwrap()) }
+
+/// The internal tempo (TAP, or set)
+pub fn bpm_internal() -> f64 { f(&BPM_INTERNAL) as f64 }
 
 /// The beat position now, in full precision (the motion player: Motion.kt)
 pub fn beat_now() -> f64 { clock().1 }
 
-/// For the screen: [tempo, beat, 1 when it is the MIDI clock's]
+/// For the screen: [tempo, beat, 1 when it is the plugged FM-1's MIDI clock, 2 the emulated FM-1's (the master)]
 pub fn info() -> [f32; 3] {
     let (bpm, beat, midi) = transport(*INTERNAL_BEAT.lock().unwrap());
-    [bpm as f32, beat as f32, if midi { 1.0 } else { 0.0 }]
+    [bpm as f32, beat as f32, if midi { if crate::clock::master_emu() { 2.0 } else { 1.0 } } else { 0.0 }]
 }
 static INTERNAL_BEAT: Mutex<f64> = Mutex::new(0.0);
 
@@ -473,6 +505,7 @@ struct Slot {
     quiet: usize,       // frames under -90 dB in a row
     touching: bool,
     latched: bool,
+    acting: bool,       // the action ("action" gesture) on, as last told to the effect
 }
 
 pub struct FxEngine {
@@ -572,7 +605,7 @@ impl FxEngine {
         for (d, &v) in l.drives.iter().zip(&vals) {
             if d.idx == WET { wet = v.clamp(0.0, 1.0) } else if d.idx >= 0 { unsafe { fx_set_param(l.h, d.idx, v) } }
         }
-        Slot { fx: i, env: 0.0, vals, cells, wet, leaving: false, quiet: 0, touching: false, latched: false }
+        Slot { fx: i, env: 0.0, vals, cells, wet, leaving: false, quiet: 0, touching: false, latched: false, acting: false }
     }
 
     /// The bus (interleaved stereo, i16 scale) through the pad's effect, in place.
@@ -595,9 +628,13 @@ impl FxEngine {
         let sel = SELECT[t].load(Relaxed);
         let want = if sel >= 0 && (sel as usize) < self.fx.len() && self.fx[sel as usize].is_some() { Some(sel as usize) } else { None };
         if self.active.as_ref().map(|s| s.fx) != want {
+            // (an effect held on goes on being held when the next one takes over: it starts at once, where the pad is)
+            let mut carry_latched = false;
             if let Some(mut old) = self.active.take() {
+                carry_latched = old.latched;
                 old.leaving = true;
                 old.touching = false;
+                old.acting = false;
                 if let Some(l) = self.fx[old.fx].as_ref() { unsafe { fx_on_touch(l.h, 0) } }
                 self.tail = Some(old); // (an older tail goes: two at most)
             }
@@ -608,7 +645,8 @@ impl FxEngine {
                     t.leaving = false;
                     self.active = Some(t);
                 } else {
-                    let s = self.new_slot(w);
+                    let mut s = self.new_slot(w);
+                    s.latched = carry_latched;
                     self.active = Some(s);
                 }
             }
@@ -640,27 +678,33 @@ impl FxEngine {
             let p = &l.p;
             let pressed = down || tapped;
             if pressed != s.touching {
-                if p.gesture == "action" { unsafe { fx_on_touch(l.h, pressed as c_int) } }
                 if pressed { s.latched = p.latch || hold; }
                 s.touching = pressed;
             }
+            // HOLD turned on while the finger is down (a second finger) keeps it too when the finger lifts
+            if s.touching && hold { s.latched = true; }
             if !hold && !p.latch { s.latched = false; }
+            if p.gesture == "action" {
+                let act = if p.action_on.as_deref() == Some("hold") { (s.touching || s.latched) && hold } else { s.touching };
+                if act != s.acting { unsafe { fx_on_touch(l.h, act as c_int) } s.acting = act; }
+            }
             // the parameters: where the finger is; released, back to rest ("return") or where they were
             let dt = m as f32 * 1000.0 / SR;
             let glide = |cur: f32, target: f32, ms: f32| -> f32 {
                 if ms <= 0.0 { target } else { target + (cur - target) * (-dt / ms).exp() }
             };
             let back = !s.touching && p.gesture == "return" && !s.latched;
+            let back_ms = |ms: f32| match RETURN_MODE.load(Relaxed) { 1 => 0.0, 2 => ms * 3.0, _ => ms };
             if s.touching || (back && p.rest_at.is_some()) {
                 let (x, y) = if s.touching { (tx, ty) } else { let [x, y] = p.rest_at.unwrap(); (x, y) };
                 targets(l, &mut s.cells, x, y, bpm as f32, &mut self.targets);
                 for (k, d) in l.drives.iter().enumerate() {
-                    let ms = if s.touching { d.smooth_ms() } else { p.release_ms };
+                    let ms = if s.touching { d.smooth_ms() } else { back_ms(p.release_ms) };
                     s.vals[k] = if d.smoothed() { glide(s.vals[k], self.targets[k], ms) } else { self.targets[k] };
                 }
             } else if back {
                 for (k, d) in l.drives.iter().enumerate() {
-                    if let Some(r) = d.map.as_ref().and_then(|m| m.rest) { s.vals[k] = glide(s.vals[k], r, p.release_ms) }
+                    if let Some(r) = d.map.as_ref().and_then(|m| m.rest) { s.vals[k] = glide(s.vals[k], r, back_ms(p.release_ms)) }
                 }
             }
             s.wet = 1.0;
@@ -800,15 +844,70 @@ impl FxBank {
     pub fn busy(&self) -> usize { self.tracks.iter().filter(|e| e.active.is_some() || e.tail.is_some()).count() }
 }
 
+/// Every effect of `json` on its own, the finger at the middle of its pad: how long `secs` of sound takes through it,
+/// in percent of those seconds (one core's share), with its id. Off the audio thread (it makes each effect, then
+/// frees it): the app's "Mesurer" page. The bench has its own controls, so the effects playing are not touched.
+pub fn bench(json: &str, secs: f32) -> Result<Vec<(String, f32)>, String> {
+    let profiles: Vec<Profile> = serde_json::from_str(json).map_err(|e| format!("profiles: {e}"))?;
+    let frames = (secs.max(0.1) * SR) as usize;
+    // a steady, busy sound: two sines and a little noise
+    let mut seed = 12345u32;
+    let src: Vec<f32> = (0..2 * frames).map(|i| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let t = (i / 2) as f32 / SR;
+        6000.0 * (2.0 * std::f32::consts::PI * 110.0 * t).sin() + 3000.0 * (2.0 * std::f32::consts::PI * 1760.0 * t).sin()
+            + ((seed >> 16) as f32 / 65536.0 - 0.5) * 800.0
+    }).collect();
+    let mut out = Vec::new();
+    for (i, p) in profiles.iter().enumerate() {
+        let id = p.id.clone();
+        let Some(l) = make_loaded(p.clone()) else { continue };
+        let mut fx: Vec<Option<Loaded>> = (0..profiles.len()).map(|_| None).collect();
+        fx[i] = Some(l);
+        let mut e = FxEngine::with(fx, BENCH, false);
+        select_on(BENCH, i as i32);
+        hold_on(BENCH, false);
+        touch_on(BENCH, 0.5, 0.6, true);
+        // (a fifth of a second first: the effect fades in, its buffers fill)
+        let warm = (frames / 5).max(BLOCK);
+        let mut b = src[..2 * warm.min(frames)].to_vec();
+        e.process(&mut b);
+        let mut b = src.clone();
+        let t = Instant::now();
+        let mut k = 0;
+        while k < frames {
+            let m = (frames - k).min(256);
+            e.process(&mut b[2 * k..2 * (k + m)]);
+            k += m;
+        }
+        let pct = t.elapsed().as_secs_f64() / (frames as f64 / SR as f64) * 100.0;
+        touch_on(BENCH, 0.5, 0.6, false);
+        select_on(BENCH, -1);
+        out.push((id, pct as f32));
+    }
+    Ok(out)
+}
+
 /// The engine, made once (Native.fxLoad), kept across firmwares.
 pub static ENGINE: Mutex<Option<FxBank>> = Mutex::new(None);
 
 fn bank() -> std::sync::MutexGuard<'static, Option<FxBank>> { ENGINE.lock().unwrap_or_else(|p| p.into_inner()) }
 
+/// The effects may play (Réglages › Mon interface turns them off: nothing is made, nothing is heard, no cost).
+pub static ALLOWED: AtomicBool = AtomicBool::new(true);
+
+/// Allow the effects or not; off, every track's effect goes at once.
+pub fn set_allowed(on: bool) {
+    ALLOWED.store(on, Relaxed);
+    if !on { for t in 0..TRACKS { choose(t, -1); } }
+}
+
 /// Track `t` plays effect `index` (-1: none). Its instance is made here, off the audio thread, if the track has none
 /// yet; the track's others (not playing, not ringing out) are let go here too.
 pub fn choose(t: usize, index: i32) {
     if t >= TRACKS { return; }
+    // (the effects turned off in "Mon interface": none is made, none plays)
+    let index = if ALLOWED.load(Relaxed) { index } else { -1 };
     if index >= 0 {
         let i = index as usize;
         let profile = {
@@ -915,7 +1014,7 @@ mod tests {
         let mut e = FxEngine::load(PROFILES).expect("profiles");
         let ids: Vec<String> = e.list().iter().map(|p| p.id.clone()).collect();
         eprintln!("effects: {ids:?}");
-        assert_eq!(ids.len(), 26, "the 26 effects of the brief");
+        assert_eq!(ids.len(), 27, "the 26 effects of the brief, and the stutter");
         let idx = |id: &str| ids.iter().position(|x| x == id).unwrap() as i32;
         // nothing chosen: as it is
         select(-1);
@@ -986,7 +1085,89 @@ mod tests {
         touch(1.0, 0.0, false);
         let late = peak(&out[2 * 22050..]);
         eprintln!("beat repeat: after the clicks stopped, still {late}");
+        // the granular texture: the finger alone follows the sound (silence in, silence out after its buffer);
+        // HOLD freezes it (silence in, the grains go on)
+        set_bpm(120.0);
+        for held in [false, true] {
+            select(-1);
+            e.process(&mut vec![0.0f32; 2048]);
+            select(idx("mi.texture"));
+            hold(false);
+            for _ in 0..43 { let mut b = sine(330.0, 1024); e.process(&mut b); }
+            touch(0.5, 0.9, true);
+            if held { hold(true); }
+            for _ in 0..22 { let mut b = sine(330.0, 1024); e.process(&mut b); }
+            let mut last = 0f32;
+            for k in 0..130 {
+                let mut b = vec![0.0f32; 2048];
+                e.process(&mut b);
+                if k >= 86 { last = last.max(peak(&b)); }
+            }
+            touch(0.5, 0.9, false);
+            hold(false);
+            eprintln!("texture, HOLD {held}: 2 to 3 s after the sound stopped, peak {last}");
+            if held { assert!(last > 3000.0, "HOLD did not freeze the texture ({last})"); }
+            else { assert!(last < 1000.0, "the texture did not follow the sound ({last})"); }
+        }
         select(-1);
+        // the stutter: touched, it plays the last slice again and again (a sine in, then silence in)
+        set_bpm(120.0);
+        select(idx("cpp.stutter"));
+        for _ in 0..4 { let mut b = sine(300.0, 2205); e.process(&mut b); }
+        touch(1.0, 0.2, true);
+        let mut got = 0f32;
+        for k in 0..30 {
+            let mut b = if k < 2 { sine(300.0, 2205) } else { vec![0.0f32; 2 * 2205] };
+            e.process(&mut b);
+            if k >= 12 { got = got.max(peak(&b)); }
+        }
+        touch(1.0, 0.2, false);
+        eprintln!("stutter: long after the clicks, still {got}");
+        assert!(got > 5000.0, "the stutter did not repeat the slice ({got})");
+        select(-1);
+        // an effect held on (HOLD, finger lifted): the next one chosen takes over at once, where the pad is
+        select(idx("faust.moog"));
+        touch(0.1, 0.0, true);
+        hold(true);
+        for _ in 0..8 { let mut b = sine(300.0, 1024); e.process(&mut b); }
+        touch(0.1, 0.0, false);
+        select(idx("surge.filter"));
+        let mut gap = 0f32;
+        for _ in 0..40 {
+            let mut b = sine(2000.0, 1024);
+            let dry = b.clone();
+            e.process(&mut b);
+            gap = gap.max(b.iter().zip(&dry).fold(0f32, |m, (a, d)| m.max((a - d).abs())));
+        }
+        hold(false);
+        eprintln!("held effect handed over: the next one changes the sound by up to {gap}");
+        assert!(gap > 2000.0, "the next effect did not take over the held one ({gap})");
+        select(-1);
+        // the return to rest: at once puts the closed filter back open in the next block, "as the effect says" does not
+        for (mode, fast) in [(0u8, false), (1u8, true)] {
+            set_return_mode(mode);
+            select(idx("faust.moog"));
+            touch(0.0, 0.0, true);
+            for _ in 0..30 { let mut b = sine(5000.0, 1024); e.process(&mut b); }
+            touch(0.0, 0.0, false);
+            let mut b = sine(5000.0, 1024);
+            e.process(&mut b);
+            let mut b = sine(5000.0, 1024);
+            e.process(&mut b);
+            let open = peak(&b[1024..]);
+            eprintln!("return mode {mode}: 2 blocks after the finger lifts, a 5 kHz sine passes at {open}");
+            if fast { assert!(open > 6000.0, "the return was not immediate ({open})"); }
+            select(-1);
+        }
+        set_return_mode(0);
+    }
+
+    #[test]
+    fn the_bench_times_every_effect() {
+        let r = bench(PROFILES, 0.3).expect("bench");
+        for (id, pct) in &r { eprintln!("bench {id}: {pct:.2} %"); }
+        assert_eq!(r.len(), 27);
+        assert!(r.iter().all(|(_, p)| p.is_finite() && *p > 0.0 && *p < 1000.0));
     }
 
     /// Two tracks on the same effect: each its own instance, its own finger; a track with nothing passes as it is.

@@ -138,9 +138,11 @@ pub struct Urb {
     pub usercontext: *mut c_void,
 }
 
-/// Packets (1 ms each at full speed) a URB, and URBs kept in flight: 8 x 6 = 48 ms queued at the device.
-pub const PACKETS: usize = 8;
-pub const URBS: usize = 6;
+/// Packets (1 ms each at full speed) a URB, and URBs kept in flight: 2 x 24 = 48 ms queued at the device. 2 ms a URB
+/// (8 until 0.48): the sound comes to the mixer every 2 ms instead of in 8 ms lumps, so the queue that waits for it
+/// can be shorter (dsp::DriftReader learns how short).
+pub const PACKETS: usize = 2;
+pub const URBS: usize = 24;
 
 /// A URB with its packet table right behind it, as the kernel reads it.
 #[repr(C)]

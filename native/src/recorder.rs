@@ -87,6 +87,8 @@ pub struct Wav {
     q: Quality,
     data_bytes: u64,
     bytes: Vec<u8>,
+    /// the 16-bit files' dither (dsp::to_i16_dithered)
+    rng: u32,
 }
 
 /// What one WAV file can hold (its sizes are 32-bit).
@@ -96,7 +98,7 @@ impl Wav {
     pub fn new(f: File, q: Quality) -> std::io::Result<Wav> {
         let mut f = BufWriter::with_capacity(1 << 16, f);
         f.write_all(&wav_header(&q, 0, 0))?;
-        Ok(Wav { f, q, data_bytes: 0, bytes: Vec::new() })
+        Ok(Wav { f, q, data_bytes: 0, bytes: Vec::new(), rng: 0x2545_F491 })
     }
 
     pub fn write(&mut self, s: &[f32]) -> std::io::Result<()> {
@@ -107,7 +109,7 @@ impl Wav {
         match self.q.bits {
             16 => {
                 for &v in s {
-                    self.bytes.extend((v.round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+                    self.bytes.extend(crate::dsp::to_i16_dithered(v, &mut self.rng).to_le_bytes());
                 }
             }
             24 => {
@@ -139,42 +141,44 @@ impl Wav {
     }
 }
 
-/// A streaming resampler (4-point cubic, Catmull-Rom), for 44.1 kHz to 48 kHz: smooth enough upwards, where nothing
-/// above the source's band has to be removed.
+/// A streaming resampler, for 44.1 kHz to 48 kHz (the recorder) and for the web radio's streams into 44.1 kHz: the
+/// windowed sinc of dsp::SincTable (32 taps). A cubic until 0.48: its images came back as false tones in the highs
+/// (docs/AUDIT-son-latence.md). The first output is the first input frame; the last SINC_K input frames wait for more.
 pub struct Resampler {
     ch: usize,
     step: f64,
     pos: f64,
     buf: Vec<f32>,
+    sinc: crate::dsp::SincTable,
 }
 
 impl Resampler {
     pub fn new(ch: usize, from: u32, to: u32) -> Resampler {
-        // one silent frame of history before the first sample
-        Resampler { ch, step: from as f64 / to as f64, pos: 1.0, buf: vec![0.0; ch] }
+        use crate::dsp::SINC_K;
+        let fc = 0.95 * (to as f64 / from as f64).min(1.0);
+        // SINC_K - 1 silent frames of history before the first sample
+        Resampler { ch, step: from as f64 / to as f64, pos: (SINC_K - 1) as f64, buf: vec![0.0; ch * (SINC_K - 1)], sinc: crate::dsp::SincTable::new(fc) }
     }
 
     pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        use crate::dsp::SINC_K;
         let ch = self.ch;
         self.buf.extend_from_slice(&input[..input.len() / ch * ch]);
         let frames = self.buf.len() / ch;
-        while (self.pos as usize) + 2 < frames {
+        let mut w = [0f32; 2 * SINC_K];
+        while (self.pos as usize) + SINC_K < frames {
             let i = self.pos as usize;
-            let t = (self.pos - i as f64) as f32;
+            self.sinc.weights(self.pos - i as f64, &mut w);
+            let base = (i + 1 - SINC_K) * ch;
             for c in 0..ch {
-                let y0 = self.buf[(i - 1) * ch + c];
-                let y1 = self.buf[i * ch + c];
-                let y2 = self.buf[(i + 1) * ch + c];
-                let y3 = self.buf[(i + 2) * ch + c];
-                let a = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
-                let b = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
-                let cc = -0.5 * y0 + 0.5 * y2;
-                out.push(((a * t + b) * t + cc) * t + y1);
+                let mut acc = 0f32;
+                for j in 0..2 * SINC_K { acc += self.buf[base + j * ch + c] * w[j]; }
+                out.push(acc);
             }
             self.pos += self.step;
         }
-        // keep the frame before the next position (the cubic's history)
-        let keep_from = (self.pos as usize).saturating_sub(1);
+        // keep the history the next position needs
+        let keep_from = (self.pos as usize).saturating_sub(SINC_K - 1);
         self.buf.drain(..keep_from * ch);
         self.pos -= keep_from as f64;
     }
@@ -189,6 +193,10 @@ pub enum Source {
     Emu,
     /// the real FM-1, as it comes
     Ext,
+    /// the loops' strip, as it plays (their sum through the strip's EQ, volume and balance)
+    Loops,
+    /// the web radio's strip, as it comes (radio.rs)
+    Radio,
 }
 
 /// One file: its source, and what turns 44.1 kHz stereo into its quality.
@@ -216,7 +224,7 @@ impl Track {
         })
     }
 
-    fn push(&mut self, emu: &[i16], ext: &[i16], mix: &[f32]) -> std::io::Result<()> {
+    fn push(&mut self, emu: &[i16], ext: &[i16], loops: &[f32], radio: &[f32], mix: &[f32]) -> std::io::Result<()> {
         let n = emu.len().min(ext.len()) & !1;
         self.tmp.clear();
         for i in 0..n {
@@ -224,6 +232,8 @@ impl Track {
                 Source::Mix => mix[i],
                 Source::Emu => emu[i] as f32,
                 Source::Ext => ext[i] as f32,
+                Source::Loops => loops.get(i).copied().unwrap_or(0.0),
+                Source::Radio => radio.get(i).copied().unwrap_or(0.0),
             };
             self.tmp.push(v);
         }
@@ -248,6 +258,10 @@ impl Track {
 struct Block {
     emu: Vec<i16>,
     ext: Vec<i16>,
+    /// the loops' strip as it plays (empty when the mixer gave none: silence)
+    loops: Vec<f32>,
+    /// the web radio's strip (empty when off: silence)
+    radio: Vec<f32>,
     /// the mix as it is recorded (the mixer's: volumes, balances, EQs), not yet limited
     mix: Vec<f32>,
 }
@@ -260,10 +274,28 @@ pub struct Stats {
     pub dropped: AtomicU64,
 }
 
+/// Where an armed recording is. Armed, it waits for the next bar when something moves (the clock comes, a loop plays),
+/// else for the first note (the mix going over [NOTE_DB]); then it records, and ends on the bar `bars` after its start
+/// (0: it goes on until it is stopped).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gate {
+    /// writing (a recording not armed starts here)
+    Running { end_beat: f64, max_frames: u64 },
+    Waiting { bars: u32 },
+    /// its length is reached: nothing more is taken, the app stops it
+    Done,
+}
+
+/// The first note: the mix over this (dB of full scale) after a stretch of quiet.
+pub const NOTE_DB: f32 = -50.0;
+
 pub struct Recorder {
     tx: Option<SyncSender<Block>>,
     thread: Option<JoinHandle<Result<u64, String>>>,
     pub stats: Arc<Stats>,
+    gate: std::cell::Cell<Gate>,
+    /// frames taken since the start
+    taken: std::cell::Cell<u64>,
 }
 
 impl Recorder {
@@ -293,7 +325,7 @@ impl Recorder {
                         continue; // drain, then report
                     }
                     for t in tracks.iter_mut() {
-                        if let Err(e) = t.push(&b.emu, &b.ext, &b.mix) {
+                        if let Err(e) = t.push(&b.emu, &b.ext, &b.loops, &b.radio, &b.mix) {
                             err = Some(format!("write: {e}"));
                             break;
                         }
@@ -312,7 +344,25 @@ impl Recorder {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Recorder { tx: Some(tx), thread: Some(thread), stats: Arc::new(Stats::default()) })
+        Ok(Recorder { tx: Some(tx), thread: Some(thread), stats: Arc::new(Stats::default()),
+            gate: std::cell::Cell::new(Gate::Running { end_beat: f64::INFINITY, max_frames: u64::MAX }), taken: std::cell::Cell::new(0) })
+    }
+
+    /// Armed (`arm`) and for `bars` bars (0: no limit), or running from the first block.
+    pub fn arm(self, arm: bool, bars: u32) -> Recorder {
+        if arm || bars > 0 {
+            self.gate.set(if arm { Gate::Waiting { bars } } else {
+                // not armed, but a length: from now to the bar `bars` after the next one's... as armed would, at once
+                let (b0, bpf) = grid();
+                Gate::Running { end_beat: end_of(b0, bpf, bars, true), max_frames: max_frames(bpf, bars) }
+            });
+        }
+        self
+    }
+
+    /// 0 recording, 1 armed and waiting, 2 its length reached
+    pub fn phase(&self) -> i64 {
+        match self.gate.get() { Gate::Running { .. } => 0, Gate::Waiting { .. } => 1, Gate::Done => 2 }
     }
 
     /// One block from the mixer (`emu` and `ext` stereo interleaved, same length), never waiting.
@@ -323,11 +373,78 @@ impl Recorder {
     }
 
     /// The two sources as they came, and the mix the mixer made of them.
-    pub fn feed_mix(&self, emu: &[i16], ext: &[i16], mut mix: Vec<f32>) {
+    pub fn feed_mix(&self, emu: &[i16], ext: &[i16], mix: Vec<f32>) {
+        self.feed_gated(emu, ext, mix, grid(), MOVING.load(Ordering::Relaxed))
+    }
+
+    /// As [`feed_mix`](Self::feed_mix), and the loops' strip as it plays.
+    pub fn feed_mix_l(&self, emu: &[i16], ext: &[i16], loops: Vec<f32>, mix: Vec<f32>) {
+        self.feed_gated_l(emu, ext, loops, Vec::new(), mix, grid(), MOVING.load(Ordering::Relaxed))
+    }
+
+    /// As [`feed_mix_l`](Self::feed_mix_l), and the web radio's strip.
+    pub fn feed_mix_lr(&self, emu: &[i16], ext: &[i16], loops: Vec<f32>, radio: Vec<f32>, mix: Vec<f32>) {
+        self.feed_gated_l(emu, ext, loops, radio, mix, grid(), MOVING.load(Ordering::Relaxed))
+    }
+
+    /// As [`feed_mix`](Self::feed_mix) with the beat grid of this block (its first frame's beat, beats a frame) and
+    /// whether anything moves, given.
+    pub fn feed_gated(&self, emu: &[i16], ext: &[i16], mix: Vec<f32>, grid: (f64, f64), moving: bool) {
+        self.feed_gated_l(emu, ext, Vec::new(), Vec::new(), mix, grid, moving)
+    }
+
+    /// As [`feed_gated`](Self::feed_gated) with the loops' strip as it plays (same length as `mix`, or empty).
+    pub fn feed_gated_l(&self, emu: &[i16], ext: &[i16], mut loops: Vec<f32>, mut radio: Vec<f32>, mut mix: Vec<f32>, (b0, bpf): (f64, f64), moving: bool) {
         let Some(tx) = self.tx.as_ref() else { return };
-        let n = emu.len().min(ext.len()).min(mix.len()) & !1;
-        mix.truncate(n);
-        let b = Block { emu: emu[..n].to_vec(), ext: ext[..n].to_vec(), mix };
+        let mut n = emu.len().min(ext.len()).min(mix.len()) & !1;
+        // the gate: where in this block the recording starts and ends
+        let mut from = 0;
+        match self.gate.get() {
+            Gate::Done => return,
+            Gate::Waiting { bars } => {
+                let nf = n / 2;
+                let start = if moving && bpf > 0.0 {
+                    bar_start(b0, bpf, nf)
+                } else {
+                    let t = 32768.0 * 10f32.powf(NOTE_DB / 20.0);
+                    (0..nf).find(|&k| mix[2 * k].abs().max(mix[2 * k + 1].abs()) > t)
+                };
+                let Some(o) = start else { return };
+                from = o * 2;
+                self.gate.set(Gate::Running { end_beat: end_of(b0 + o as f64 * bpf, bpf, bars, false), max_frames: max_frames(bpf, bars) });
+            }
+            Gate::Running { .. } => {}
+        }
+        if let Gate::Running { end_beat, max_frames } = self.gate.get() {
+            // its end: the frame where the bar's beat falls, or (the clock restarted under it) twice its length
+            let nf = (n - from) / 2;
+            let by_beat = if bpf > 0.0 && end_beat.is_finite() {
+                let off = ((end_beat - (b0 + (from / 2) as f64 * bpf)) / bpf).ceil();
+                if off >= 0.0 && off < nf as f64 { Some(off as usize) } else { None }
+            } else { None };
+            let by_len = if max_frames < u64::MAX && self.taken.get() + nf as u64 >= max_frames {
+                Some((max_frames - self.taken.get()) as usize)
+            } else { None };
+            if let Some(e) = [by_beat, by_len].into_iter().flatten().min() {
+                n = from + e * 2;
+                self.gate.set(Gate::Done);
+            }
+        }
+        if n <= from { return; }
+        self.taken.set(self.taken.get() + ((n - from) / 2) as u64);
+        let (emu, ext) = (&emu[from..n], &ext[from..n]);
+        mix.drain(..from);
+        mix.truncate(n - from);
+        if !radio.is_empty() {
+            radio.drain(..from.min(radio.len()));
+            radio.truncate(n - from);
+        }
+        if !loops.is_empty() {
+            loops.drain(..from.min(loops.len()));
+            loops.truncate(n - from);
+        }
+        let n = n - from;
+        let b = Block { emu: emu.to_vec(), ext: ext.to_vec(), loops, radio, mix };
         match tx.try_send(b) {
             Ok(()) => {
                 self.stats.frames.fetch_add((n / 2) as u64, Ordering::Relaxed);
@@ -348,6 +465,32 @@ impl Recorder {
     }
 }
 
+/// The loops' beat grid for the block being mixed: (its first frame's beat, beats a frame).
+fn grid() -> (f64, f64) {
+    use crate::loops::{GRID_B0, GRID_BPF};
+    (f64::from_bits(GRID_B0.load(Ordering::Relaxed)), f64::from_bits(GRID_BPF.load(Ordering::Relaxed)))
+}
+use crate::loops::MOVING;
+
+/// The first frame in `0..nf` where a bar (4 beats) begins.
+fn bar_start(b0: f64, bpf: f64, nf: usize) -> Option<usize> {
+    let next = (b0 / 4.0 - 1e-9).ceil() * 4.0;
+    let off = ((next - b0) / bpf).ceil().max(0.0);
+    if off < nf as f64 { Some(off as usize) } else { None }
+}
+
+/// The beat the recording ends on: `bars` bars after the beat it starts at (on a bar when something moves, so it ends
+/// on a bar too; on the first note else).
+fn end_of(start: f64, _bpf: f64, bars: u32, _now: bool) -> f64 {
+    if bars == 0 { f64::INFINITY } else { start + 4.0 * bars as f64 }
+}
+
+/// A backstop for the end by the beat: twice the bars' length at the tempo it began at.
+fn max_frames(bpf: f64, bars: u32) -> u64 {
+    if bars == 0 || bpf <= 0.0 { return u64::MAX; }
+    (2.0 * 4.0 * bars as f64 / bpf) as u64
+}
+
 /// The recording in progress, fed by the mixer.
 pub static REC: Mutex<Option<Recorder>> = Mutex::new(None);
 
@@ -357,6 +500,24 @@ pub fn feed(emu: &[i16], ext: &[i16], g_emu: [f32; 2], g_ext: [f32; 2]) {
     if let Ok(g) = REC.try_lock() {
         if let Some(r) = g.as_ref() {
             r.feed(emu, ext, g_emu, g_ext);
+        }
+    }
+}
+
+/// As [feed_mix], and the loops' strip as it plays (the mixer's).
+pub fn feed_mix_l(emu: &[i16], ext: &[i16], loops: Vec<f32>, mix: Vec<f32>) {
+    if let Ok(g) = REC.try_lock() {
+        if let Some(r) = g.as_ref() {
+            r.feed_mix_l(emu, ext, loops, mix);
+        }
+    }
+}
+
+/// As [feed_mix_l], and the web radio's strip (the mixer's).
+pub fn feed_mix_lr(emu: &[i16], ext: &[i16], loops: Vec<f32>, radio: Vec<f32>, mix: Vec<f32>) {
+    if let Ok(g) = REC.try_lock() {
+        if let Some(r) = g.as_ref() {
+            r.feed_mix_lr(emu, ext, loops, radio, mix);
         }
     }
 }
@@ -480,6 +641,42 @@ mod tests {
     }
 
     #[test]
+    fn four_files_one_per_source_each_its_own_signal() {
+        let ps = [tmp("s-mix.wav"), tmp("s-emu.wav"), tmp("s-ext.wav"), tmp("s-loops.wav")];
+        let r = Recorder::start_with(vec![(open_rw(&ps[0]), Source::Mix), (open_rw(&ps[1]), Source::Emu),
+            (open_rw(&ps[2]), Source::Ext), (open_rw(&ps[3]), Source::Loops)], Quality::CD, false).unwrap();
+        for _ in 0..20 {
+            // the mixer's blocks: emu 100, ext 200, loops 300, the mix of them (what is heard) 600
+            r.feed_gated_l(&vec![100; 8], &vec![200; 8], vec![300.0; 8], vec![400.0; 8], vec![600.0; 8], (0.0, 0.0), false);
+        }
+        assert_eq!(r.stop().unwrap(), 80);
+        let v: Vec<i16> = ps.iter().map(|p| i16s(&bytes(p)[44..])[10]).collect();
+        assert_eq!(v, vec![600, 100, 200, 300]);
+    }
+
+    #[test]
+    fn radio_file_holds_the_radios_strip_and_is_silent_without_it() {
+        let (pa, pb) = (tmp("s-radio.wav"), tmp("s-noradio.wav"));
+        let r = Recorder::start_with(vec![(open_rw(&pa), Source::Radio)], Quality::CD, false).unwrap();
+        for _ in 0..20 { r.feed_gated_l(&vec![100; 8], &vec![200; 8], Vec::new(), vec![700.0; 8], vec![600.0; 8], (0.0, 0.0), false); }
+        r.stop().unwrap();
+        assert_eq!(i16s(&bytes(&pa)[44..])[10], 700);
+        let r = Recorder::start_with(vec![(open_rw(&pb), Source::Radio)], Quality::CD, false).unwrap();
+        r.feed_gated(&vec![100; 8], &vec![200; 8], vec![600.0; 8], (0.0, 0.0), false);
+        r.stop().unwrap();
+        assert!(i16s(&bytes(&pb)[44..]).iter().all(|&x| x == 0));
+    }
+
+    #[test]
+    fn loops_file_is_silent_when_the_mixer_gave_none() {
+        let p = tmp("s-noloops.wav");
+        let r = Recorder::start_with(vec![(open_rw(&p), Source::Loops)], Quality::CD, false).unwrap();
+        r.feed_gated(&vec![100; 8], &vec![200; 8], vec![600.0; 8], (0.0, 0.0), false);
+        assert_eq!(r.stop().unwrap(), 4);
+        assert!(i16s(&bytes(&p)[44..]).iter().all(|&x| x == 0));
+    }
+
+    #[test]
     fn mix_in_24_bit_mono_keeps_what_16_bit_would_clip() {
         let p = tmp("m24.wav");
         let q = Quality { bits: 24, rate: 44_100, channels: 1 };
@@ -532,13 +729,35 @@ mod tests {
         for c in x.chunks(333) {
             rs.process(c, &mut out);
         }
-        assert!((out.len() as i64 - 48_000).abs() <= 3, "{} samples", out.len());
+        assert!((out.len() as i64 - 48_000).abs() <= 20, "{} samples (the last 16 input frames wait for more)", out.len());
         // still 1 kHz: about 2000 sign changes in 1 s
         let crossings = out.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
         assert!((crossings as i64 - 2000).abs() <= 4, "{crossings}");
         // still the same level (the first few samples ramp up from the silent history)
         let peak = out[100..].iter().fold(0f32, |m, v| m.max(v.abs()));
         assert!((peak - 10_000.0).abs() < 60.0, "{peak}");
+    }
+
+    /// the 4 bricks that read at another rate share this resampler: the real FM-1 at the phone's clock (dsp::DriftReader,
+    /// the same table), the 48 kHz files, the web radio. A 10 kHz sine at a drift's ratio (300 ppm): what is not the
+    /// sine, under -70 dB (the cubic until 0.48: -26 dB)
+    #[test]
+    fn the_sinc_keeps_the_highs_clean_at_a_drifts_ratio() {
+        for (from, to) in [(44_100u32, 44_087u32), (44_100, 48_000), (48_000, 44_100)] {
+            let mut rs = Resampler::new(1, from, to);
+            let f = 10_000.0;
+            let x: Vec<f32> = (0..from as usize).map(|i| ((2.0 * std::f64::consts::PI * f * i as f64 / from as f64).sin() * 10_000.0) as f32).collect();
+            let mut y = Vec::new();
+            for c in x.chunks(256) { rs.process(c, &mut y); }
+            // against the ideal: the sine at the output's rate (the first output is the first input frame)
+            let seg = &y[2000..y.len() - 2000];
+            let err: f64 = seg.iter().enumerate().map(|(k, &v)| {
+                let t = (k + 2000) as f64 / to as f64;
+                (v as f64 - (2.0 * std::f64::consts::PI * f * t).sin() * 10_000.0).powi(2)
+            }).sum::<f64>() / seg.len() as f64;
+            let db = 10.0 * (err / (10_000.0f64.powi(2) / 2.0)).log10();
+            assert!(db < -70.0, "{from} -> {to}: {db:.1} dB");
+        }
     }
 
     #[test]
@@ -553,7 +772,8 @@ mod tests {
         let frames = r.stop().unwrap();
         // 172 blocks of 256 frames at 44.1 kHz -> x 48/44.1
         let want = 172.0 * 256.0 * 48_000.0 / 44_100.0;
-        assert!((frames as f64 - want).abs() < 4.0, "{frames} vs {want}");
+        // (less the last 16 input frames, which wait for what would come next: 17 at 48 kHz)
+        assert!((frames as f64 - want).abs() < 24.0, "{frames} vs {want}");
         let b = bytes(&p);
         assert_eq!(u32_at(&b, 24), 48_000);
         let s = i16s(&b[44..]);
@@ -566,6 +786,44 @@ mod tests {
         let r = Recorder::start(vec![(open_rw(&p), Source::Mix)], Quality::CD).unwrap();
         assert_eq!(r.stop().unwrap(), 0);
         assert_eq!(bytes(&p), wav_header(&Quality::CD, 0, 0));
+    }
+
+    /// 120 bpm: 2 beats a second, a bar (4 beats) is 2 s = 88200 frames; blocks of 4410 frames (100 ms)
+    fn gated(moving: bool, bars: u32, loud_from_block: usize, blocks: usize, b_start: f64) -> u64 {
+        let p = tmp(&format!("gate-{moving}-{bars}-{loud_from_block}.wav"));
+        let r = Recorder::start_with(vec![(open_rw(&p), Source::Mix)], Quality::CD, false).unwrap().arm(true, bars);
+        assert_eq!(r.phase(), 1);
+        let bpf = 2.0 / 44_100.0;
+        for k in 0..blocks {
+            let v = if k >= loud_from_block { 8000.0 } else { 0.0 };
+            let b0 = b_start + k as f64 * 4410.0 * bpf;
+            r.feed_gated(&vec![0; 8820], &vec![0; 8820], vec![v; 8820], (b0, bpf), moving);
+        }
+        r.stop().unwrap()
+    }
+
+    #[test]
+    fn armed_it_starts_on_the_bar_when_something_moves() {
+        // from beat 3.0 (half a second to the bar at beat 4): 4 bars of 2 s from there; 100 blocks = 10 s
+        let frames = gated(true, 2, 0, 100, 3.0);
+        assert!((frames as i64 - 2 * 88_200).abs() <= 2, "{frames}");
+        // no length: it goes on to the end of what is fed: 10 s less half a second
+        let frames = gated(true, 0, 0, 100, 3.0);
+        assert!((frames as i64 - (441_000 - 22_050)).abs() <= 2, "{frames}");
+    }
+
+    #[test]
+    fn armed_and_still_it_starts_on_the_first_note() {
+        // silence for 10 blocks (1 s), then the sound: it begins there, for 3 bars
+        let frames = gated(false, 3, 10, 100, 0.5);
+        assert!((frames as i64 - 3 * 88_200).abs() <= 2, "{frames}");
+        let frames = gated(false, 0, 10, 100, 0.5);
+        assert_eq!(frames, 90 * 4410);
+    }
+
+    #[test]
+    fn armed_and_never_triggered_records_nothing() {
+        assert_eq!(gated(false, 0, 10_000, 50, 0.0), 0);
     }
 
     #[test]

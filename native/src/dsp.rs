@@ -1,6 +1,7 @@
 //! The mixer's two helpers:
 //!  - [`DriftReader`]: the real FM-1's sound, captured on its own clock, read at the phone's. Instead of dropping or
-//!    repeating blocks when the two clocks drift apart (clicks), it resamples continuously (cubic) at a speed steered
+//!    repeating blocks when the two clocks drift apart (clicks), it resamples continuously (a windowed sinc,
+//!    [`SincTable`]; a cubic until 0.48, which blurred the highs: docs/AUDIT-son-latence.md) at a speed steered
 //!    by how full its queue is, so the queue stays near a target (the latency) and nothing is ever cut; a queue that
 //!    runs dry fades out, and fades back in once it is full enough again.
 //!  - [`Limiter`]: a stereo-linked limiter at -1 dBFS (instant attack, 100 ms release) with a soft clip after it, so
@@ -16,6 +17,8 @@ pub static LIMIT: AtomicBool = AtomicBool::new(true);
 /// the sources' volumes come with each read (AudioIo).
 pub static BAL_EMU: AtomicU32 = AtomicU32::new(0);
 pub static BAL_EXT: AtomicU32 = AtomicU32::new(0);
+/// the loops' strip (0.31)
+pub static BAL_LOOP: AtomicU32 = AtomicU32::new(0);
 pub static MASTER: AtomicU32 = AtomicU32::new(0x3f80_0000);
 
 pub fn set_f(a: &AtomicU32, v: f32) {
@@ -140,14 +143,63 @@ pub fn lr(g: f32, bal: f32, master: f32) -> [f32; 2] {
     [g * master * (1.0 - b.max(0.0)), g * master * (1.0 + b.min(0.0))]
 }
 
+/// half the taps of the streaming resamplers' windowed sinc (32 taps): the frames needed before and after a position
+pub const SINC_K: usize = 16;
+const SINC_P: usize = 512;
+
+/// A windowed sinc (32 taps, Blackman) for resampling a stream at any ratio, from a table of 512 phases (linear
+/// between them): what loops::resample does at loading, here one output frame at a time. Built once (off the audio
+/// thread); [`weights`](Self::weights) gives the 32 weights for a position `frac` (0..1) past a frame `c`: tap j is
+/// frame c - SINC_K + 1 + j. Measured on a computer (docs/AUDIT-son-latence.md): under -80 dB up to 18 kHz.
+pub struct SincTable {
+    t: Vec<f32>,
+}
+
+impl SincTable {
+    /// [fc]: the cutoff against the input's Nyquist (0.95 for the same rate; times out/in when going down)
+    pub fn new(fc: f64) -> SincTable {
+        let taps = 2 * SINC_K;
+        let mut t = vec![0f32; (SINC_P + 1) * taps];
+        for p in 0..=SINC_P {
+            let frac = p as f64 / SINC_P as f64;
+            let row = &mut t[p * taps..(p + 1) * taps];
+            let mut sum = 0.0;
+            let mut v = [0f64; 2 * SINC_K];
+            for (j, w) in v.iter_mut().enumerate() {
+                let d = frac + (SINC_K as f64 - 1.0) - j as f64;
+                *w = if d.abs() >= SINC_K as f64 { 0.0 } else {
+                    let s = if d == 0.0 { 1.0 } else { (std::f64::consts::PI * fc * d).sin() / (std::f64::consts::PI * fc * d) };
+                    let wp = d / SINC_K as f64;
+                    s * (0.42 + 0.5 * (std::f64::consts::PI * wp).cos() + 0.08 * (2.0 * std::f64::consts::PI * wp).cos())
+                };
+                sum += *w;
+            }
+            for (j, w) in row.iter_mut().enumerate() { *w = if sum != 0.0 { (v[j] / sum) as f32 } else { 0.0 }; }
+        }
+        SincTable { t }
+    }
+
+    #[inline]
+    pub fn weights(&self, frac: f64, w: &mut [f32; 2 * SINC_K]) {
+        let taps = 2 * SINC_K;
+        let fp = frac.clamp(0.0, 1.0) * SINC_P as f64;
+        let p = (fp as usize).min(SINC_P - 1);
+        let a = (fp - p as f64) as f32;
+        let r0 = &self.t[p * taps..(p + 1) * taps];
+        let r1 = &self.t[(p + 1) * taps..(p + 2) * taps];
+        for j in 0..taps { w[j] = r0[j] + a * (r1[j] - r0[j]); }
+    }
+}
+
 /// how far the reading speed may move from 1 (0.3 %: 5 cents, beyond any crystal's drift; transients only)
 const MAX_DEV: f64 = 0.003;
 /// frames of fade when the queue runs dry or starts again
 const FADE: usize = 128;
 
 pub struct DriftReader {
-    /// frames still to read, interleaved stereo, with one frame of history before `pos`
+    /// frames still to read, interleaved stereo, with SINC_K - 1 frames of history before `pos`
     buf: Vec<f32>,
+    sinc: SincTable,
     pos: f64,
     /// the queue's fill, smoothed (frames)
     fill: f64,
@@ -162,11 +214,31 @@ pub struct DriftReader {
     pub speed: f64,
     pub underruns: u64,
     pub skips: u64,
+    /// the queue's target learned from the USB's own unevenness ([`read_adaptive`](Self::read_adaptive)), in frames:
+    /// 0 while learning; then held (it only grows, after a dry queue)
+    pub learned: f64,
+    /// while learning: frames read since it started, and the fewest frames left after a read (above the extra delay)
+    learn_frames: u64,
+    learn_min: f64,
+    /// the queue is to go down to its new target at once (learning just ended), and the crossfade that hides the jump:
+    /// from `hold` (the last frame played before it) to the queue's sound, over FADE frames
+    drop_pending: bool,
+    xfade: usize,
+    hold: [f32; 2],
+    /// frames waited, dry, for the queue to fill: past a second it is a new start (the FM-1 unplugged and back, the
+    /// capture opened again), learned afresh
+    waited: u64,
 }
+
+/// How long the queue is watched before its target is set (frames: 6 s).
+const LEARN_FRAMES: u64 = 6 * 44_100;
+/// What a dry queue adds to the learned target (frames: 3 ms).
+const DRY_STEP: f64 = 132.0;
 
 impl Default for DriftReader {
     fn default() -> Self {
-        DriftReader { buf: vec![0.0; 2], pos: 1.0, fill: 0.0, integ: 0.0, primed: false, fade_in: FADE, last: [0.0; 2], speed: 1.0, underruns: 0, skips: 0 }
+        DriftReader { buf: vec![0.0; 2 * (SINC_K - 1)], pos: (SINC_K - 1) as f64, sinc: SincTable::new(0.95), fill: 0.0, integ: 0.0, primed: false, fade_in: FADE, last: [0.0; 2], speed: 1.0, underruns: 0, skips: 0,
+                      learned: 0.0, learn_frames: 0, learn_min: f64::MAX, drop_pending: false, xfade: FADE, hold: [0.0; 2], waited: 0 }
     }
 }
 
@@ -186,14 +258,17 @@ impl DriftReader {
         if !self.primed {
             if have < target {
                 out.iter_mut().for_each(|v| *v = 0.0);
+                self.waited += n as u64;
                 return 0;
             }
+            if self.waited > 44_100 { self.relearn(); }
+            self.waited = 0;
             // start: drop what is beyond the target (an old backlog), then fade in
             let extra = (have - target) as usize;
             let drop = extra.min(q.len() / 2);
             q.drain(..drop * 2);
-            self.buf = vec![0.0; 2];
-            self.pos = 1.0;
+            self.buf = vec![0.0; 2 * (SINC_K - 1)];
+            self.pos = (SINC_K - 1) as f64;
             self.fill = target;
             self.integ = 0.0;
             self.primed = true;
@@ -208,6 +283,20 @@ impl DriftReader {
             self.skips += 1;
         }
 
+        if self.drop_pending {
+            // the learned target is shorter: the extra goes at once (steered down, it would take seconds a few cents
+            // sharp), the jump hidden by a short crossfade from the last frame played
+            self.drop_pending = false;
+            let extra = have - target;
+            if extra > 64.0 {
+                let drop = (extra as usize).min(q.len() / 2);
+                q.drain(..drop * 2);
+                self.fill = target;
+                self.xfade = 0;
+                self.hold = self.last;
+            }
+        }
+
         // the speed: proportional to how far the smoothed fill is from the target, plus a slow integral
         // (P: 0.2 % for a queue twice its target; I: settles the clocks' drift over ~10 s, at most 0.1 %)
         let err = (self.fill - target) / target;
@@ -216,9 +305,10 @@ impl DriftReader {
         self.speed = step;
 
         let mut got = 0;
+        let mut w = [0f32; 2 * SINC_K];
         for f in 0..n {
-            // frames floor(pos)-1 .. floor(pos)+2 needed
-            while (self.pos as usize) + 2 >= self.buf.len() / 2 {
+            // frames floor(pos) - SINC_K + 1 .. floor(pos) + SINC_K needed
+            while (self.pos as usize) + SINC_K >= self.buf.len() / 2 {
                 if q.len() < 2 {
                     break;
                 }
@@ -227,7 +317,7 @@ impl DriftReader {
                 self.buf.push(l);
                 self.buf.push(r);
             }
-            if (self.pos as usize) + 2 >= self.buf.len() / 2 {
+            if (self.pos as usize) + SINC_K >= self.buf.len() / 2 {
                 // dry: fade the last value out over the rest of the block, then wait to be full again
                 let left = n - f;
                 for k in 0..left {
@@ -242,29 +332,34 @@ impl DriftReader {
                 break;
             }
             let i = self.pos as usize;
-            let t = (self.pos - i as f64) as f32;
+            self.sinc.weights(self.pos - i as f64, &mut w);
             let mut g = 1.0f32;
             if self.fade_in < FADE {
                 g = self.fade_in as f32 / FADE as f32;
                 self.fade_in += 1;
             }
-            for c in 0..2 {
-                let y0 = self.buf[(i - 1) * 2 + c];
-                let y1 = self.buf[i * 2 + c];
-                let y2 = self.buf[(i + 1) * 2 + c];
-                let y3 = self.buf[(i + 2) * 2 + c];
-                let a = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
-                let b = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
-                let cc = -0.5 * y0 + 0.5 * y2;
-                let v = (((a * t + b) * t + cc) * t + y1) * g;
+            let base = (i + 1 - SINC_K) * 2;
+            let (mut l, mut r) = (0f32, 0f32);
+            for j in 0..2 * SINC_K {
+                l += self.buf[base + 2 * j] * w[j];
+                r += self.buf[base + 2 * j + 1] * w[j];
+            }
+            let (mut l, mut r) = (l, r);
+            if self.xfade < FADE {
+                let k = self.xfade as f32 / FADE as f32;
+                l = l * k + self.hold[0] * (1.0 - k);
+                r = r * k + self.hold[1] * (1.0 - k);
+                self.xfade += 1;
+            }
+            for (c, v) in [l * g, r * g].into_iter().enumerate() {
                 out[2 * f + c] = v;
                 self.last[c] = v;
             }
             self.pos += step;
             got += 1;
         }
-        // keep one frame of history before pos
-        let keep_from = (self.pos as usize).saturating_sub(1);
+        // keep SINC_K - 1 frames of history before pos
+        let keep_from = (self.pos as usize).saturating_sub(SINC_K - 1);
         if keep_from > 0 {
             self.buf.drain(..keep_from * 2);
             self.pos -= keep_from as f64;
@@ -272,10 +367,63 @@ impl DriftReader {
         got
     }
 
+    /// As [`read`](Self::read), with a target it learns: for its first 6 s it keeps `cap` frames queued (the latency
+    /// setting) and watches how low the queue falls between two arrivals from USB; then it keeps only that fall plus
+    /// `margin` (at least `floor`, at most `cap`), and holds it. A dry queue puts 3 ms back for good. `extra` (the
+    /// alignment of the two FM-1s) is added on top and never learned away.
+    pub fn read_adaptive(&mut self, q: &mut VecDeque<i16>, out: &mut [f32], cap: usize, extra: usize, margin: usize, floor: usize) -> usize {
+        let n = out.len() / 2;
+        let cap = cap.max(floor) as f64;
+        let target = if self.learned > 0.0 { self.learned.min(cap) } else { cap };
+        let dry = self.underruns;
+        let got = self.read(q, out, (target + extra as f64) as usize);
+        if self.underruns != dry {
+            // ran dry: more room from now on (and learning, if it was, ends here with what it has)
+            self.learned = (if self.learned > 0.0 { self.learned } else { cap }) + DRY_STEP;
+            self.learn_frames = LEARN_FRAMES;
+            return got;
+        }
+        if self.learned == 0.0 && self.primed {
+            let left = self.latency_frames(q) - extra as f64;
+            self.learn_min = self.learn_min.min(left);
+            self.learn_frames += n as u64;
+            if self.learn_frames >= LEARN_FRAMES {
+                // what was never needed of the cap: the fall below it is how uneven the USB is
+                let fall = (cap - self.learn_min).max(0.0);
+                self.learned = (fall + margin as f64).clamp(floor as f64, cap);
+                self.drop_pending = true;
+            }
+        }
+        got
+    }
+
+    /// The target in use (frames, without the extra delay): learned, or the cap while learning.
+    pub fn target_now(&self, cap: usize) -> f64 { if self.learned > 0.0 { self.learned.min(cap as f64) } else { cap as f64 } }
+
+    /// Learn again from the start (the latency setting changed, a new FM-1).
+    pub fn relearn(&mut self) { self.learned = 0.0; self.learn_frames = 0; self.learn_min = f64::MAX; }
+
     /// queued and buffered frames (for the screen)
     pub fn latency_frames(&self, q: &VecDeque<i16>) -> f64 {
         (q.len() / 2) as f64 + self.frames_ready()
     }
+}
+
+/// A sample at the 16-bit scale made a 16-bit one, with TPDF dither (two uniform noises of one step each, summed) when
+/// it falls between two steps: the quietest sounds (a reverb's tail, a fade) then keep no distortion, only a constant
+/// hiss far under hearing (docs/AUDIT-son-latence.md). A sample already on a step (a source played as it comes, or
+/// silence, or within a sixteenth of a step: a computation's rounding) is kept as it is. `rng`: the caller's state (xorshift32, never 0).
+#[inline]
+pub fn to_i16_dithered(v: f32, rng: &mut u32) -> i16 {
+    // (on a step, or a computation's rounding away from it: a constant through a resampler)
+    let r = v.round();
+    if (v - r).abs() < 0.0625 { return r.clamp(-32768.0, 32767.0) as i16; }
+    let mut s = *rng;
+    s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+    *rng = s;
+    let a = (s & 0xffff) as f32 * (1.0 / 65536.0);
+    let b = (s >> 16) as f32 * (1.0 / 65536.0);
+    (v + a - b).round().clamp(-32768.0, 32767.0) as i16
 }
 
 /// A stereo-linked limiter at -1 dBFS (instant attack, 100 ms release), then a soft clip over the last 10 %:
@@ -361,6 +509,24 @@ mod tests {
     }
 
     #[test]
+    fn dither_keeps_exact_samples_and_breaks_up_the_quiet_ones() {
+        let mut r = 0x1234_5678u32;
+        assert_eq!(to_i16_dithered(5000.0, &mut r), 5000);
+        assert_eq!(to_i16_dithered(0.0, &mut r), 0);
+        assert_eq!(to_i16_dithered(1e9, &mut r), 32767);
+        // a sample a quarter step above 10: 10 or 11 (or 9), 10.25 on average
+        let n = 100_000;
+        let mut sum = 0i64;
+        for _ in 0..n {
+            let v = to_i16_dithered(10.25, &mut r);
+            assert!((9..=11).contains(&v));
+            sum += v as i64;
+        }
+        let avg = sum as f64 / n as f64;
+        assert!((avg - 10.25).abs() < 0.01, "on average where it was: {avg}");
+    }
+
+    #[test]
     fn balance_keeps_the_centre_and_fades_one_side() {
         assert_eq!(lr(0.8, 0.0, 1.0), [0.8, 0.8]);
         assert_eq!(lr(1.0, 0.5, 1.0), [0.5, 1.0]);
@@ -369,7 +535,9 @@ mod tests {
     }
 
     /// a 44.1 kHz producer at `ppm` off the consumer's clock, delivering in bursts of `burst` frames
-    fn run(ppm: f64, burst: usize, target: usize, seconds: f64) -> (DriftReader, Vec<f32>, VecDeque<i16>, f64) {
+    fn run(ppm: f64, burst: usize, target: usize, seconds: f64) -> (DriftReader, Vec<f32>, VecDeque<i16>, f64) { run_f(ppm, burst, target, seconds, 440.0) }
+
+    fn run_f(ppm: f64, burst: usize, target: usize, seconds: f64, tone: f64) -> (DriftReader, Vec<f32>, VecDeque<i16>, f64) {
         let mut q: VecDeque<i16> = VecDeque::new();
         let mut d = DriftReader::default();
         let mut all = Vec::new();
@@ -382,7 +550,7 @@ mod tests {
             produced += block as f64 * (1.0 + ppm * 1e-6);
             while produced >= burst as f64 {
                 for _ in 0..burst {
-                    let v = ((phase as f64 * 2.0 * std::f64::consts::PI * 440.0 / 44100.0).sin() * 10000.0) as i16;
+                    let v = ((phase as f64 * 2.0 * std::f64::consts::PI * tone / 44100.0).sin() * 10000.0).round() as i16;
                     q.push_back(v);
                     q.push_back(v);
                     phase += 1;
@@ -421,6 +589,43 @@ mod tests {
         assert_eq!(d.underruns, 0);
         assert!((avg - 0.9997).abs() < 0.0001, "reading 300 ppm slower on average: {avg}");
         assert!(((q.len() / 2) as i64 - 1100).abs() < 500);
+    }
+
+    #[test]
+    fn learns_a_short_target_from_steady_usb_and_keeps_the_alignment_on_top() {
+        // 2 ms packets, arriving evenly; 60 ms cap (the normal setting), 10 ms of alignment on top
+        let mut q: VecDeque<i16> = VecDeque::new();
+        let mut d = DriftReader::default();
+        let (block, burst) = (128usize, 88usize);
+        let mut produced = 0.0f64;
+        let (mut phase, mut lat) = (0u64, Vec::new());
+        for b in 0..(20 * 44_100 / block) {
+            produced += block as f64;
+            while produced >= burst as f64 {
+                for _ in 0..burst { let v = ((phase as f64 * 0.06).sin() * 8000.0) as i16; q.push_back(v); q.push_back(v); phase += 1; }
+                produced -= burst as f64;
+            }
+            let mut out = vec![0f32; 2 * block];
+            d.read_adaptive(&mut q, &mut out, 2646, 441, 88, 176);
+            if b > 18 * 44_100 / block { lat.push(d.latency_frames(&q)); }
+        }
+        assert_eq!(d.underruns, 0);
+        eprintln!("learned {:.0} frames ({:.1} ms)", d.learned, d.learned / 44.1);
+        assert!(d.learned > 0.0 && d.learned < 800.0, "learned well under the 60 ms cap: {} frames", d.learned);
+        let avg = lat.iter().sum::<f64>() / lat.len() as f64;
+        assert!((avg - (d.learned + 441.0)).abs() < 300.0, "the queue went to it, the alignment on top: {avg} vs {}", d.learned + 441.0);
+    }
+
+    #[test]
+    fn a_dry_queue_after_learning_gives_room_back() {
+        let mut d = DriftReader::default();
+        d.learned = 300.0;
+        d.learn_frames = LEARN_FRAMES;
+        let mut q: VecDeque<i16> = (0..2000).flat_map(|_| [1000i16, 1000]).collect();
+        let mut out = vec![0f32; 512];
+        for _ in 0..30 { d.read_adaptive(&mut q, &mut out, 2646, 0, 88, 176); }
+        assert!(d.underruns >= 1);
+        assert!((d.learned - 432.0).abs() < 1.0, "3 ms more: {}", d.learned);
     }
 
     #[test]

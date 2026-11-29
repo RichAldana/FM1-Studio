@@ -48,10 +48,17 @@ fun main(args: Array<String>) {
     check(C.search(all, "acid groovebox").isNotEmpty() && C.search(all, "zzzz").isEmpty() && C.search(all, "", "groovebox").map { it.id } == listOf("sloop"), "search by words and by kind")
     check(C.merge(base, null).entries.size == n + 1, "merge without the Hub's list")
 
+    // the two forks: the last release's package, its SHA-256 when GitHub gives it
+    val rel = """{"tag_name":"v9.9.9-pm3","assets":[{"name":"loom-9.9.9-pm3-res.bin","browser_download_url":"https://x/res"},{"name":"loom-9.9.9-pm3.fwsc","size":123,"digest":"sha256:${"ab".repeat(32)}","browser_download_url":"https://x/loom.fwsc"}]}"""
+    val re = C.parseRelease(C.REMOTES[0], rel)
+    check(re != null && re.version == "9.9.9-pm3" && re.pkg == "https://x/loom.fwsc" && re.sha256 == "ab".repeat(32) && re.size == 123L, "release: the .fwsc taken, version and SHA-256 read")
+    check(C.parseRelease(C.REMOTES[1], rel) == null && C.parseRelease(C.REMOTES[0], "{}") == null, "release: no package of that name gives none")
+    check(C.REMOTES.all { C.merge(base, null, listOf(it.fallback())).entries.any { e -> e.id == it.id } }, "merge: the forks listed")
+
     // the store: the shipped list until a refresh, a day's wait, a refresh that half fails
     val dir = File(System.getProperty("java.io.tmpdir"), "fm1mix-store-${ProcessHandle.current().pid()}").apply { deleteRecursively(); mkdirs() }
     val store = FirmwareStore(dir) { listText }
-    check(store.catalog().entries.size == n + 1 && store.updatedAt() == 0L, "store: the shipped list at first")
+    check(store.catalog().entries.size == n + 1 + C.REMOTES.size && store.updatedAt() == 0L, "store: the shipped list at first")
     val msg = store.refresh(false, { u -> if (u == C.FM1EMU_URL) listText.replace("\"Felucca\"", "\"Felucca X\"") else throw java.io.IOException("offline") }, now = 10 * FirmwareStore.DAY_MS)
     check(msg.startsWith("Liste à jour en partie") && store.catalog().entries.any { it.name == "Felucca X" }, "refresh: fm1-emu's list taken, the Hub's missing: $msg")
     check(store.refresh(false, { throw IllegalStateException("must not be called") }, now = 10 * FirmwareStore.DAY_MS + 1000) == "", "refresh: not again within a day")
