@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.54.0"
+const val APP_VERSION = "0.54.2"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -382,7 +382,7 @@ class MainActivity : ComponentActivity() {
         panel.onPot = { fwPut("pot", it); Motion.input("pot", it.toFloat()) }
         panel.onEnc = { id, clicks -> Motion.input("enc$id", clicks.toFloat()) }
         keysPanel = PanelView(this, PanelView.PART_KEYS)
-        padsView = PadsView(this).apply { base = prefs.getInt("padBase", PadsView.FIRST_KEY) }
+        padsView = PadsView(this)
         panel.onOct = { moveOctave(it) }
         keysPanel.noteNames = noteNames()
         showOctave()
@@ -1236,7 +1236,7 @@ class MainActivity : ComponentActivity() {
         val s = loopBank.slots[i]
         group(tr("Départ, calé sur l'horloge", "Start, on the clock"))
         for (q in LoopBank.QUANTS) choice(tr("Au prochain ", "On the next ") + LoopBank.quantName(q), null, s.trig == 0 && s.quant == q) { s.trig = 0; s.quant = q; loopBank.apply(i); sh.refresh() }
-        slider(tr("Un nombre de mesures", "A number of bars"), if (s.trig == 0 && s.quant >= 4 && s.quant % 4 == 0) s.quant / 4 else 1, 1, 16,
+        slider(tr("Sur plusieurs mesures", "On several bars"), if (s.trig == 0 && s.quant >= 4 && s.quant % 4 == 0) s.quant / 4 else 1, 1, 16,
             { tr("toutes les $it mesure(s)", "every $it bar(s)") }) { s.trig = 0; s.quant = 4 * it; loopBank.apply(i) }
         group(tr("Ou sur un autre événement", "Or on another event"))
         choice(tr("Au toucher", "On touch"), tr("Elle part dès que tu touches son numéro", "It starts the moment you touch its number"), s.trig == 1) { s.trig = 1; loopBank.apply(i); sh.refresh() }
@@ -1296,55 +1296,78 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** the start, in a few words (the summary of its row) */
+    private fun startSummary(s: LoopBank.Slot): String = when (s.trig) {
+        0 -> tr("Au prochain ", "On the next ") + LoopBank.quantName(s.quant)
+        1 -> tr("Au toucher", "On touch")
+        2 -> tr("Note MIDI ", "MIDI note ") + if (s.note >= 0) PanelView.noteName(s.note) else tr("(toutes)", "(any)")
+        3 -> tr("Au Start du FM-1", "On the FM-1's Start")
+        4 -> tr("Après la boucle ${s.after + 1}", "After loop ${s.after + 1}")
+        else -> tr("Sur le son du FM-1", "On the FM-1's sound")
+    }
+
+    /** the stop and the clock a loop follows: a page of the loop's settings */
+    private fun Sheet.Page.loopStopGroups(i: Int, sh: Sheet) {
+        val s = loopBank.slots[i]
+        group(tr("Arrêt", "Stop"))
+        for ((k, name) in listOf(1 to tr("Au même pas que le départ", "On the same step as the start"), 0 to tr("Tout de suite", "At once"), 2 to tr("À la fin du passage", "At the end of the pass")))
+            choice(name, null, s.stop == k) { s.stop = k; loopBank.apply(i); sh.refresh() }
+        group(tr("Horloge suivie", "Clock followed"))
+        for ((k, name) in listOf(0 to tr("Celle du master de l'app", "The app's master's"), 1 to tr("Le FM-1 branché", "The plugged FM-1"), 2 to tr("L'émulé", "The emulated one")))
+            choice(name, if (k == 0) masterName() else null, s.sync == k) { s.sync = k; loopBank.apply(i); sh.refresh() }
+        note(tr("Horloge : celle du FM-1 (MIDI) quand elle arrive, sinon le tempo de TAP. Une boucle part sur le prochain pas choisi, calée sur le son du FM-1 tel qu'on l'entend. Sans horloge MIDI et sans rien qui joue, la première boucle part tout de suite et pose la mesure.",
+            "Clock: the FM-1's (MIDI) when it comes, else TAP's tempo. A loop starts on the next step chosen, lined up with the FM-1's sound as heard. With no MIDI clock and nothing playing, the first loop starts at once and sets the bar."))
+    }
+
+    /**
+     * A loop's settings: a short page (its file and name, its direction and repeat, its volume), the rest in pages of
+     * their own with their state written on the row (when it starts, how it stops, its pitch and tempo). The envelope
+     * and the pan are on the passage screen, over the wave.
+     */
     private fun loopSettings(i: Int) {
         val s = loopBank.slots[i]
         val sh = Sheet(this).onClose { sheet = null }
         sheet = sh
-        sh.show(tr("Boucle ${i + 1}", "Loop ${i + 1}") + if (s.name.isNotEmpty()) " · ${s.name}" else "") {
+        sh.show(tr("Boucle ${i + 1}", "Loop ${i + 1}") + (s.label.ifEmpty { s.name }.let { if (it.isNotEmpty()) " · $it" else "" })) {
             group(tr("Fichier", "File"))
+            nav(tr("Nom", "Name"), s.label.ifEmpty { "${i + 1}" },
+                tr("10 caractères au plus ; le bouton en montre 5. Vide : le numéro.", "10 characters at most; the button shows 5. Empty: the number.")) { renameLoop(i) { sh.refresh() } }
             nav(if (s.name.isEmpty()) tr("Choisir un WAV", "Choose a WAV") else s.name,
                 if (s.seconds > 0f) "%.1f s".format(s.seconds) else null,
                 tr("Toucher pour en prendre un autre (plus de 30 s : choix du passage)", "Tap to take another (over 30 s: choose the passage)")) {
                 sh.close(); chooseLoopFile(i)
             }
-            if (s.uri != null) nav(tr("Passage", "Passage"), "%.1f → %.1f s".format(s.from, s.to),
-                if (s.fileSec > 0f) tr("dans un fichier de %.0f s", "in a file of %.0f s").format(s.fileSec) else null) {
+            if (s.uri != null) nav(tr("Passage, enveloppe, panoramique", "Passage, envelope, pan"), "%.1f → %.1f s".format(s.from, s.to),
+                tr("Le calage, l'enveloppe ADSR sur l'onde et le panoramique", "The snap, the ADSR envelope on the wave and the pan")) {
                 sh.close(); openPassage(i, android.net.Uri.parse(s.uri))
             }
-            nav(tr("Nom sur le bouton", "Name on the button"), s.label.ifEmpty { "${i + 1}" },
-                tr("Au choix : sans nom, le bouton garde son numéro", "Optional: without one, the button keeps its number")) { renameLoop(i) { sh.refresh() } }
-            group(tr("Lecture", "Playback"))
-            for ((d, name) in listOf(0 to tr("En avant →", "Forward →"), 1 to tr("À l'envers ←", "Backward ←"), 2 to tr("Aller-retour ↔ (ping-pong)", "Back and forth ↔ (ping-pong)")))
+            group(tr("Sens", "Direction"))
+            for ((d, name) in listOf(0 to tr("En avant →", "Forward →"), 1 to tr("À l'envers ←", "Backward ←"), 2 to tr("Aller-retour ↔", "Back and forth ↔")))
                 choice(name, null, s.dir == d) { s.dir = d; loopBank.apply(i); sh.refresh() }
-            choice(tr("Aléatoire (random)", "Random"), tr("16 tranches jouées dans un ordre au hasard", "16 slices played in a random order"), s.dir == 3) { s.dir = 3; loopBank.apply(i); sh.refresh() }
+            choice(tr("Au hasard", "Random"), tr("16 tranches jouées dans un ordre au hasard", "16 slices played in a random order"), s.dir == 3) { s.dir = 3; loopBank.apply(i); sh.refresh() }
             choice(tr("Glitch", "Glitch"), tr("Répétitions courtes, sauts et tranches à l'envers, au hasard", "Short repeats, jumps and backward slices, at random"), s.dir == 4) { s.dir = 4; loopBank.apply(i); sh.refresh() }
+            group(tr("Répétition", "Repeat"))
             choice(tr("En boucle ↻", "Looped ↻"), tr("Elle repart au début jusqu'à l'arrêt", "It goes round until stopped"), !s.once) { s.once = false; loopBank.apply(i); sh.refresh() }
             choice(tr("Une seule fois 1×", "Once 1×"), tr("Elle joue son passage une fois, puis s'arrête", "It plays its passage once, then stops"), s.once) { s.once = true; loopBank.apply(i); sh.refresh() }
-            loopPitchGroups(i, sh)
-            loopStartGroups(i, sh)
-            group(tr("Arrêt", "Stop"))
-            for ((k, name) in listOf(1 to tr("Au même pas que le départ", "On the same step as the start"), 0 to tr("Tout de suite", "At once"), 2 to tr("À la fin du passage", "At the end of the pass")))
-                choice(name, null, s.stop == k) { s.stop = k; loopBank.apply(i); sh.refresh() }
-            group(tr("Horloge suivie", "Clock followed"))
-            for ((k, name) in listOf(0 to tr("Celle du master de l'app", "The app's master's"), 1 to tr("Le FM-1 branché", "The plugged FM-1"), 2 to tr("L'émulé", "The emulated one")))
-                choice(name, if (k == 0) masterName() else null, s.sync == k) { s.sync = k; loopBank.apply(i); sh.refresh() }
-            group(tr("Enveloppe (au départ et à l'arrêt)", "Envelope (at the start and the stop)"))
-            slider(tr("Attaque", "Attack"), s.atkMs, 1, 2000, { "$it ms" }) { s.atkMs = it; loopBank.apply(i) }
-            slider(tr("Déclin", "Decay"), s.decMs, 0, 2000, { "$it ms" }) { s.decMs = it; loopBank.apply(i) }
-            slider(tr("Maintien", "Sustain"), s.susPct, 0, 100, { "$it %" }) { s.susPct = it; loopBank.apply(i) }
-            slider(tr("Relâchement", "Release"), s.relMs, 1, 4000, { "$it ms" }) { s.relMs = it; loopBank.apply(i) }
-            group(tr("Volume", "Volume"))
+            group(tr("Réglages", "Settings"))
+            nav(tr("Départ", "Start"), startSummary(s)) { sh.push(tr("Départ", "Start")) { loopStartGroups(i, sh) } }
+            nav(tr("Arrêt et horloge", "Stop and clock"),
+                when (s.stop) { 0 -> tr("tout de suite", "at once"); 2 -> tr("fin du passage", "end of pass"); else -> tr("même pas", "same step") }) {
+                sh.push(tr("Arrêt et horloge", "Stop and clock")) { loopStopGroups(i, sh) } }
+            nav(tr("Hauteur et tempo", "Pitch and tempo"), loopBank.tag(i).ifEmpty { tr("aucun", "none") }) {
+                sh.push(tr("Hauteur et tempo", "Pitch and tempo")) { loopPitchGroups(i, sh) } }
+            group(tr("Son", "Sound"))
             slider(tr("Volume", "Volume"), s.volPct, 0, 150, { "$it %" }) { s.volPct = it; loopBank.apply(i) }
-            slider(tr("Panoramique", "Pan"), s.panPct, -100, 100, { balName(it) }) { s.panPct = snap(it); loopBank.apply(i) }
             if (s.uri != null) {
                 group()
-                action(tr("Vider la case", "Empty the slot"), danger = true) { loopBank.clear(i); sh.close() }
+                action(tr("Vider la case", "Empty the slot"), danger = true) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(tr("Vider la boucle ${i + 1} ?", "Empty loop ${i + 1}?"))
+                        .setMessage(tr("Son fichier et ses réglages sont retirés de la case.", "Its file and settings are removed from the slot."))
+                        .setPositiveButton(tr("Vider", "Empty")) { _, _ -> loopBank.clear(i); sh.close() }
+                        .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+                }
             }
-            note(tr("Horloge : celle du FM-1 (MIDI) quand elle arrive, sinon le tempo de TAP. Une boucle part sur le prochain ",
-                    "Clock: the FM-1's (MIDI) when it comes, else TAP's tempo. A loop starts on the next ") +
-                tr("pas choisi, calée sur le son du FM-1 tel qu'on l'entend. Sans horloge MIDI et sans rien qui joue, la première ",
-                    "step chosen, lined up with the FM-1's sound as heard. With no MIDI clock and nothing playing, the first ") +
-                tr("boucle part tout de suite et pose la mesure.", "loop starts at once and sets the bar."))
         }
     }
 
@@ -1353,7 +1376,7 @@ class MainActivity : ComponentActivity() {
         val s = loopBank.slots[i]
         group(tr("Hauteur (la durée gardée)", "Pitch (its length kept)"))
         slider(tr("Demi-tons", "Semitones"), s.semi, -12, 12, { if (it > 0) "+$it" else "$it" }) { s.semi = it; loopBank.apply(i) }
-        slider(tr("Centièmes", "Cents"), s.cents, -50, 50, { if (it > 0) "+$it" else "$it" }) { s.cents = it; loopBank.apply(i) }
+        slider(tr("Réglage fin (cents)", "Fine tune (cents)"), s.cents, -50, 50, { if (it > 0) "+$it" else "$it" }) { s.cents = it; loopBank.apply(i) }
         group(tr("Suivre le tempo (étirée, la hauteur gardée)", "Follow the tempo (stretched, its pitch kept)"))
         toggle(tr("Suivre le tempo", "Follow the tempo"), tr("La boucle s'allonge ou se raccourcit pour tomber sur le tempo du master de l'app", "The loop grows or shrinks to fall on the tempo of the app's master"), s.follow) {
             s.follow = it; loopBank.apply(i); sh.refresh() }
@@ -1398,13 +1421,13 @@ class MainActivity : ComponentActivity() {
         val s = loopBank.slots[i]
         val field = EditText(this).apply {
             setText(s.label); setSelectAllOnFocus(true); isSingleLine = true
-            filters = arrayOf(android.text.InputFilter.LengthFilter(10))
+            filters = arrayOf(android.text.InputFilter.LengthFilter(LoopBank.NAME_MAX))
             hint = tr("ex. BASSE, PAD, BREAK", "e.g. BASS, PAD, BREAK")
         }
         val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) }
         AlertDialog.Builder(this)
             .setTitle(tr("Nom de la boucle ${i + 1}", "Name of loop ${i + 1}"))
-            .setMessage(tr("10 caractères au plus. Vide : le bouton garde son numéro.", "10 characters at most. Empty: the button keeps its number."))
+            .setMessage(tr("10 caractères au plus ; le bouton en montre les 5 premiers. Vide : le bouton garde son numéro.", "10 characters at most; the button shows the first 5. Empty: the button keeps its number."))
             .setView(box)
             .setPositiveButton("OK") { _, _ -> s.label = field.text.toString().trim(); loopBank.apply(i); done() }
             .setNeutralButton(tr("Numéro", "Number")) { _, _ -> s.label = ""; loopBank.apply(i); done() }
@@ -1469,7 +1492,11 @@ class MainActivity : ComponentActivity() {
         passage?.dismiss()
         val s = loopBank.slots[i]
         val same = s.uri == uri.toString()
-        val v = PassageView(this, tr("Boucle ${i + 1} · le passage", "Loop ${i + 1} · the passage"), loopBank.displayName(uri))
+        val v = PassageView(this, tr("Boucle ${i + 1} · le passage", "Loop ${i + 1} · the passage") + if (s.label.isNotEmpty()) " · ${s.label}" else "", loopBank.displayName(uri))
+        v.atk = s.atkMs; v.dec = s.decMs; v.sus = s.susPct; v.rel = s.relMs; v.pan = s.panPct
+        val takeSound = { s.atkMs = v.atk; s.decMs = v.dec; s.susPct = v.sus; s.relMs = v.rel; s.panPct = v.pan }
+        // (the same file: the loop follows at once, so the sound can be tried on the fly; a new file: kept with OK)
+        v.onSound = { if (same && s.uri != null) { takeSound(); loopBank.applySound(i) } }
         val dlg = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar)
         dlg.setContentView(v)
         // (drawn edge to edge on Android 15: kept clear of the status and navigation bars)
@@ -1489,6 +1516,7 @@ class MainActivity : ComponentActivity() {
         v.onBack = { dlg.dismiss() }
         v.onOk = { a, b ->
             Native.loopSrcPreview(0, 0, false)
+            takeSound()
             loopBank.commit(i, uri, rate, a, b, fileSec) { err ->
                 if (err.isNotEmpty()) notify(err, long = true)
                 dlg.dismiss()
@@ -2640,7 +2668,7 @@ class MainActivity : ComponentActivity() {
             FxState.addedAt[t] = prefs.getLong("fx.$t.at", 0L)
         }
         FxState.track = prefs.getInt("fx.track", 1).coerceIn(0, FxState.TRACKS - 1)
-        FxState.loopLabel = { i -> loopBank.slots.getOrNull(i)?.label?.takeIf { it.isNotEmpty() } ?: "B${i + 1}" }
+        FxState.loopLabel = { i -> loopBank.slots.getOrNull(i)?.short?.takeIf { it.isNotEmpty() } ?: "B${i + 1}" }
         FxState.onChange = {
             val e = prefs.edit().putInt("fx.track", FxState.track)
             for (t in 0 until FxState.TRACKS) {
@@ -2810,15 +2838,12 @@ class MainActivity : ComponentActivity() {
         group(tr("Disposition de l'écran", "Screen layout"))
         for ((t, sub, k) in listOf(
             Triple(tr("Piano", "Piano"), tr("Le clavier de 27 touches, comme aujourd'hui", "The 27-key keyboard, as now"), 0),
-            Triple(tr("Pads", "Pads"), tr("16 pads de boîte à rythmes, numérotés de 4 en 4", "16 drum-machine pads, numbered in fours"), 1),
+            Triple(tr("Pads", "Pads"), tr("16 pads (les touches blanches) et la bande des 11 noires", "16 pads (the white keys) and the band of the 11 black keys"), 1),
             Triple(tr("Les deux", "Both"), tr("Deux pages du bandeau : glisse pour passer de l'une à l'autre", "Two pages of the strip: swipe from one to the other"), 2)))
             choice(t, sub, prefs.getInt("strip", 0) == k, tag = TAG_NEXT) {
                 prefs.edit().putInt("strip", k).apply(); notify(tr("Le bandeau change à la prochaine ouverture de l'app.", "The strip changes the next time the app opens."), true); sheet?.refresh() }
-        slider(tr("Première touche jouée par les pads", "First key the pads press"), prefs.getInt("padBase", PadsView.FIRST_KEY) - PadsView.FIRST_KEY + 1, 1, 12,
-            { tr("touche ${it} (pad 1) jusqu'à la touche ${it + 15}", "key ${it} (pad 1) up to key ${it + 15}") }) {
-            val b = PadsView.FIRST_KEY + it - 1; prefs.edit().putInt("padBase", b).apply(); padsView.base = b }
-        note(tr("Les pads appuient les touches du panneau, comme un doigt sur le clavier : le pad 1 joue la touche choisie, le pad 2 la suivante, etc. Les touches sont numérotées de 1 (la plus grave, fa) à 27.",
-            "The pads press the panel's keys, as a finger would on the keyboard: pad 1 presses the key chosen, pad 2 the next, and so on. Keys are numbered from 1 (the lowest, F) to 27."))
+        note(tr("Les pads appuient les touches du panneau, comme un doigt sur le clavier : les 16 grandes touches numérotées sont les 16 touches blanches (du fa grave au sol aigu), la bande grise du haut les 11 touches noires, avec leur note.",
+            "The pads press the panel's keys, as a finger would on the keyboard: the 16 tall numbered keys are the 16 white keys (from the low F to the high G), the grey band on top the 11 black keys, with their note."))
         group(tr("Panneau de faders", "Faders panel"))
         toggle(tr("Panneau de faders en bas", "Faders panel at the bottom"),
             tr("Huit faders, une page de plus en bas (glisse vers la gauche). Maintiens un doigt 1,5 s sur un fader pour lui donner son CC ; double tap : retour à l'origine.",

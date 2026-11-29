@@ -1,5 +1,6 @@
 package app.fm1mix
 
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -18,13 +19,24 @@ import kotlin.math.roundToInt
  *    drag its start and end handles;
  *  - start, length and end, with ◀ ▶ to move start or end by 10 ms;
  *  - the length in bars (free, 1, 2, 4, 8, 16: greyed when it would pass 30 s or the end of the file);
- *  - the magnet when a handle is let go: to the nearest attack (80 ms around), to the zero crossing, or none;
+ *  - the "calage" (snap) when a handle is let go: to the nearest attack (80 ms around), to the zero crossing, or free
+ *    (a discreet "?" explains it);
+ *  - the envelope (attack, decay·sustain, release) drawn over the passage, its three points dragged with a finger, and
+ *    the loop's pan on a slider under it: the loop's own sound, kept with it;
  *  - listen: the passage round and round, as it is now (native/src/loops.rs, the preview).
  * The file is read whole into the engine first (10 min at most): "Lecture…" until then.
  */
 class PassageView(ctx: Context, private val title: String, private val fileName: String) : View(ctx) {
     var onBack: (() -> Unit)? = null
     var onOk: ((a: Int, b: Int) -> Unit)? = null
+
+    /** the loop's sound, set by the caller before the file is ready, read back through [onSound] (every change) */
+    var atk = 2
+    var dec = 0
+    var sus = 100
+    var rel = 5
+    var pan = 0
+    var onSound: (() -> Unit)? = null
 
     // the file, once read
     private var rate = 0
@@ -40,7 +52,7 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
     private var a = 0
     private var b = 0
     private var bars = 0                 // 0 free
-    private var magnet = 0               // 0 attacks, 1 zero crossing, 2 none
+    private var magnet = 0               // 0 attacks, 1 zero crossing, 2 free
     private var playing = false
     private var za = 0
     private var zb = 1
@@ -60,6 +72,8 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
     private val ovRect = RectF()
     private val zoomRect = RectF()
     private class Hit(val rect: RectF, val f: () -> Unit)
+    private val envRect = RectF()
+    private val panRect = RectF()
     private val hits = mutableListOf<Hit>()
 
     init { contentDescription = title }
@@ -187,8 +201,8 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
 
         // the passage, large
         label(c, tr("LE PASSAGE · tire les poignées", "THE PASSAGE · pull the handles"), pad, y + 10f * d); y += 18f * d
-        val fixedBelow = (86 + 10 + 18 + 34 + 18 + 10 + 34 + 12 + 52 + 14) * d
-        zoomRect.set(pad, y, w - pad, maxOf(y + 120f * d, h - pad - fixedBelow))
+        val fixedBelow = (86 + 10 + 18 + 34 + 18 + 10 + 34 + 12 + 52 + 14 + 48 + 42) * d
+        zoomRect.set(pad, y, w - pad, maxOf(y + 150f * d, h - pad - fixedBelow))
         box(c, zoomRect, 0xFF141517.toInt(), 0, 10f)
         val span = maxOf(1, zb - za)
         fun zx(f: Int) = zoomRect.left + zoomRect.width() * (f - za).toFloat() / span
@@ -219,6 +233,7 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
             tri.reset(); tri.moveTo(x - 4f * d, zoomRect.bottom - 2f * d); tri.lineTo(x + 4f * d, zoomRect.bottom - 2f * d); tri.lineTo(x, zoomRect.bottom - 8f * d); tri.close()
             c.drawPath(tri, p)
         }
+        drawEnvelope(c)
         // the handles
         for (f in intArrayOf(a, b)) {
             val x = zx(f)
@@ -230,7 +245,8 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
             p.color = 0xFF7A4A10.toInt()
             for (g in -1..1) c.drawRect(x - 4f * d, r.centerY() + g * 6f * d - 0.75f * d, x + 4f * d, r.centerY() + g * 6f * d + 0.75f * d, p)
         }
-        y = zoomRect.bottom + 10f * d
+        y = zoomRect.bottom + 8f * d
+        y = drawSoundRows(c, pad, w, y)
 
         // start, length, end
         val cw = (w - 2 * pad - 16f * d) / 3f
@@ -285,10 +301,10 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
             .format(bpm(), if (tempo[2] > 0.5f) tr("horloge du FM-1", "the FM-1's clock") else "TAP"), pad, y + 8f * d, p)
         y += 18f * d
 
-        // the magnet
-        label(c, tr("AIMANT", "MAGNET"), pad, y + 20f * d)
+        // the snap ("calage"), with a discreet "?"
+        label(c, tr("CALAGE", "SNAP"), pad, y + 20f * d)
         var x = pad + 58f * d
-        for ((k, t) in listOf(tr("aux attaques", "to attacks"), tr("au zéro", "to zero"), tr("non", "off")).withIndex()) {
+        for ((k, t) in listOf(tr("aux attaques", "to attacks"), tr("au zéro", "to zero"), tr("libre", "free")).withIndex()) {
             p.typeface = cond; p.textSize = 12.5f * d
             val tw = p.measureText(t) + 20f * d
             r.set(x, y + 6f * d, x + tw, y + 32f * d)
@@ -299,6 +315,11 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
             hits.add(Hit(RectF(r)) { magnet = k; invalidate() })
             x += tw + 6f * d
         }
+        r.set(w - pad - 26f * d, y + 6f * d, w - pad, y + 32f * d)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = 0xFF5A5C62.toInt(); c.drawCircle(r.centerX(), r.centerY(), 11f * d, p); p.style = Paint.Style.FILL
+        p.typeface = cond; p.textSize = 13f * d; p.color = dim; p.textAlign = Paint.Align.CENTER
+        c.drawText("?", r.centerX(), r.centerY() + 4.5f * d, p)
+        hits.add(Hit(RectF(r.left - 8f * d, r.top - 8f * d, r.right + 8f * d, r.bottom + 8f * d)) { snapHelp() })
         y += 44f * d
 
         // listen
@@ -311,6 +332,127 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
         if (playing) postInvalidateDelayed(250)
     }
 
+    // ------------------------------------------------------------------ the loop's sound: envelope and pan
+
+    private fun zxOf(f: Int) = zoomRect.left + zoomRect.width() * (f - za).toFloat() / maxOf(1, zb - za)
+    /** pixels per millisecond on the passage's drawing */
+    private fun pxPerMs(): Float = zoomRect.width() / (maxOf(1, zb - za).toFloat() / maxOf(1, rate) * 1000f)
+    private fun gapPx() = 28f * d
+
+    /** the envelope's three points (A, D·S, R) as x, y pairs; the start and the end of the passage give the frame */
+    private fun envPoints(): FloatArray {
+        val top = envRect.top; val base = envRect.bottom
+        val xs = zxOf(a); val xe = zxOf(b); val ppm = pxPerMs()
+        val lo = zoomRect.left + 6f * d; val hi = zoomRect.right - 6f * d
+        val xA = (xs + atk * ppm).coerceIn(lo, hi)
+        val yS = base - sus / 100f * (base - top)
+        val xD = (xA + gapPx() + dec * ppm).coerceIn(lo, hi)
+        val xR = (xe - gapPx() - rel * ppm).coerceIn(lo, hi)
+        return floatArrayOf(xA, top, xD, yS, xR, yS)
+    }
+
+    private fun drawEnvelope(c: Canvas) {
+        envRect.set(zoomRect.left + 8f * d, zoomRect.top + 22f * d, zoomRect.right - 8f * d, zoomRect.bottom - 56f * d)
+        val q = envPoints()
+        val xs = maxOf(zoomRect.left + 2f * d, zxOf(a)); val xe = minOf(zoomRect.right - 2f * d, zxOf(b))
+        val base = envRect.bottom
+        val line = Path().apply {
+            moveTo(xs, base); lineTo(q[0], q[1]); lineTo(q[2], q[3]); lineTo(q[4], q[5]); lineTo(maxOf(q[4], xe - 10f * d), base)
+        }
+        val area = Path(line).apply { lineTo(xs, base); close() }
+        p.style = Paint.Style.FILL; p.color = 0x22F29B38; c.drawPath(area, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 2f * d; p.strokeJoin = Paint.Join.ROUND; p.color = 0xFFF7C489.toInt(); c.drawPath(line, p)
+        p.style = Paint.Style.FILL
+        val names = arrayOf("A", "D·S", "R")
+        for (k in 0..2) {
+            val x = q[2 * k]; val y = q[2 * k + 1]
+            p.color = 0xFF1E1F22.toInt(); c.drawCircle(x, y, 9f * d, p)
+            p.color = amber; c.drawCircle(x, y, 7f * d, p)
+            p.color = 0xFF1E1F22.toInt(); c.drawCircle(x, y, 2.5f * d, p)
+            p.typeface = cond; p.textSize = 10.5f * d; p.textAlign = Paint.Align.CENTER; p.color = 0xFFF7C489.toInt()
+            c.drawText(names[k], x, y - 12f * d, p)
+        }
+    }
+
+    private fun panText(v: Int) = when { v < 0 -> tr("G ${-v}", "L ${-v}"); v > 0 -> tr("D $v", "R $v"); else -> tr("centre", "centre") }
+
+    /** the four envelope values and the pan slider under the passage; returns the y under them */
+    private fun drawSoundRows(c: Canvas, pad: Float, w: Float, y0: Float): Float {
+        var y = y0
+        val cw = (w - 2 * pad - 3 * 6f * d) / 4f
+        val items = listOf(
+            tr("ATTAQUE", "ATTACK") to "$atk ms", tr("DÉCLIN", "DECAY") to "$dec ms",
+            tr("MAINTIEN", "SUSTAIN") to "$sus %", tr("RELÂCHEMENT", "RELEASE") to "$rel ms")
+        for ((k, it) in items.withIndex()) {
+            r.set(pad + k * (cw + 6f * d), y, pad + k * (cw + 6f * d) + cw, y + 40f * d)
+            box(c, r, 0xFF26272B.toInt(), 0, 9f)
+            p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT; p.textSize = 8.5f * d; p.color = dim
+            c.drawText(it.first, r.centerX(), r.top + 13f * d, p)
+            p.typeface = cond; p.textSize = 14f * d; p.color = ink
+            c.drawText(it.second, r.centerX(), r.top + 31f * d, p)
+        }
+        y += 48f * d
+        label(c, tr("PANO", "PAN"), pad, y + 21f * d)
+        val l = pad + 46f * d; val rr = w - pad - 70f * d
+        panRect.set(l, y + 4f * d, rr, y + 34f * d)
+        val cy = y + 19f * d
+        p.style = Paint.Style.FILL; p.color = 0xFF3A3C41.toInt()
+        c.drawRoundRect(l, cy - 2f * d, rr, cy + 2f * d, 2f * d, 2f * d, p)
+        p.color = 0xFF5A5C62.toInt(); c.drawRect((l + rr) / 2f - 0.8f * d, cy - 8f * d, (l + rr) / 2f + 0.8f * d, cy + 8f * d, p)
+        val tx = l + (rr - l) * (pan + 100) / 200f
+        p.color = amber; c.drawCircle(tx, cy, 9f * d, p)
+        p.typeface = cond; p.textSize = 13f * d; p.color = ink; p.textAlign = Paint.Align.RIGHT
+        c.drawText(panText(pan), w - pad, cy + 4.5f * d, p)
+        p.textAlign = Paint.Align.LEFT
+        return y + 42f * d
+    }
+
+    private fun sound() { onSound?.invoke(); invalidate() }
+
+    private fun setPan(x: Float) {
+        val v = Math.round((x - panRect.left) / panRect.width() * 200f - 100f).coerceIn(-100, 100)
+        pan = if (abs(v) < 5) 0 else v
+        sound()
+    }
+
+    /** the envelope's point [k] (0 A, 1 D·S, 2 R) dragged to (x, y) */
+    private fun setEnv(k: Int, x: Float, y: Float) {
+        val ppm = maxOf(0.0001f, pxPerMs())
+        when (k) {
+            0 -> atk = Math.round((x - zxOf(a)) / ppm).coerceIn(1, 2000)
+            1 -> {
+                val xA = envPoints()[0]
+                dec = Math.round((x - xA - gapPx()) / ppm).coerceIn(0, 2000)
+                val s = Math.round((envRect.bottom - y) / envRect.height() * 100f).coerceIn(0, 100)
+                sus = if (s > 96) 100 else s
+            }
+            else -> rel = Math.round((zxOf(b) - gapPx() - x) / ppm).coerceIn(1, 4000)
+        }
+        sound()
+    }
+
+    /** the envelope's point under (x, y), or -1 */
+    private fun envHit(x: Float, y: Float): Int {
+        if (envRect.isEmpty) return -1
+        val q = envPoints()
+        var best = -1; var bd = (26f * d) * (26f * d)
+        for (k in 0..2) {
+            val dx = x - q[2 * k]; val dy = y - q[2 * k + 1]
+            val dd = dx * dx + dy * dy
+            if (dd <= bd) { bd = dd; best = k }
+        }
+        return best
+    }
+
+    private fun snapHelp() {
+        AlertDialog.Builder(context)
+            .setTitle(tr("Calage", "Snap"))
+            .setMessage(tr(
+                "Quand tu lâches une poignée, elle peut se caler toute seule :\n\n• aux attaques : sur le coup le plus proche (à 80 ms près), pour que la boucle reparte pile sur un temps ;\n• au zéro : sur le passage par zéro du son le plus proche, pour éviter un clic ;\n• libre : exactement où tu l'as posée.",
+                "When you let go of a handle it can snap by itself:\n\n• to attacks: to the nearest hit (within 80 ms), so the loop restarts right on a beat;\n• to zero: to the nearest zero crossing of the sound, to avoid a click;\n• free: exactly where you put it."))
+            .setPositiveButton("OK", null).show()
+    }
+
     /** ◀ ▶: the start or the end by 10 ms (the start takes the end along when the length is in bars) */
     private fun nudge(start: Boolean, sign: Int) {
         val step = rate / 100 * sign
@@ -321,7 +463,7 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
 
     // ------------------------------------------------------------------ touch
 
-    private var mode = 0                 // 1 the window on the file, 2 the start handle, 3 the end handle, 4 a button
+    private var mode = 0                 // 1 the window on the file, 2 the start handle, 3 the end handle, 4 a button, 5 an envelope point, 6 the pan
     private var grab = 0
     private var downHit: Hit? = null
 
@@ -345,6 +487,8 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
                         grab = if (f in a..b) f - a else (b - a) / 2
                         moveWindow(e.x)
                     }
+                    envHit(e.x, e.y) >= 0 -> { mode = 5; grab = envHit(e.x, e.y) }
+                    e.x >= panRect.left - 14f * d && e.x <= panRect.right + 14f * d && e.y >= panRect.top - 4f * d && e.y <= panRect.bottom + 4f * d && !panRect.isEmpty -> { mode = 6; setPan(e.x) }
                     zoomRect.contains(e.x, e.y) && abs(e.x - ax) <= slop && abs(e.x - ax) <= abs(e.x - bx) -> mode = 2
                     zoomRect.contains(e.x, e.y) && abs(e.x - bx) <= slop -> mode = 3
                     else -> { downHit = hits.firstOrNull { it.rect.contains(e.x, e.y) }; mode = 4 }
@@ -355,6 +499,8 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
                 1 -> moveWindow(e.x)
                 2 -> { val len = b - a; a = frameOnZoom(e.x); if (bars > 0) b = a + len; clampAB(); changed() }
                 3 -> { b = frameOnZoom(e.x); bars = 0; clampAB(); changed() }
+                5 -> setEnv(grab, e.x, e.y)
+                6 -> setPan(e.x)
             }
             MotionEvent.ACTION_UP -> {
                 when (mode) {

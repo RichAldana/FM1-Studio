@@ -1128,6 +1128,40 @@ Le détail de chaque sujet, regroupé par thème (les mêmes noms que dans le ta
   - Fait (3e version) : `uac_play` en calcul entier (~130 octets de moins) et **SYNC OUT retiré** (idée de Richard : le sync pour Pocket Operators) : `FELUCCA_SYNC_OUT 0` par défaut dans felucca.c, plus le code `sync_out.c` ni les 3 lignes SYNC OUT / SYNC PPQN / SYNC INVERT du menu AUDIO. **USB PLAY est de retour.** Estimation locale (Thumb, pas la vraie chaîne JieLi) : sync ≈ 600 octets + l'entier ≈ 130 : proche des 880 à gagner, **marge incertaine**.
   - Si ça déborde encore : le message donnera l'écart, on retirera autre chose (pistes : un effet d'insert, `pl_sysex`). `-DFELUCCA_SYNC_OUT=1` rétablit le sync (sync_out_test le fait).
 
+## Boucles : panoramique et enveloppe ADSR dans l'édition, et l'aimant (demande de Richard, 29 novembre, 23 h 50)
+- Demande : le **panoramique** et l'**enveloppe ADSR** (attaque, déclin, maintien, relâchement) doivent être accessibles dans l'édition de la boucle, le menu ouvert par le **bouton vert en haut à droite**.
+- État du code : les deux existent déjà dans la feuille de réglages de la boucle (`MainActivity` : groupes « Enveloppe (au départ et à l'arrêt) » et « Volume », avec « Panoramique »), mais **pas** dans l'écran du passage (`PassageView`, « Boucle n · le passage ») où se trouvent l'onde, les poignées, les mesures et l'aimant. À éclaircir : quel écran ouvre le bouton vert de Richard. S'il s'agit de l'écran du passage : y ajouter une zone « Son » (panoramique + 4 curseurs ADSR), ou un bouton qui ouvre cette feuille de réglages depuis le passage.
+- **Précisé par Richard (23 h 50, capture)** : l'écran est bien « Boucle 2 · le passage » (`PassageView`). Décisions :
+  - **Renommer « AIMANT » en « CALAGE »**, choix « attaques », « zéro », « libre » (au lieu de « aux attaques », « au zéro », « non »).
+  - **Explication derrière une petite pastille « ? »** à côté du mot CALAGE (une fenêtre courte au toucher), pas de texte permanent : la fenêtre reste légère.
+  - **Panoramique et ADSR** : l'écran est déjà plein (l'onde prend la hauteur). Proposition : une pastille **« SON »** sur la ligne du calage, à droite, qui ouvre une petite feuille avec Panoramique, Attaque, Déclin, Maintien, Relâchement (les mêmes curseurs que la feuille de réglages de la boucle, mêmes valeurs). Le résumé sur la pastille (« pan G20 · A 5 ms »). À valider avec Richard avant de coder.
+- **Changement de décision de Richard (23 h 52)** : l'ADSR doit être **sur la même fenêtre que l'onde**, pour faire des essais à la volée (avec « Écouter en boucle » qui tourne). Donc **pas** de feuille derrière une pastille « SON » : à la place, dessiner l'**enveloppe par-dessus l'onde du passage** (courbe attaque, déclin, maintien, relâchement avec 3 points qu'on tire au doigt : fin de l'attaque, fin du déclin / niveau du maintien, début du relâchement), et le **panoramique** en un curseur fin sous l'onde ou dans la rangée du calage. Valeurs en ms et % lues sur la courbe pendant qu'on tire ; mêmes champs que la feuille de réglages de la boucle (`atkMs`, `decMs`, `susPct`, `relMs`, `panPct`) et `loopBank.apply(i)` à chaque geste, pour l'entendre tout de suite. La hauteur de l'onde est à réduire un peu (elle occupe presque tout l'écran).
+- **Renommer la boucle (Richard, 23 h 52)** : **correction après audit : un nom existe déjà**, « Nom sur le bouton » (`Slot.label`, 10 caractères, 3e ligne du groupe « Fichier »), mais il est mal placé et le titre de la feuille et l'écran du passage montrent le nom du **fichier** (`Slot.name`, `loopBank.displayName(uri)`). Voir l'audit ci-dessous. Ancienne note : `Slot.name` existe mais l'écran du passage affiche le nom du fichier (`loopBank.displayName(uri)`). À faire : une ligne « Nom » en haut de la feuille de réglages de la boucle (saisie libre, 24 caractères au plus ; vide : le nom du fichier), le nom affiché dans la feuille, l'écran du passage, la case de la boucle et enregistré avec le projet.
+- **Aimant** (`PassageView`, ligne « AIMANT ») : au moment où l'on lâche une poignée de début ou de fin du passage, elle est attirée : « aux attaques » (vers l'attaque la plus proche, à 80 ms près, pour couper juste sur un coup), « au zéro » (vers le point où l'onde passe par zéro, pour éviter un clic) ou « non » (elle reste où on l'a lâchée). Le nom prête à confusion : à renommer en « Calage des poignées » ou « Cale sur », avec une explication d'une ligne sous les trois choix.
+
+## Audit du menu de réglages d'une boucle (`loopSettings`, 29 novembre, 23 h 58)
+- **Constat** : une seule page défilante d'environ **45 lignes en 12 groupes** : Fichier (3) › Lecture (7 choix) › Hauteur (2 curseurs) › Suivre le tempo (1 bascule + 1 sous-page + infos) › Départ calé sur l'horloge (6 choix + 1 curseur) › Ou sur un autre événement (7 choix + sous-options) › Arrêt (3) › Horloge suivie (3) › Enveloppe (4 curseurs) › Volume (2 curseurs) › Vider la case › un long paragraphe d'aide.
+- **Problèmes** :
+  1. Trop long : on cherche le volume ou l'enveloppe tout en bas, après le départ ; l'ordre ne suit pas l'usage (jouer › régler le son › caler).
+  2. Le **nom existe déjà** (« Nom sur le bouton ») mais enfoui, limité à 10 caractères, et le titre montre le nom du fichier.
+  3. « Lecture » mélange le sens (5 choix) et la répétition (en boucle / une fois) sous le même titre.
+  4. « Départ » : 13 lignes + sous-options ; le même contenu existe déjà dans la feuille de l'appui long sur le numéro (`loopTriggerSheet`) : doublon.
+  5. Libellés à double langue dans le texte (« Aléatoire (random) », « Aller-retour ↔ (ping-pong) ») ; « Centièmes » (des cents), « Un nombre de mesures » peu clairs.
+  6. Pas de résumé des réglages avancés : on ne voit pas d'un coup d'œil le départ, l'arrêt, la hauteur.
+  7. Long paragraphe d'aide en bas, que personne ne lit.
+  8. À confirmer : « Vider la case » (action destructive) demande-t-elle une confirmation ?
+- **Propositions** (feuille d'accueil courte, environ 14 lignes, avec résumés à droite) :
+  - Titre : « Boucle 2 · NOM » (le nom donné, sinon le fichier).
+  - **Fichier** : fichier (nom du fichier · durée) ; **Passage ›** (ouvre l'écran du passage, où seront le calage, l'ADSR et le panoramique) ; **Nom ›** (placé ici, en premier, et jusqu'à 24 caractères ; le bouton coupe à 10).
+  - **Lecture** : « Sens » (en avant, à l'envers, aller-retour, aléatoire, glitch) puis « Répétition » (en boucle, une seule fois) en deux groupes.
+  - **Départ ›** (sous-page, la même que l'appui long : fin du doublon), résumé « Au prochain 1 mesure ».
+  - **Arrêt et horloge ›** (sous-page), résumé « Même pas · master de l'app ».
+  - **Hauteur et tempo ›** (sous-page : demi-tons, réglage fin en cents, suivre le tempo, tempo d'origine), résumé « +2 · suit le tempo ×1,05 ».
+  - **Son** : Volume en curseur ici ; **panoramique et ADSR : seulement sur l'écran du passage** (plus dans la feuille) ; une ligne « Enveloppe et panoramique › » y renvoie.
+  - **Vider la case** en bas, en rouge, avec confirmation.
+  - L'aide de l'horloge passe derrière une pastille « ? ».
+- **À décider avec Richard** : sous-pages ou tout sur une page ; nom jusqu'à 24 caractères ou rester à 10 ; panoramique et ADSR retirés de la feuille ou gardés en double.
+
 ## 0.54.0 : pads 808, noms de faders, pastilles de l'enregistreur (29 novembre, 22 h 50)
 - **Pads** : `PadsView` redessiné (touches hautes, rouge / orange / jaune / crème par groupe de 4, voyant en haut, numéros dessous, rail sous chaque rangée, la touche s'enfonce de 2 dp). Le voyant s'allume quand le pad est pressé (ici ou sur le FM-1 branché) ; **il ne montre pas encore les pas actifs ni le pas joué du séquenceur** (l'app ne les connaît pas : à étudier). Le cadre ambre de la maquette n'est donc pas dessiné.
 - **Faders** : nom de 6 caractères au plus (majuscules, chiffres, espace, `- . / +`), saisi dans la feuille du fader (« Nom au-dessus du fader »), écrit en 5e champ `:NOM` de la ligne (profils et projets), police réduite si trop long. Les profils livrés des firmwares (FM-106, FMini-1, OberVave, ChoralRoot, CS-1, Shrub) ont de vrais noms ; une copie déjà installée et non modifiée est mise à jour une fois (`faderNamed`). Pas de nom sur les profils de contrôleurs (nanoKONTROL, etc.) ni sur FMini-1 CTRL (CC 21 à 26) et F.ENV 46-49 : noms inconnus.
@@ -1166,3 +1200,9 @@ Le détail de chaque sujet, regroupé par thème (les mêmes noms que dans le ta
 - Limite : un plantage **après** « ready » n'est pas repéré par les repères ; un plantage Java l'est par `crash.txt` comme avant.
 - Cause du plantage : toujours inconnue (hypothèses : moteur fm1-emu plus récent que le commit prévu, corrigé dans les workflows ; ou le code 0.51 à 0.53). Le rapport d'ouverture dira laquelle.
 - Dernière version qui s'ouvrait chez Richard : **0.29.2** (dit le 29 novembre, 21 h 18). Entre elle et la 0.53.1 : beaucoup de changements (sortie AAudio depuis 0.49, ADPF, Ma session, menus, catalogue…). Si le rapport d'ouverture ne suffit pas, chercher dans cet écart.
+
+## 0.54.1 (30 novembre) : fait
+- Réglages de la boucle en sous-pages (Départ, Arrêt et horloge, Hauteur et tempo), nom 10/5 caractères, panoramique et ADSR sur l'écran du passage, CALAGE + « ? », confirmation avant de vider. Reste : rien dans la liste de l'audit, sauf l'aide « ? » de l'horloge (mise en note dans sa sous-page).
+
+## 0.54.2 : fait
+- Pads : les 16 pads = les 16 touches blanches, bande de 11 noires avec leur note, numéros sur les touches, réglage « première touche » retiré (pref `padBase` ignorée, inoffensive).

@@ -151,11 +151,11 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
         c.drawRoundRect(b, 10f * d, 10f * d, p)
         p.pathEffect = null; p.style = Paint.Style.FILL
         p.typeface = cond; p.textAlign = Paint.Align.CENTER; p.color = txt
-        if (s.label.isEmpty()) { p.textSize = 21f * d; c.drawText("${i + 1}", b.centerX(), b.centerY() + 2f * d, p) }
+        if (s.short.isEmpty()) { p.textSize = 21f * d; c.drawText("${i + 1}", b.centerX(), b.centerY() + 2f * d, p) }
         else {                                       // its own name, as large as it fits
             p.textSize = 15f * d
-            while (p.textSize > 10f * d && p.measureText(s.label) > b.width() - 8f * d) p.textSize -= 0.5f * d
-            c.drawText(ellipsize(s.label, b.width() - 6f * d), b.centerX(), b.centerY() + 1f * d, p)
+            while (p.textSize > 10f * d && p.measureText(s.short) > b.width() - 8f * d) p.textSize -= 0.5f * d
+            c.drawText(ellipsize(s.short, b.width() - 6f * d), b.centerX(), b.centerY() + 1f * d, p)
         }
         p.textSize = 10.5f * d; c.drawText(label, b.centerX(), b.centerY() + 16f * d, p)
         if (state == 0 && !s.busy) hit(b) { onPick?.invoke(i) }

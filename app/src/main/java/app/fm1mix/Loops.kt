@@ -45,6 +45,8 @@ class LoopBank(private val ctx: Context) {
         var wave = FloatArray(0)
         /** the name on its button (an option: empty, its number) */
         var label = ""
+        /** what the button shows of it: its first [BUTTON_MAX] characters */
+        val short get() = label.take(LoopBank.BUTTON_MAX)
         /** the passage of the file it plays (s), and the file's length */
         var from = 0f
         var to = 0f
@@ -136,6 +138,14 @@ class LoopBank(private val ctx: Context) {
         render(i)
         save(i)
         onChange?.invoke()
+    }
+
+    /** the envelope and the pan only (the passage screen, while a finger moves them): no new stretch, no waiting */
+    fun applySound(i: Int) {
+        val s = slots[i]
+        Native.loopSet(i, s.dir, s.once, s.trig, s.quant, s.note, s.after, s.levelDb.toFloat(), s.stop, s.volPct / 100f,
+            s.afterMin, maxOf(s.afterMin, s.afterMax), s.atkMs.toFloat(), s.decMs.toFloat(), s.susPct / 100f, s.relMs.toFloat(), s.sync, s.panPct / 100f)
+        save(i)
     }
 
     /** slot [i]'s own tempo (BPM): typed, or from its length and bars */
@@ -314,6 +324,9 @@ class LoopBank(private val ctx: Context) {
     }
 
     companion object {
+        /** a loop's name (10 characters) and how much of it its button shows (5) */
+        const val NAME_MAX = 10
+        const val BUTTON_MAX = 5
         val QUANTS = intArrayOf(1, 4, 8, 16)
         fun quantName(q: Int) = when (q) {
             1 -> tr("temps", "beat"); 4 -> tr("mesure", "bar"); else -> tr("${q / 4} mesures", "${q / 4} bars")

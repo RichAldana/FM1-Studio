@@ -530,6 +530,21 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 - Sur le FM-1 : le firmware démarre (le départ doit durer environ une seconde), PANEL MIDI (GLO + FX une seconde), les voyants, MASTER, USB PLAY (liste de la section 0.29.2).
 - Menu AUDIO du Skiff-Remote 2.7.2-pm1 : **USB PLAY est là** (OFF, 25 à 100 %) ; **plus de SYNC OUT / PPQN / INVERT** (retirés pour que le firmware tienne). Tester le son du téléphone par USB dans le casque du FM-1.
 
+## 0.54.2 : pads : 16 blanches + bande des 11 noires
+- Bandeau Pads : en haut une bande de 11 petites touches grises (groupées 5 + 6) avec leur note écrite dessus (F♯ G♯ A♯ C♯ D♯ F♯ G♯ A♯ C♯ D♯ F♯) ; dessous, deux rangées de 8 grandes touches numérotées 1 à 16, le numéro écrit sur la touche.
+- Pad 1 = fa grave du clavier ; pad 16 = sol aigu ; chaque pad joue la même touche blanche que sur le clavier. Chaque pad de la bande du haut joue la touche noire correspondante. Comparer avec la page Clavier.
+- Un FM-1 branché qui joue une touche allume le bon pad (blanche ou noire).
+- Vélocité : la hauteur du doigt sur la touche (haut doux, bas fort). Une noire de la bande reste facile à viser du pouce (26 dp de large environ).
+- Le réglage « Première touche jouée par les pads » a disparu (Mon interface).
+
+## 0.54.1 : écran du passage (calage, ADSR, panoramique) et réglages de la boucle en sous-pages
+- Passage : « AIMANT » s'appelle « CALAGE » (aux attaques / au zéro / libre) avec une pastille « ? » qui explique.
+- Passage : l'enveloppe est dessinée sur l'onde, trois points A, D·S, R à tirer au doigt ; les quatre valeurs (attaque, déclin, maintien, relâchement) sont lues dessous ; un curseur PANO. Sur une boucle déjà chargée, le changement s'entend tout de suite sur la boucle qui joue (pas dans « Écouter en boucle », qui joue le passage brut). Sur un nouveau fichier : gardé avec OK, perdu avec ‹ retour.
+- Les points A et D·S ne se confondent pas au départ (D·S est décalé à droite) ; le point R ne gêne pas la poignée de fin.
+- Feuille de la boucle : page courte (Nom, fichier, passage, sens, répétition, Départ ›, Arrêt et horloge ›, Hauteur et tempo ›, volume, vider). Les résumés à droite des lignes se mettent à jour au retour d'une sous-page. Plus d'enveloppe ni de panoramique dans la feuille.
+- Nom : 10 caractères au plus, le bouton en montre les 5 premiers ; vide : le numéro. Le titre de la feuille et du passage montrent le nom, sinon le fichier.
+- « Vider la case » demande confirmation. L'appui long sur le numéro ouvre toujours le départ (même page que la sous-page).
+
 ## 0.54.0 : pads, noms de faders, pastilles de l'enregistreur
 - Pads : 16 touches hautes en 2 rangées de 8, 4 couleurs ; la touche s'enfonce et le voyant rouge s'allume à l'appui ; la vélocité (hauteur du doigt sur la touche) marche ; pas de pad voisin touché.
 - Faders : appui long sur un fader puis « Nom au-dessus du fader » : 6 caractères au plus, mis en majuscules ; vide : « CC 74 » revient. Enregistrer le profil, le recharger : le nom est là. Un profil livré (FM-106, OberVave…) montre CUTOFF, RESO… au lieu de « CC 74 » (copies déjà installées et non modifiées : mises à jour au 1er démarrage).
