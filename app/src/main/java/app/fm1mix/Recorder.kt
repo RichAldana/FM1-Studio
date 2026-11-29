@@ -1,0 +1,163 @@
+package app.fm1mix
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Recording the app's sound to WAV in Music/FM1 Mix (Android's standard place for audio: any music, file or DAW app
+ * finds it there; no storage permission needed). The files stay hidden ("pending") while they are written, and get
+ * their final name when the recording stops. The writing itself is native (native/src/recorder.rs).
+ */
+class Recorder(private val ctx: Context) {
+    companion object {
+        const val FOLDER = "FM1 Mix"
+        /** the sources a recording can hold, a bit each (one file per source): the mix as heard, the emulated FM-1 and the
+         *  real one as they come (before the faders), the loops' strip */
+        const val SRC_MIX = 1
+        const val SRC_EMU = 2
+        const val SRC_EXT = 4
+        const val SRC_LOOPS = 8
+        const val SRC_RADIO = 16
+        /** in file order; the number is what the engine takes (Native.recStart: 0 mix, 1 emulated, 2 real, 3 loops, 4 radio) */
+        val SOURCES = intArrayOf(SRC_MIX, SRC_EMU, SRC_EXT, SRC_LOOPS, SRC_RADIO)
+        fun engineCode(src: Int) = when (src) { SRC_EMU -> 1; SRC_EXT -> 2; SRC_LOOPS -> 3; SRC_RADIO -> 4; else -> 0 }
+        fun sourceName(src: Int) = when (src) {
+            SRC_MIX -> tr("mix", "mix"); SRC_EMU -> tr("émulé", "emulated"); SRC_EXT -> "FM-1"; SRC_RADIO -> tr("radio", "radio"); else -> tr("boucles", "loops")
+        }
+        /** the sources [bits] holds, in file order; the mix alone when it holds none */
+        fun listOf(bits: Int): List<Int> = SOURCES.filter { bits and it != 0 }.ifEmpty { kotlin.collections.listOf(SRC_MIX) }
+        val BITS = intArrayOf(16, 24, 32)
+        val RATES = intArrayOf(44100, 48000)
+        val CHANNELS = intArrayOf(2, 1)
+
+        /** A name a file can have: no path separators or characters Android's storage refuses. */
+        fun clean(name: String): String =
+            name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), " ").replace(Regex("\\s+"), " ").trim().take(100)
+                .ifEmpty { "FM1 Mix" }
+    }
+
+    /** What to record, and how (set from the settings, read when a recording starts). */
+    var sources = SRC_MIX
+    var bits = 16
+    var rate = 44100
+    var channels = 2
+    /** the bars to record (0: no limit: it goes on until stopped), and whether the start waits for the bar or the first note */
+    var bars = 0
+    var armed = true
+
+    /** A file of the recording in progress: its entry, and the end of its name ("" for the mix). */
+    private class Part(val uri: Uri, val suffix: String)
+    private var parts: List<Part> = emptyList()
+    var defaultName = ""
+        private set
+    /** Writing now (after [stop], the files wait for [keep] or [discard]). */
+    var recording = false
+        private set
+    private val stats = LongArray(3)
+
+    private val cr get() = ctx.contentResolver
+    private val collection: Uri get() = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+    private fun newEntry(display: String): Uri? {
+        val v = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, display)
+            put(MediaStore.Audio.Media.MIME_TYPE, "audio/x-wav")
+            put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/" + FOLDER)
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        return cr.insert(collection, v)
+    }
+
+    /** Start recording now. "" or an error. */
+    fun start(): String {
+        if (recording) return ""
+        if (parts.isNotEmpty()) keep(defaultName)      // (a previous one never named: kept as it was)
+        defaultName = "FM1 Mix " + SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.ROOT).format(Date())
+        val srcs = listOf(sources)
+        val suffixes = if (srcs == kotlin.collections.listOf(SRC_MIX)) kotlin.collections.listOf("") else srcs.map { " - " + sourceName(it) }
+        val made = ArrayList<Part>()
+        val fds = ArrayList<Int>()
+        try {
+            for (s in suffixes) {
+                val uri = newEntry("$defaultName$s.wav") ?: throw IllegalStateException(tr("Musique/$FOLDER inaccessible", "Music/$FOLDER not reachable"))
+                made += Part(uri, s)
+                val pfd = cr.openFileDescriptor(uri, "rw") ?: throw IllegalStateException(tr("fichier inaccessible", "file not reachable"))
+                fds += pfd.detachFd()                      // the native writer owns and closes it
+            }
+        } catch (e: Exception) {
+            fds.forEach { runCatching { android.os.ParcelFileDescriptor.adoptFd(it).close() } }
+            made.forEach { runCatching { cr.delete(it.uri, null, null) } }
+            return e.message ?: tr("erreur", "error")
+        }
+        val err = Native.recStart(fds.toIntArray(), srcs.map { engineCode(it) }.toIntArray(), bits, rate, channels, if (armed) 1 else 0, bars)
+        if (err.isNotEmpty()) {
+            made.forEach { runCatching { cr.delete(it.uri, null, null) } }
+            return err
+        }
+        parts = made
+        recording = true
+        return ""
+    }
+
+    /**
+     * Where the recording is: 0 not recording, 1 waiting (armed: the next bar if something moves, else the first note),
+     * 2 recording, 3 its length reached (the app stops it).
+     */
+    fun phase(): Int {
+        if (!recording) return 0
+        Native.recStats(stats)
+        return stats[2].toInt().coerceIn(1, 3).let { if (it == 1) 2 else if (it == 2) 1 else 3 }
+    }
+
+    /** Seconds recorded so far. */
+    fun seconds(): Long {
+        if (!recording) return 0
+        Native.recStats(stats)
+        return stats[0] / 44100
+    }
+
+    /** Blocks lost because the storage was too slow (should stay 0). */
+    fun dropped(): Long {
+        if (!recording) return 0
+        Native.recStats(stats)
+        return stats[1]
+    }
+
+    /** Stop writing. The files stay hidden until [keep] or [discard]. "" or an error. */
+    fun stop(): String {
+        if (!recording) return ""
+        recording = false
+        return Native.recStop()
+    }
+
+    /** The files of the last recording kept (the mix, or the two tracks). */
+    var lastKept: List<Uri> = emptyList()
+        private set
+
+    /** Give the files their name ([name] for the mix; "[name] - émulé", "[name] - FM-1" for two tracks) and show them. */
+    fun keep(name: String): String {
+        val base = clean(name)
+        for (p in parts) {
+            val v = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, "$base${p.suffix}.wav")
+                put(MediaStore.Audio.Media.IS_PENDING, 0)
+            }
+            runCatching { cr.update(p.uri, v, null, null) }
+        }
+        lastKept = parts.map { it.uri }
+        val n = parts.size
+        parts = emptyList()
+        return "Musique/$FOLDER/$base" + if (n > 1) tr(" ($n pistes)", " ($n tracks)") else if (sources == SRC_MIX) ".wav" else tr(" (${sourceName(listOf(sources)[0])})", " (${sourceName(listOf(sources)[0])})")
+    }
+
+    fun discard() {
+        parts.forEach { runCatching { cr.delete(it.uri, null, null) } }
+        parts = emptyList()
+    }
+}

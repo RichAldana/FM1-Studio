@@ -1,0 +1,4 @@
+fm1mix-faders 1
+Arturia MiniLab 3 - faders
+82:1:0:0|83:1:0:0|85:1:0:0|17:1:0:0|-1:1:0:0|-1:1:0:0|-1:1:0:0|-1:1:0:0
+source: Arturia MIDI implementation chart (support.arturia.com, MiniLab 3 General Questions): faders 1-4 = CC 82, 83, 85, 17; to check on the device: the chart gives no channel: 1 assumed

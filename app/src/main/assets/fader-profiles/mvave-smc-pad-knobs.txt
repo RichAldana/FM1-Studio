@@ -1,0 +1,4 @@
+fm1mix-faders 1
+M-VAVE SMC-PAD - knobs
+30:1:0:0|31:1:0:0|32:1:0:0|33:1:0:0|34:1:0:0|35:1:0:0|36:1:0:0|37:1:0:0
+source: QLC+ (Apache-2.0) M-VAVE-SMC-PAD.qxi, Knob 1-8 = CC 30-37; to check on the device: channel 1 assumed; the profile does not say

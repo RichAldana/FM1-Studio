@@ -1,0 +1,4 @@
+fm1mix-faders 1
+OberVave - oscillateurs
+20:1:0:0|21:1:0:0|22:1:0:0|24:1:0:0|25:1:0:0|26:1:0:0|27:1:0:0|23:1:0:0
+source: OberVave (zvenson), CC map derived from obv_params.h and cc_map_init (parameter table order from CC 20; fixed: 1, 5, 7, 64, 71-74, 120, 123); channel 1 assumed: OSC1 wave 20, PW 21, level 22; OSC2 wave 24, PW 25, level 26, semitone 27; noise 23

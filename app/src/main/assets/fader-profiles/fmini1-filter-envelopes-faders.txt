@@ -1,0 +1,4 @@
+fm1mix-faders 1
+FMini-1 - filtre et enveloppes
+74:1:0:0|71:1:0:0|44:1:0:0|45:1:0:0|46:1:0:0|47:1:0:0|48:1:0:0|49:1:0:0
+source: FMini-1 (RuppertSim), firmware/src/fmini_app.c, table FA_CC0 (CC of each control out of the box; the MIDI CC page of the FMini-1 can change them); channel 1 assumed: CUTOFF 74, EMPHASIS 71, CONTOUR 44, KBD CTRL 45, F.ENV 46-49

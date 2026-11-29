@@ -1,0 +1,4 @@
+fm1mix-faders 1
+ChoralRoot - CC communs
+74:1:0:0|71:1:0:0|73:1:0:0|75:1:0:0|79:1:0:0|72:1:0:0|76:1:0:0|77:1:0:0
+source: ChoralRoot (Quixotic7), docs/MANUAL.md section 15 'The common CCs', same on every engine that has the thing (FM6 has no filter nor amp env); the MIDI Perform channel is set in the Options, 1 assumed: cutoff 74, resonance 71, amp attack 73, decay 75, sustain 79, release 72, LFO 1 rate 76 and depth 77
