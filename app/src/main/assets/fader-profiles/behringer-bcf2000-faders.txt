@@ -1,4 +1,0 @@
-fm1mix-faders 1
-Behringer BCF2000 - faders
-81:1:0:0|82:1:0:0|83:1:0:0|84:1:0:0|85:1:0:0|86:1:0:0|87:1:0:0|88:1:0:0
-source: QLC+ (Apache-2.0) Behringer-BCF2000.qxi, Slider 1-8 = CC 81-88; to check on the device: channel 1; the BCF2000 is reprogrammable, check its preset

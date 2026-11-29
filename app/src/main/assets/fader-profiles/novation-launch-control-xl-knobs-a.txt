@@ -1,4 +1,0 @@
-fm1mix-faders 1
-Novation Launch Control XL - knobs row A
-13:1:0:0|14:1:0:0|15:1:0:0|16:1:0:0|17:1:0:0|18:1:0:0|19:1:0:0|20:1:0:0
-source: QLC+ (Apache-2.0) Novation-LaunchControlXL.qxi, User 1 knobs A = CC 13-20; to check on the device: user template 1, channel 1

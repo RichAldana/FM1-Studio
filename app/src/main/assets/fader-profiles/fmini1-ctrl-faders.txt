@@ -1,4 +1,0 @@
-fm1mix-faders 1
-FMini-1 - controles
-20:1:0:0|5:1:0:0|21:1:0:0|22:1:0:0|23:1:0:0|24:1:0:0|25:1:0:0|26:1:0:0
-source: FMini-1 (RuppertSim), firmware/src/fmini_app.c, table FA_CC0 (CC of each control out of the box; the MIDI CC page of the FMini-1 can change them); channel 1 assumed: CTRL page, TUNE 20, GLIDE 5 then 21-26

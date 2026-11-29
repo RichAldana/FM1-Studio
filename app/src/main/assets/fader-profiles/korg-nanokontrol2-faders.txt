@@ -1,4 +1,0 @@
-fm1mix-faders 1
-KORG nanoKONTROL2 - faders
-0:1:0:0|1:1:0:0|2:1:0:0|3:1:0:0|4:1:0:0|5:1:0:0|6:1:0:0|7:1:0:0
-source: QLC+ (Apache-2.0) KORG-nanoKONTROL2.qxi, Slider 1-8 = CC 0-7; to check on the device: factory scene, channel 1

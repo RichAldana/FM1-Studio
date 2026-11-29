@@ -1,4 +1,0 @@
-fm1mix-faders 1
-Arturia MiniLab 3 - encoders
-74:1:0:0|71:1:0:0|76:1:0:0|77:1:0:0|93:1:0:0|18:1:0:0|19:1:0:0|16:1:0:0
-source: Arturia MIDI implementation chart (support.arturia.com, MiniLab 3 General Questions): encoders 1-8 = CC 74, 71, 76, 77, 93, 18, 19, 16; to check on the device: the chart gives no channel: 1 assumed

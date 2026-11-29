@@ -1,4 +1,0 @@
-fm1mix-faders 1
-Shrub - filtre et enveloppes
-74:1:0:0|71:1:0:0|70:1:0:0|31:1:0:0|73:1:0:0|75:1:0:0|78:1:0:0|72:1:0:0
-source: SHRUB Operation Guide v1.0 (shrub.audio/guide, Xfer Inc.), Appendix C, factory CC map; to check on the device: the guide's MIDI CH (OMNI or 1-16) decides the channel: 1 assumed; the origins are 0, not the factory values: CUTOFF 74, RES 71, filter DRIVE 70, filter MIX 31, ENV 1 attack 73, decay 75, sustain 78, release 72

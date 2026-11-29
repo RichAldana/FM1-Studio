@@ -1,6 +1,0 @@
-native/target/
-native/Cargo.lock
-app/src/main/jniLibs/
-build/
-.gradle/
-local.properties
