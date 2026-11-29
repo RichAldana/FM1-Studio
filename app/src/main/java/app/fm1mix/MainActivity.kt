@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.53.1"
+const val APP_VERSION = "0.53.2"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -100,7 +100,10 @@ class MainActivity : ComponentActivity() {
     private val midi by lazy { MidiIn(this) }
     private val prefs by lazy { getSharedPreferences("fm1mix", MODE_PRIVATE) }
     /** the functions turned off in Réglages › Mon interface (InterfaceChoices.kt): their pages are not there, their sound is not made */
-    private var ifOff: Set<String> = InterfaceChoices.offOf(prefs.getString("ifOff", null))
+    private var ifOffSet: Set<String>? = null      // (read at first use: prefs needs the Activity attached, not yet in its constructor)
+    private var ifOff: Set<String>
+        get() = ifOffSet ?: InterfaceChoices.offOf(prefs.getString("ifOff", null)).also { ifOffSet = it }
+        set(v) { ifOffSet = v }
     private fun ifOn(id: String) = id !in ifOff
     /** the firmware manager (FirmwareManager.kt): the real FM-1 flashed, backed up, the bank */
     private val fwm by lazy { FirmwareManager(this, fwHost) }

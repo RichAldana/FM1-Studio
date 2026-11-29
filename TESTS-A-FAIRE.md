@@ -528,6 +528,10 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 - Actions › « Publish Skiff-Remote » (ou le tag) passe au vert ; la release contient `skiff-2.7.2-pm1.fwsc`. Un message « FELUCCA_VERSION » à l'arrêt = le tag n'est pas exactement `v2.7.2-pm1`.
 - L'app : Réglages › Firmware de l'émulé › Mettre à jour la liste : Skiff-Remote 2.7.2-pm1 apparaît.
 - Sur le FM-1 : le firmware démarre (le départ doit durer environ une seconde), PANEL MIDI (GLO + FX une seconde), les voyants, MASTER, USB PLAY (liste de la section 0.29.2).
+- Menu AUDIO du Skiff-Remote 2.7.2-pm1 : **plus de ligne USB PLAY** (désactivé pour que le firmware tienne). Le son du téléphone par USB ne passe donc pas par le FM-1 avec ce firmware.
+
+## 0.53.2 : l'app s'ouvre enfin ?
+- Installer le debug 0.53.2 : l'app doit s'ouvrir. Sinon : rouvrir une 2e fois, une fenêtre de rapport peut apparaître ; me la copier.
 
 ## 0.53.1 : l'app qui se ferme au démarrage
 - Ouvrir l'app : si elle s'ouvre, tout va bien. Si elle s'était fermée net la fois d'avant, une fenêtre « L'app s'est fermée la dernière fois » donne les étapes du démarrage (appuyer sur Copier et m'envoyer le texte), et l'émulé reste éteint : toucher ⏻ pour le relancer.

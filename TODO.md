@@ -1124,8 +1124,17 @@ Le détail de chaque sujet, regroupé par thème (les mêmes noms que dans le ta
 - Corrigé dans `release.yml` (installe `fonttools` au début de l'étape `build`) et `pages.yml` (même besoin pour le site). Dans `skiff-remote-2.7.2-patch.zip`. LOOM8-Remote n'est pas touché (pas la même génération d'icônes).
 - À vérifier : que le constructeur partagé laisse `pip install` ; sinon l'erreur suivante dira lequel.
 - 21 h 13 : « tag already exists » : le 1er lancement à la main avait créé le tag `v2.7.2-pm1` avant l'échec du build. `release.yml` déplace maintenant un tag sans release sur le commit en cours (`git tag -f`, `push -f`). Sans ce correctif : supprimer le tag sur GitHub (Tags › ⋯ › Delete).
+- 21 h 30 : 2e échec du build : l'image dépasse la mémoire du FM-1 (`.ram_text will not fit in region XIP`, **880 octets en trop**) et `__floatunsisf` manque (conversion entier vers flottant dans `uac_play`, USB PLAY).
+  - Fait : `uac_play` réécrit en calcul entier (plus de flottants, ~130 octets de moins, compteurs inutiles retirés) ; **USB PLAY désactivé par défaut** (`FELUCCA_UAC_OUT 0` dans felucca.c) : la ligne du menu AUDIO disparaît, le code reste. Estimation locale (Thumb, sans la vraie chaîne JieLi) : ~0,9 à 1 Ko gagnés, donc marge **mince**.
+  - Non vérifié : la taille réelle (pas de chaîne pi32v2 ici). Si ça déborde encore, le message donnera le nombre d'octets : on retirera autre chose.
+  - Pour réactiver USB PLAY plus tard : trouver ~1 Ko ailleurs (ex. alléger `pl_frame` / `pl_sysex`), puis `-DFELUCCA_UAC_OUT=1`.
+
+## 0.53.2 : cause trouvée du plantage au démarrage (29 novembre, 21 h 45)
+- Symptôme (Richard) : installée, ferme aussitôt, aucune fenêtre de rapport. Cause probable : `ifOff` (Mon interface) lisait `prefs` (`getSharedPreferences`) dans le constructeur de MainActivity, avant que l'Activity soit rattachée : plantage avant `onCreate`, donc ni crash.txt ni repères. Corrigé : lecture au premier usage. Présent depuis l'ajout de « Mon interface ».
+- Si ça plante encore : la cause est ailleurs, et la fenêtre de la 0.53.1 s'affichera à l'ouverture suivante.
 
 ## 0.53.1 : démarrage qui plante (29 novembre, 21 h 30)
 - Ajouté : `Crumb.kt`, des repères écrits sur le disque pendant le démarrage (onCreate, démarrage du moteur, audio). Si l'app a été fermée net par le moteur (Rust) ou le pilote audio, l'ouverture suivante affiche où elle s'est arrêtée (avec « Copier »), et **ne relance pas l'émulé toute seule** (« Touche ⏻ pour réessayer ») : l'app s'ouvre donc, même si le moteur plante.
 - Limite : un plantage **après** « ready » n'est pas repéré par les repères ; un plantage Java l'est par `crash.txt` comme avant.
 - Cause du plantage : toujours inconnue (hypothèses : moteur fm1-emu plus récent que le commit prévu, corrigé dans les workflows ; ou le code 0.51 à 0.53). Le rapport d'ouverture dira laquelle.
+- Dernière version qui s'ouvrait chez Richard : **0.29.2** (dit le 29 novembre, 21 h 18). Entre elle et la 0.53.1 : beaucoup de changements (sortie AAudio depuis 0.49, ADPF, Ma session, menus, catalogue…). Si le rapport d'ouverture ne suffit pas, chercher dans cet écart.
