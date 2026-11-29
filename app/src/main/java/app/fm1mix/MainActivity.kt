@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.53.0"
+const val APP_VERSION = "0.53.1"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -337,6 +337,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         catchCrashes()
+        crumbReport = Crumb.begin(filesDir)
+        Crumb.mark("onCreate")
+        // (the last start stopped in the engine or the audio: this one leaves the engine off, see onStart)
+        safeStart = crumbReport?.let { Crumb.lastOf(it).let { m -> m.startsWith("Native.start") || m.startsWith("audio") || m.startsWith("powerOn") } } == true
         Native.loadError?.let { showFatal(tr("Le moteur de l'app (libfm1mix.so) ne se charge pas sur ce téléphone.", "The app's engine (libfm1mix.so) does not load on this phone."), it); return }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (!prefs.getBoolean("projMoved", false)) saver.execute {     // (0.29: Documents/FM1 Mix/Projets)
@@ -360,6 +364,7 @@ class MainActivity : ComponentActivity() {
 
         loadProjectPrefs()
         loadSetup()
+        Crumb.mark("prefs loaded")
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF3A3C41.toInt()) }
         root.addView(topBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56) + dp(9)).apply {
             setMargins(dp(10), dp(6), dp(10), 0)
@@ -442,8 +447,15 @@ class MainActivity : ComponentActivity() {
         }
         setContentView(root)
         ui.postDelayed({ watchProject() }, 1500)
-        lastCrash()?.let { showCrash(it) }
+        Crumb.mark("views built")
+        val rep = listOfNotNull(lastCrash(), crumbReport?.let { tr("Étapes du dernier démarrage (la dernière : là où ça s'est arrêté) :\n", "Steps of the last start (the last one: where it stopped):\n") + it })
+            .joinToString("\n\n")
+        if (rep.isNotEmpty()) showCrash(rep)
     }
+
+    private var crumbReport: String? = null
+    /** the last start was stopped by the engine or the audio: the machine is not switched on by itself this time */
+    private var safeStart = false
 
     private val crashFile get() = File(filesDir, "crash.txt")
 
@@ -615,7 +627,12 @@ class MainActivity : ComponentActivity() {
         clockOut.start()
         applyMaster()
         // the machine is switched on with the app (and back on when the app comes back), unless the user turned it off
-        if (prefs.getBoolean("power", true)) powerOn() else showPower()
+        Crumb.mark("onStart")
+        if (prefs.getBoolean("power", true) && !safeStart) powerOn()
+        else {
+            if (safeStart) status.text = tr("Le dernier démarrage du firmware s'est arrêté net : l'émulé n'est pas relancé. Touche ⏻ pour réessayer.", "The last firmware start stopped dead: the emulated FM-1 is not started. Tap ⏻ to try again.")
+            Crumb.mark("idle"); showPower()
+        }
     }
 
     override fun onStop() {
@@ -629,6 +646,7 @@ class MainActivity : ComponentActivity() {
 
     private fun togglePower() {
         val on = !(running || booting)
+        safeStart = false
         prefs.edit().putBoolean("power", on).apply()
         if (on) powerOn() else powerOff()
     }
@@ -692,8 +710,9 @@ class MainActivity : ComponentActivity() {
 
     private fun powerOn() {
         if (running || booting) return
+        Crumb.mark("powerOn " + firmware)
         if (firmware.isEmpty()) {                     // none chosen yet: the catalogue, to pick the first one
-            showPower()
+            Crumb.mark("idle"); showPower()
             status.text = tr("Choisis un firmware (le bouton ⑂, à gauche) : il démarrera, puis reviendra à chaque ouverture.", "Pick a firmware (the ⑂ button, on the left): it will start, then come back each time you open the app.")
             ui.post { if (sheet == null) openCatalog() }
             return
@@ -702,9 +721,10 @@ class MainActivity : ComponentActivity() {
         if (bytes == null) {
             val e = entryOf(firmware)
             if (e != null && e.pkg != null) {           // a catalogue firmware not on the phone yet: fetch it, then start
-                showPower()
+                Crumb.mark("idle"); showPower()
                 fetch(e) { err -> if (err == null) powerOn() else status.text = tr("Téléchargement impossible : $err (réseau ?). Choisis un firmware : touche son nom en haut.", "Download failed: $err (network?). Pick a firmware: tap ⑂ at the top.") }
             } else {
+                Crumb.mark("idle")
                 status.text = tr("Firmware introuvable : choisis-en un dans le catalogue", "Firmware not found: pick one in the catalogue")
                 openCatalog()
             }
@@ -722,13 +742,16 @@ class MainActivity : ComponentActivity() {
         val chip = newChip
         if (clockMaster() == 2 && emuTempo() == 1) Native.setEmuUsb(true)     // (its own clock comes over its USB)
         Thread {
+            Crumb.mark("Native.start")
             val err = Native.start(bytes, flash.takeIf { it.exists() }?.readBytes(), chosenMhz, chip)
             Native.setEmuUsb(false)                  // (its cable in for this start only)
             ui.post {
                 booting = false
                 val give = pendingRestore
                 pendingRestore = null
+                Crumb.mark("Native.start returned")
                 if (err.isNotEmpty()) {
+                    Crumb.mark("idle")
                     status.text = tr("Échec du démarrage : $err", "Start failed: $err")
                     showPower()
                     return@post
@@ -746,7 +769,9 @@ class MainActivity : ComponentActivity() {
                 val micOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 applyGains()
                 audio.target = outTarget; audio.ownDriver = prefs.getBoolean("usbOwn", true)
+                Crumb.mark("audio.start")
                 audioMsg = audio.start(micOk)
+                Crumb.mark("audio started")
                 if (!micOk) askMic.launch(Manifest.permission.RECORD_AUDIO)
                 showPower()
                 ui.removeCallbacks(tick)
@@ -754,6 +779,7 @@ class MainActivity : ComponentActivity() {
                 sessionCheck()
                 refreshCatalog(false)
                 give?.let { restoreIntoEmu(it) }
+                Crumb.mark("ready")
             }
         }.start()
     }

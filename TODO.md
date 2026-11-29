@@ -1089,3 +1089,43 @@ Le détail de chaque sujet, regroupé par thème (les mêmes noms que dans le ta
 - À vérifier avant : où la liaison profil/firmware est faite aujourd'hui (MainActivity ~3537, Faders.kt) et si elle se défait quand on change de firmware.
 
 - Restes 0.53.0 : Shrub n'est pas au catalogue, donc ses 3 profils ne sont proposés que le jour où il y entre (id « shrub » déjà prévu) ; profils par moteur de ChoralRoot ; la proposition n'a lieu qu'à l'ouverture choisie d'un firmware, pas au démarrage de l'app ; un profil livré lié est modifié en place quand on change CC/canal/origine (le dupliquer d'abord pour garder l'original).
+
+## Site installateur FM1-Mix (29 novembre, patch livré à part)
+- Fait (patch `site-installateur-patch.zip`, à pousser dans LOOM8-Remote et Skiff-Remote) : une seule page, l'installateur, en couleurs Juno-60 (panneau sombre, lettres crème, ambre), nom « FM1-Mix » en haut, choix LOOM-8 / Skiff gardé. Plus de manuel, émulateur, échantillons, sauvegarde, export, miroir, Learn Skiff ni émulateur Skiff. `pages.yml` simplifié (plus d'Emscripten côté LOOM8-Remote).
+- Pas testé de bout en bout : le paquet publié n'est pas lisible d'ici. Testé : l'habillage et le choix, en capture d'écran.
+- Décidé le 29 novembre : la page LOOM-8 renvoie vers la sauvegarde de FM1 Mix (Réglages › Flasher le FM-1 › Sauvegarder ce FM-1 maintenant) ; le lien « Editor » de la page Skiff est gardé (la restauration en a besoin).
+- Pour tester : Actions › « Site » dans chaque dépôt, puis ouvrir `…/LOOM8-Remote/install/` et `…/Skiff-Remote/install/`.
+
+## Faders et contrôleurs vers le FM-1 branché (demandé le 29 novembre)
+- **Aujourd'hui** (vérifié dans le code) : les faders à l'écran et un contrôleur USB (nano…) ne pilotent que l'émulé (`sendFader` → `Native.midiIn` ; `MidiIn` envoie tout ce qui arrive au moteur natif). Vers le FM-1 branché, l'app n'envoie que l'horloge (`ClockOut`), la mise à jour du firmware et la sauvegarde.
+- **À faire** : une option « Envoyer aussi au FM-1 branché » (ou « seulement au FM-1 ») pour les faders de l'écran, et un « MIDI thru » du contrôleur vers le FM-1 (notes et CC), par choix dans Contrôleurs MIDI. À décider : canal, filtrage (horloge exclue), et ce qui se passe quand le FM-1 fait lui-même PANEL MIDI.
+- **Matériel** : un seul port USB-C sur le téléphone : FM-1 et contrôleur ensemble demandent un hub USB-C, de préférence alimenté (le FM-1 et le contrôleur tirent sur la batterie du téléphone). Pas besoin de « hub MIDI » : les deux sont des appareils USB class-compliant, le téléphone fait l'hôte. À essayer avec le nano.
+
+## Ma session : compositions complètes (idée du 29 novembre, pas décidée)
+- **Constat** : une composition (3 à soi + 3 types) garde aujourd'hui 6 fonctions (effets du pad, boucles, Motion, enregistreur, radio web, limiteur), la latence basse, les MHz et les fichiers de l'enregistreur. L'affichage (bandeau, base des pads, panneau de faders) est un réglage à part, dans Ma session mais hors composition.
+- **Pourquoi ils n'y sont pas** : les poids de la composition sont ceux du fil audio, mesurés sur ordinateur (`function_cost.rs`, `docs/AUDIT-son-latence.md` §10) ; ces trois-là pèsent sur le fil principal, non mesuré, donc pas de chiffre inventé. Le bandeau et les faders se construisent au démarrage (comme les pages retirées : prochaine ouverture). La fluidité (30 ou 15 images par seconde) n'existe pas encore comme réglage.
+- **Rien de technique ne l'empêche** : bandeau, base des pads et faders sont déjà des réglages de l'app ; les ranger dans la composition = les enregistrer avec elle et les appliquer au chargement.
+- **Proposition (à valider)** : une composition garde aussi bandeau, base des pads, faders et fluidité ; à l'écran « charge non mesurée » pour ces trois-là ; bandeau et faders pris à la prochaine ouverture (pastille) ; une composition déjà enregistrée garde son affichage actuel (migration sans changement) ; la fluidité comme nouveau choix, ou laissée telle quelle : à décider.
+- **Liés** : mesurer le coût du bandeau, des faders, de Motion et du minuteur du fil principal (Mesurer) ; retirer une page sans rouvrir l'app (reconstruire la zone du milieu).
+
+## Skiff-Remote 2.7.2-pm1 (29 novembre, patch livré : `skiff-remote-2.7.2-patch.zip`)
+- **Constat** : le fork (un seul commit « Remote Patch ») a pour sources celles de Skiff **2.7.2** (cast.c, SMK37.md, noinit_check.py identiques) avec le numéro « v2.7.1-pm1 », le README de la 2.7.1 et un `run_tests.sh` sans la ligne `noinit` de la 2.7.2. Le dépôt de Skiff a 2.7.2 comme dernière version (master = 2.7.2).
+- **Fait** : version `v2.7.2-pm1` (felucca.c, panel_test.c, exemples des workflows), README sur la base du README 2.7.2 avec la note du fork, ligne `noinit` remise dans `run_tests.sh`, `ui_golden.txt` régénéré (42 images : écran de départ et À PROPOS portent la version ; 0 défaut de mise en page). Essais passés sur ordinateur : `panel_test` (avec et sans CDC), rendu de tous les écrans.
+- **Pas fait / pas testé** : la compilation JieLi (pas d'outils ici) ; le reste de `run_tests.sh` (la compilation de `ui_test` échoue sur ordinateur aussi pour Skiff d'origine : instructions `csync` du matériel) ; le firmware sur le vrai FM-1. Si « le firmware ne marche pas » venait d'autre chose que la version, on ne le saura qu'au premier essai sur le FM-1 (voir `TESTS-A-FAIRE.md`, 0.29.2).
+- **À faire après publication** : mettre `fallbackVersion` de Skiff-Remote à `2.7.2-pm1` dans `FirmwareCatalog.REMOTES` (la version de secours hors ligne) une fois la release publiée, sinon le lien de secours serait mort ; vérifier le nom du paquet `skiff-2.7.2-pm1.fwsc`.
+
+## APK debug qui se ferme aussitôt (29 novembre, 21 h)
+- **Constat** : `third_party/fm1-emu` est un **sous-module** (`.gitmodules`, son propre `.git`) : GitHub Desktop ne le pousse pas, c'est normal. Les workflows `build-apk.yml` et `release-apk.yml` le re-clonaient donc **au dernier état** de fm1-emu (`--depth 1`), pas à celui avec lequel l'app est faite (commit `7042b51`, 22 novembre). Depuis, fm1-core a changé (15 commits, 53 lignes dans `crates/fm1-core/src/lib.rs`, le 23 novembre).
+- **Fait** : les deux workflows prennent maintenant ce commit précis (`7042b5127ce4e509ca5041f2cdb657e8e59488b9`). C'est une hypothèse, pas une preuve : le plantage peut aussi venir de l'app (0.51 à 0.53).
+- **Si ça plante encore** : il faut la cause. L'app écrit une erreur Java dans `crash.txt` et l'affiche à l'ouverture suivante, mais pas un plantage du moteur (Rust). À demander : la dernière version qui s'ouvrait, et si une fenêtre d'erreur apparaît à la 2e ouverture.
+
+## Build de Skiff-Remote : fontTools manquant (29 novembre, 21 h)
+- Erreur : `gen_aa_icons.py failed … No module named 'fontTools'`. Skiff 2.7.2 génère ses icônes avec fontTools ; le constructeur partagé (`zvenson/fm1-build@v1`) n'a que Pillow.
+- Corrigé dans `release.yml` (installe `fonttools` au début de l'étape `build`) et `pages.yml` (même besoin pour le site). Dans `skiff-remote-2.7.2-patch.zip`. LOOM8-Remote n'est pas touché (pas la même génération d'icônes).
+- À vérifier : que le constructeur partagé laisse `pip install` ; sinon l'erreur suivante dira lequel.
+- 21 h 13 : « tag already exists » : le 1er lancement à la main avait créé le tag `v2.7.2-pm1` avant l'échec du build. `release.yml` déplace maintenant un tag sans release sur le commit en cours (`git tag -f`, `push -f`). Sans ce correctif : supprimer le tag sur GitHub (Tags › ⋯ › Delete).
+
+## 0.53.1 : démarrage qui plante (29 novembre, 21 h 30)
+- Ajouté : `Crumb.kt`, des repères écrits sur le disque pendant le démarrage (onCreate, démarrage du moteur, audio). Si l'app a été fermée net par le moteur (Rust) ou le pilote audio, l'ouverture suivante affiche où elle s'est arrêtée (avec « Copier »), et **ne relance pas l'émulé toute seule** (« Touche ⏻ pour réessayer ») : l'app s'ouvre donc, même si le moteur plante.
+- Limite : un plantage **après** « ready » n'est pas repéré par les repères ; un plantage Java l'est par `crash.txt` comme avant.
+- Cause du plantage : toujours inconnue (hypothèses : moteur fm1-emu plus récent que le commit prévu, corrigé dans les workflows ; ou le code 0.51 à 0.53). Le rapport d'ouverture dira laquelle.

@@ -515,3 +515,20 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 - Page d'un profil › « Dupliquer… » : une copie apparaît, modifiable sans toucher l'original ; un nom déjà pris est refusé.
 - Choisir FM-106, FMini-1, OberVave, CS-1 ou ChoralRoot dans le catalogue, sans profil lié : une fenêtre propose les profils. Choisir un profil le charge et le lie. « Pas maintenant » : elle revient à la prochaine ouverture. « Ne plus proposer » : plus jamais pour ce firmware.
 - Pastille « profils conseillés pour ce firmware » sur la ligne « Profils de faders » tant qu'aucun n'est lié ; « conseillé pour ce firmware » sur chaque profil concerné dans la liste.
+
+## Site installateur FM1-Mix (patch à pousser dans LOOM8-Remote et Skiff-Remote)
+- Après Actions › « Site » : `richaldana.github.io/LOOM8-Remote/install/` montre « FM1-Mix », le fond sombre Juno-60, le choix LOOM-8 / Skiff, et aucun onglet. La racine du site renvoie vers l'installateur.
+- Choisir LOOM-8 : le bouton Installer marche (écriture du firmware, puis ajout des sons dans la banque d'échantillons : `samples/factory.bin` doit exister).
+- Choisir Skiff : la page Skiff porte le même habillage ; l'installation marche ; pas de lien « Learn Skiff ».
+
+## Contrôleur USB et FM-1 ensemble (à essayer)
+- Nano (ou autre contrôleur) + FM-1 branchés par un hub USB-C alimenté : l'app voit les deux ? Un fader du nano bouge-t-il l'émulé ? Le FM-1 reste-t-il reconnu (flasheur, horloge) ? Sans hub alimenté, y a-t-il des coupures ?
+
+## Skiff-Remote 2.7.2-pm1 (après push, tag v2.7.2-pm1 et publication)
+- Actions › « Publish Skiff-Remote » (ou le tag) passe au vert ; la release contient `skiff-2.7.2-pm1.fwsc`. Un message « FELUCCA_VERSION » à l'arrêt = le tag n'est pas exactement `v2.7.2-pm1`.
+- L'app : Réglages › Firmware de l'émulé › Mettre à jour la liste : Skiff-Remote 2.7.2-pm1 apparaît.
+- Sur le FM-1 : le firmware démarre (le départ doit durer environ une seconde), PANEL MIDI (GLO + FX une seconde), les voyants, MASTER, USB PLAY (liste de la section 0.29.2).
+
+## 0.53.1 : l'app qui se ferme au démarrage
+- Ouvrir l'app : si elle s'ouvre, tout va bien. Si elle s'était fermée net la fois d'avant, une fenêtre « L'app s'est fermée la dernière fois » donne les étapes du démarrage (appuyer sur Copier et m'envoyer le texte), et l'émulé reste éteint : toucher ⏻ pour le relancer.
+- Fermer l'app normalement, la rouvrir : pas de fenêtre.

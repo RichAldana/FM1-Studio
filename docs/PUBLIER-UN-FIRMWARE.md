@@ -24,10 +24,10 @@ Une release publiée n'est jamais reconstruite : pour changer, monter le numéro
 ## Skiff-Remote (https://github.com/RichAldana/Skiff-Remote)
 **À faire d'abord : reprendre le fork** (TODO.md, « Reprendre le fork de Skiff »). Le fork actuel ne marche pas.
 1. Dans `firmware/src/felucca.c`, la ligne `#define FELUCCA_VERSION "…"` doit être **exactement** le tag
-   (par exemple `v2.7.1-pm2`) : sinon la publication s'arrête avec un message.
+   (par exemple `v2.7.2-pm1`) : sinon la publication s'arrête avec un message.
 2. Commit et Push comme ci-dessus.
 3. Au choix : le tag dans GitHub Desktop (comme pour LOOM8-Remote), **ou** sur le site : **Actions** › « Publish
-   Skiff-Remote » › **Run workflow** › taper le tag (`v2.7.1-pm2`) : le tag est créé sur le dernier commit.
+   Skiff-Remote » › **Run workflow** › taper le tag (`v2.7.2-pm1`) : le tag est créé sur le dernier commit.
 4. La release contient `skiff-<version>.fwsc` ; puis « Mettre à jour la liste » dans l'app.
 
 ## Et l'app elle-même
