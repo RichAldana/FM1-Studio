@@ -1,4 +1,4 @@
 fm1mix-faders 1
 FMini-1 - ampli et effets
-73:1:0:0|75:1:0:0|50:1:0:0|7:1:0:0|91:1:0:0|94:1:0:0|93:1:0:0|51:1:0:0
+73:1:0:0:ATK|75:1:0:0:DEC|50:1:0:0:SUS|7:1:0:0:LEVEL|91:1:0:0:REVERB|94:1:0:0:DELAY|93:1:0:0:CHORUS|51:1:0:0:DRIVE
 source: FMini-1 (RuppertSim), firmware/src/fmini_app.c, table FA_CC0 (CC of each control out of the box; the MIDI CC page of the FMini-1 can change them); channel 1 assumed: A.ENV ATTACK 73, DECAY 75, SUSTAIN 50, LEVEL 7; REVERB 91, DELAY 94, CHORUS 93, DRIVE 51

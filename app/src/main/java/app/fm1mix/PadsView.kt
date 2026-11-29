@@ -18,7 +18,9 @@ import android.view.View
  * Sixteen drum-machine pads, numbered 1 to 16 in four groups of four (1-4, 5-8, 9-12, 13-16), in two rows of eight.
  * A pad presses one of the panel's keys as a finger would on the keyboard: pad n presses the key `base + n - 1`
  * (matrix ids, 14 = the lowest F3 key; [base] is a setting). So on a firmware whose sequencer takes its steps from the
- * keys, the pads are the steps. The first pad of each group is lit in amber, as the beats on a drum machine.
+ * keys, the pads are the steps. Drawn as the steps of a TR-808: tall keys in four colours, one per group of four (red,
+ * orange, yellow, cream), a small LED on top (lit while the pad is pressed, here or on the plugged FM-1), the number
+ * under each key and a rail under each row.
  * The y position of the finger on a pad gives the velocity (high on the pad: soft, low: hard), as on the keys.
  */
 class PadsView(ctx: Context) : View(ctx) {
@@ -28,6 +30,12 @@ class PadsView(ctx: Context) : View(ctx) {
         const val PER_ROW = 8
         const val FIRST_KEY = 14
         const val LAST_KEY = 40
+        /** under the key: its number, then the rail (dp) */
+        const val LABEL_DP = 26f
+        /** the label's height in a cell [cellH] pixels high: [LABEL_DP], less in a short strip so the key stays tall */
+        fun labelOf(cellH: Float, d: Float) = minOf(LABEL_DP * d, cellH * 0.38f)
+        /** the keys' colours by group of four: red, orange, yellow, cream (a TR-808's steps) */
+        private val GROUP_COLOR = intArrayOf(0xFFD8392B.toInt(), 0xFFEE7A2A.toInt(), 0xFFF0C52E.toInt(), 0xFFF1E8D4.toInt())
 
         /** the pad under (x, y) in a strip of [w] x [h] pixels, or -1; pads are laid out by [rect] */
         fun padAt(x: Float, y: Float, w: Float, h: Float, d: Float): Int {
@@ -38,7 +46,8 @@ class PadsView(ctx: Context) : View(ctx) {
             return -1
         }
 
-        /** pad [i]'s rectangle as (left, top, right, bottom): two rows of eight, a wider gap between the groups of four */
+        /** pad [i]'s cell as (left, top, right, bottom): two rows of eight, a wider gap between the groups of four; the key is
+         *  its upper part, the number and the rail the lower [LABEL_DP] */
         fun rect(i: Int, w: Float, h: Float, d: Float): FloatArray {
             val side = 10f * d
             val gap = 5f * d
@@ -87,32 +96,43 @@ class PadsView(ctx: Context) : View(ctx) {
 
     private fun lit(i: Int) = held[i] || (far shr (base + i)) and 1L != 0L
 
+    private fun shade(color: Int, f: Float): Int {
+        val rr = (((color shr 16) and 255) * f).toInt().coerceIn(0, 255)
+        val gg = (((color shr 8) and 255) * f).toInt().coerceIn(0, 255)
+        val bb = ((color and 255) * f).toInt().coerceIn(0, 255)
+        return 0xFF000000.toInt() or (rr shl 16) or (gg shl 8) or bb
+    }
+
     override fun onDraw(c: Canvas) {
-        c.drawColor(0xFF3A3C41.toInt())
+        c.drawColor(0xFF2A2B2F.toInt())
+        val w = width.toFloat(); val h = height.toFloat()
+        val rail = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF3A3C41.toInt() }
+        for (row in 0..1) {                                   // the rail under each row
+            val q0 = rect(row * PER_ROW, w, h, d); val q1 = rect(row * PER_ROW + PER_ROW - 1, w, h, d)
+            r.set(q0[0], q0[3] - 6f * d, q1[2], q0[3] - 2f * d)
+            c.drawRoundRect(r, 2f * d, 2f * d, rail)
+        }
         for (i in 0 until COUNT) {
-            val q = rect(i, width.toFloat(), height.toFloat(), d)
-            r.set(q[0], q[1], q[2], q[3])
-            val beat = i % GROUP == 0
+            val q = rect(i, w, h, d)
+            val labelH = labelOf(q[3] - q[1], d)
             val on = lit(i)
-            val group = (i / GROUP) % 2
-            val face = when {
-                !powered -> 0xFF2A2B2F.toInt()
-                on -> if (beat) 0xFFF8B35E.toInt() else 0xFFE7E1D4.toInt()
-                group == 0 -> 0xFF2E3034.toInt()
-                else -> 0xFF35373C.toInt()
-            }
-            fill.style = Paint.Style.FILL; fill.color = face
-            c.drawRoundRect(r, 8f * d, 8f * d, fill)
-            fill.style = Paint.Style.STROKE; fill.strokeWidth = 1.6f * d
-            fill.color = if (beat && powered) 0xFFF29B38.toInt() else 0xFF4B4D53.toInt()
-            c.drawRoundRect(r, 8f * d, 8f * d, fill)
-            txt.textSize = minOf(r.height() * 0.42f, 20f * d)
-            txt.color = when {
-                on -> 0xFF1E1F22.toInt()
-                beat && powered -> 0xFFF29B38.toInt()
-                else -> 0xFF8E8C87.toInt()
-            }
-            c.drawText((i + 1).toString(), r.centerX(), r.centerY() + txt.textSize * 0.35f, txt)
+            val base = GROUP_COLOR[(i / GROUP) % 4]
+            val color = if (!powered) shade(base, 0.35f) else base
+            val dy = if (on && powered) 2f * d else 0f           // the key goes down a little when pressed
+            val top = q[1] + dy; val bottom = q[3] - labelH + dy
+            r.set(q[0], top, q[2], bottom)
+            fill.style = Paint.Style.FILL
+            if (!(on && powered)) { fill.shader = null; fill.color = 0xFF0B0B0C.toInt(); c.drawRoundRect(r.left, r.top + 3f * d, r.right, r.bottom + 3f * d, 3f * d, 3f * d, fill) }   // its edge, under it
+            fill.shader = android.graphics.LinearGradient(0f, top, 0f, bottom, shade(color, if (on && powered) 1.18f else 1.08f), shade(color, 0.82f), android.graphics.Shader.TileMode.CLAMP)
+            c.drawRoundRect(r, 3f * d, 3f * d, fill)
+            fill.shader = null
+            val cx = r.centerX(); val cy = r.top + 7f * d        // the LED
+            if (on && powered) { fill.color = 0x55FF4A3A; c.drawCircle(cx, cy, 7f * d, fill) }
+            fill.color = if (on && powered) 0xFFFF4A3A.toInt() else 0xFF3A1614.toInt()
+            c.drawCircle(cx, cy, 3.5f * d, fill)
+            txt.textSize = minOf(q[2] - q[0], 24f * d) * 0.55f
+            txt.color = if (powered) 0xFFF3E9DA.toInt() else 0xFF6A6863.toInt()
+            c.drawText((i + 1).toString(), (q[0] + q[2]) / 2f, q[3] - labelH * 0.32f, txt)
         }
     }
 
@@ -145,7 +165,7 @@ class PadsView(ctx: Context) : View(ctx) {
         touches[id] = pad
         held[pad] = true
         val q = rect(pad, width.toFloat(), height.toFloat(), d)
-        val t = ((y - q[1]) / (q[3] - q[1])).coerceIn(0f, 1f)
+        val t = ((y - q[1]) / (q[3] - labelOf(q[3] - q[1], d) - q[1])).coerceIn(0f, 1f)   // along the key, not its number
         Native.keyVel(base + pad, Math.round(1f + 126f * t))
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }

@@ -1,4 +1,4 @@
 fm1mix-faders 1
 OberVave - filtre
-74:1:0:0|71:1:0:0|32:1:0:0|38:1:0:0|39:1:0:0|40:1:0:0|41:1:0:0|35:1:0:0
+74:1:0:0:CUTOFF|71:1:0:0:RESO|32:1:0:0:ENV|38:1:0:0:ATK|39:1:0:0:DEC|40:1:0:0:SUS|41:1:0:0:REL|35:1:0:0:DRIVE
 source: OberVave (zvenson), CC map derived from obv_params.h and cc_map_init (parameter table order from CC 20; fixed: 1, 5, 7, 64, 71-74, 120, 123); channel 1 assumed: cutoff 74, resonance 71, filter env amount 32, filter env ADSR 38-41, drive 35

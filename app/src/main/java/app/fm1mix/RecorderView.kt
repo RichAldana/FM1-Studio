@@ -11,6 +11,8 @@ import android.view.View
 /**
  * The recorder, bare: a chrono, the wave of what is recorded drawing itself as it comes (the peaks of the recorded
  * mix, 30 a second, red where it would clip), and one big button. After a take: "Découper" opens it in the slicer.
+ * Under the chrono, up to three pastilles (SOURCES, FICHIERS, RADIO): what is recorded, the files' format, the web radio;
+ * a tap opens the activity's sheet for it ([onPastille]).
  */
 class RecorderView(ctx: Context) : View(ctx) {
     /** the record button (the activity's toggleRecord: the same as the ● of the bar) */
@@ -36,6 +38,13 @@ class RecorderView(ctx: Context) : View(ctx) {
     /** a finished take is there to slice */
     var hasTake = false
         set(v) { field = v; invalidate() }
+
+    /** a pastille under the chrono: [id] is what [onPastille] gets back; [on] draws its border in amber; [dot] a lit dot (0: none) */
+    class Pastille(val id: Int, val title: String, val sub: String, val on: Boolean = false, val dot: Int = 0)
+    var pastilles: List<Pastille> = emptyList()
+        set(v) { field = v; invalidate() }
+    var onPastille: ((Int) -> Unit)? = null
+    private val pRects = ArrayList<Pair<RectF, Int>>()
 
     private var startMs = 0L
     private var stoppedSec = 0.0
@@ -78,9 +87,36 @@ class RecorderView(ctx: Context) : View(ctx) {
         p.typeface = mono; p.textAlign = Paint.Align.CENTER
         p.textSize = minOf(h * 0.13f, 46f * d)
         p.color = if (recording) 0xFFFFFFFF.toInt() else 0xFFB8B5AE.toInt()
-        c.drawText("%02d:%04.1f".format(mm, ss), w / 2f, h * 0.15f + p.textSize * 0.35f, p)
+        c.drawText("%02d:%04.1f".format(mm, ss), w / 2f, h * 0.085f + p.textSize * 0.35f, p)
+        // the pastilles: what is recorded, the files' format, the web radio
+        pRects.clear()
+        if (pastilles.isNotEmpty()) {
+            val gap = 6f * d
+            val pw = (w - 32f * d - gap * (pastilles.size - 1)) / pastilles.size
+            val ph = 36f * d
+            val pcy = h * 0.205f
+            for ((k, ps) in pastilles.withIndex()) {
+                val x0 = 16f * d + k * (pw + gap)
+                r.set(x0, pcy - ph / 2f, x0 + pw, pcy + ph / 2f)
+                p.style = Paint.Style.FILL; p.color = 0xFF222327.toInt(); c.drawRoundRect(r, 16f * d, 16f * d, p)
+                p.style = Paint.Style.STROKE; p.strokeWidth = 1.5f * d; p.color = if (ps.on) amber else 0xFF4B4D53.toInt()
+                c.drawRoundRect(r, 16f * d, 16f * d, p)
+                p.style = Paint.Style.FILL; p.textAlign = Paint.Align.LEFT
+                val tx = r.left + 10f * d
+                var titleX = tx
+                if (ps.dot != 0) { p.color = ps.dot; c.drawCircle(tx + 3.5f * d, r.top + 12f * d, 3.5f * d, p); titleX += 11f * d }
+                p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 11f * d; p.color = 0xFFF3E9DA.toInt()
+                c.drawText(ps.title, titleX, r.top + 15f * d, p)
+                p.typeface = Typeface.DEFAULT; p.textSize = 10f * d; p.color = 0xFF9A978F.toInt()
+                var sub = ps.sub
+                val room = pw - 20f * d
+                while (sub.length > 1 && p.measureText(sub) > room) sub = sub.dropLast(2) + "…"
+                c.drawText(sub, tx, r.top + 28.5f * d, p)
+                pRects.add(Pair(RectF(r), ps.id))
+            }
+        }
         // the wave
-        val top = h * 0.27f
+        val top = h * 0.285f
         val bot = h * 0.66f
         val mid = (top + bot) / 2f
         r.set(16f * d, top, w - 16f * d, bot)
@@ -171,6 +207,9 @@ class RecorderView(ctx: Context) : View(ctx) {
             if (e.x >= btn.left - pad && e.x <= btn.right + pad && e.y >= btn.top - pad && e.y <= btn.bottom + pad) {
                 performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 onRec?.invoke()
+            } else if (pRects.firstOrNull { it.first.contains(e.x, e.y) } != null) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                onPastille?.invoke(pRects.first { it.first.contains(e.x, e.y) }.second)
             } else if (slice.contains(e.x, e.y)) onSlice?.invoke()
             else if (slicer.contains(e.x, e.y)) onSlicer?.invoke()
             else chips.firstOrNull { it.first.contains(e.x, e.y) }?.let {

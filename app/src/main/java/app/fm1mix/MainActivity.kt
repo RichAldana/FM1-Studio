@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.53.2"
+const val APP_VERSION = "0.54.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
     }
     private val ui = Handler(Looper.getMainLooper())
     /** the web radio (RadioPlayer.kt): one station at a time, into the mixer's radio strip */
-    private val radio = RadioPlayer(APP_VERSION) { ui.post { sheet?.refresh() } }
+    private val radio = RadioPlayer(APP_VERSION) { ui.post { sheet?.refresh(); refreshRecChips() } }
     private var radioList: List<RadioStations.Station>? = null
     private val loopTempo = FloatArray(3)
     private var radioListMsg = ""
@@ -392,6 +392,7 @@ class MainActivity : ComponentActivity() {
             onSlicer = { openSlicer(null) }
             bars = prefs.getInt("recBars", 0).also { recorder.bars = it }
             onBars = { b -> recorder.bars = b; prefs.edit().putInt("recBars", b).apply(); bars = b }
+            onPastille = { id -> recPastille(id) }
         }
         mixView = MixerView(this).apply {
             onVol = { s, v -> setVolume(s, v); Motion.input("vol$s", v.toFloat()) }
@@ -441,7 +442,7 @@ class MainActivity : ComponentActivity() {
         root.addView(Zones(this, mid, bottom, PanelLayout.TOP_H / PanelLayout.REF_W + 0.02f),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         syncMixer()
-        recView.info = recInfo()
+        refreshRecChips()
         // Android 15 draws apps under the status and navigation bars: keep the bar and the panel clear of them
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -1892,6 +1893,45 @@ class MainActivity : ComponentActivity() {
 
     private fun recInfo() = recSources() + " · " + recFormat()
 
+    /** the recorder's three pastilles: the sources taken, the files' format, the web radio (only while that function is on) */
+    private fun recPastilles(): List<RecorderView.Pastille> {
+        val l = ArrayList<RecorderView.Pastille>()
+        val src = Recorder.listOf(recorder.sources)
+        l += RecorderView.Pastille(0, tr("SOURCES", "SOURCES"), if (src == listOf(Recorder.SRC_MIX)) tr("le mix", "the mix") else src.joinToString(" + ") { Recorder.sourceName(it) }, src != listOf(Recorder.SRC_MIX))
+        l += RecorderView.Pastille(1, tr("FICHIERS", "FILES"), recFormat())
+        if (ifOn("radio")) {
+            val playing = radio.state == RadioPlayer.PLAYING
+            val name = prefs.getString("radioName", null)
+            l += RecorderView.Pastille(2, "RADIO", when {
+                radio.state == RadioPlayer.CONNECTING -> tr("connexion…", "connecting…")
+                name == null -> tr("choisir", "choose")
+                playing -> "$name ▶"
+                else -> name }, playing, if (playing) 0xFF5FCF80.toInt() else 0)
+        }
+        return l
+    }
+
+    private fun refreshRecChips() {
+        if (!::recView.isInitialized) return
+        recView.pastilles = recPastilles()
+        recView.info = recInfo()
+    }
+
+    /** a pastille of the recorder: its sheet (the sources and the format are not changed while a take runs) */
+    private fun recPastille(id: Int) {
+        if (id != 2 && recorder.recording) { notify(tr("Pas pendant un enregistrement : arrête-le d'abord.", "Not during a recording: stop it first.")); return }
+        val sh = Sheet(this).onClose { sheet = null; refreshRecChips() }
+        sheet = sh
+        when (id) {
+            0 -> sh.show(tr("Sources enregistrées", "Recorded sources")) { recContentPage() }
+            1 -> sh.show(tr("Fichiers déposés", "Files written")) {
+                recFormatPage()
+                note(tr("Les fichiers vont dans Musique/${Recorder.FOLDER}.", "The files go to Music/${Recorder.FOLDER}."))
+            }
+            else -> sh.show(tr("Radio web", "Web radio")) { radioPage() }
+        }
+    }
+
     /** a fader of the mixer page: the emulated FM-1 (its firmware's), the real one, the master */
     private fun setVolume(s: Int, v: Int) {
         when (s) {
@@ -2005,7 +2045,7 @@ class MainActivity : ComponentActivity() {
             val ph = recorder.phase()
             recView.setRecording(ph == 2 || ph == 3)
             recView.armed = ph == 1
-            recView.info = recInfo()
+            refreshRecChips()
         }
         if (recorder.recording && recorder.phase() == 1) {      // armed: waiting for the bar or the first note
             recBtn.text = "…"
@@ -2667,7 +2707,7 @@ class MainActivity : ComponentActivity() {
             toggle(title, sub, recorder.sources and bit != 0, tag = TAG_REC) {
                 val now = if (it) recorder.sources or bit else recorder.sources and bit.inv()
                 if (now == 0) notify(tr("Au moins une source", "At least one source"))
-                else { recorder.sources = now; prefs.edit().putInt("recSrc", now).apply() }
+                else { recorder.sources = now; prefs.edit().putInt("recSrc", now).apply(); refreshRecChips() }
                 sheet?.refresh()
             }
         note(tr("Un fichier par source cochée, alignés au même instant : « nom - mix », « nom - émulé », « nom - FM-1 », « nom - boucles ». Le mix seul garde le nom tel quel.",
@@ -2707,6 +2747,21 @@ class MainActivity : ComponentActivity() {
             .setNegativeButton(tr("Annuler", "Cancel"), null).show()
     }
 
+    /** the name written over a fader: six capitals at most, empty to go back to "CC 74" */
+    private fun askFaderLabel(f: Faders.Fader, done: () -> Unit) {
+        val field = EditText(this).apply {
+            setText(f.label); setSelection(text.length); isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            filters = arrayOf(android.text.InputFilter.LengthFilter(Faders.LABEL_MAX))
+            hint = if (f.assigned) "CC ${f.cc}" else ""
+        }
+        AlertDialog.Builder(this).setTitle(tr("Nom du fader (${Faders.LABEL_MAX} caractères au plus)", "Fader name (${Faders.LABEL_MAX} characters at most)"))
+            .setMessage(tr("Lettres, chiffres et - . / + ; vide : « CC » et son numéro.", "Letters, digits and - . / + ; empty: \"CC\" and its number."))
+            .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) })
+            .setPositiveButton("OK") { _, _ -> f.label = Faders.cleanLabel(field.text.toString()); faderConfigChanged(); fadersView.invalidate(); done() }
+            .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+    }
+
     private fun recSourcesOf(bits: Int): String = Recorder.listOf(bits).let { l -> if (l == listOf(Recorder.SRC_MIX)) tr("le mix", "the mix") else l.joinToString(" + ") { Recorder.sourceName(it) } }
 
     // ------------------------------------------------------------------ Mon interface (InterfaceChoices.kt)
@@ -2728,6 +2783,7 @@ class MainActivity : ComponentActivity() {
         Native.fxAllow(ifOn("fx")); Native.loopsAllow(ifOn("loops"))
         if (!ifOn("motion")) Motion.stopAll()
         if (!ifOn("radio") && radio.state != RadioPlayer.STOPPED) radio.stop()
+        refreshRecChips()
         limiter = c.on("limiter"); Native.setLimiter(limiter)
         lowLatency = c.lowLatency; Native.setLatency(lowLatency, offsetMs)
         val src = if (c.recFiles <= 1) Recorder.SRC_MIX else recAllBits
@@ -2939,7 +2995,7 @@ class MainActivity : ComponentActivity() {
         choice("Mono", null, recorder.channels == 1, tag = TAG_REC) { setRec("recCh", 1) { recorder.channels = it } }
     }
 
-    private fun setRec(key: String, v: Int, set: (Int) -> Unit) { set(v); prefs.edit().putInt(key, v).apply() }
+    private fun setRec(key: String, v: Int, set: (Int) -> Unit) { set(v); prefs.edit().putInt(key, v).apply(); refreshRecChips() }
 
     private fun Sheet.Page.clockPage() {
         val m = entryOf(firmware)?.minMhz
@@ -3441,6 +3497,28 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (changed) prefs.edit().putStringSet("faderSeeded", done).apply()
+        nameShippedFaders()
+    }
+
+    /** 0.54: the profiles that come with the app got names over their faders; a copy seeded earlier that the user has not
+     *  changed (same CCs, channels, origins and values, no name yet) is replaced by the new one, once */
+    private fun nameShippedFaders() {
+        val done = prefs.getStringSet("faderNamed", emptySet())!!.toMutableSet()
+        var changed = false
+        for (nm in assets.list("fader-profiles") ?: emptyArray()) {
+            if (nm in done) continue
+            runCatching {
+                val txt = assets.open("fader-profiles/$nm").use { it.readBytes().toString(Charsets.UTF_8) }
+                val pr = Faders.parseProfile(txt) ?: return@runCatching
+                val f = File(faderDir(), Faders.fileName(pr.first))
+                if (f.exists()) {
+                    val have = Faders.parseProfile(f.readText())
+                    if (have != null && !Faders.hasLabels(have.second) && Faders.stripLabels(have.second) == Faders.stripLabels(pr.second)) f.writeText(txt)
+                }
+                done.add(nm); changed = true
+            }
+        }
+        if (changed) prefs.edit().putStringSet("faderNamed", done).apply()
     }
 
     /** the saved profiles: (name, file) */
@@ -3692,6 +3770,7 @@ class MainActivity : ComponentActivity() {
             }
             sh?.refresh()
         }
+        action(tr("Nom au-dessus du fader", "Name over the fader"), f.label.ifEmpty { tr("aucun : « CC » et son numéro", "none: \"CC\" and its number") }) { askFaderLabel(f) { sheet?.refresh() } }
         slider("CC", maxOf(f.cc, 0), 0, 127, { if (f.assigned || it > 0) "CC $it" else "—" }) { f.cc = it; faderConfigChanged(); fadersView.invalidate() }
         slider(tr("Canal", "Channel"), f.ch, 1, 16, { "$it" }) { f.ch = it; faderConfigChanged(); fadersView.invalidate() }
         slider(tr("Valeur d'origine (double tap)", "Origin value (double tap)"), f.origin, 0, 127, { "$it" }) { f.origin = it; faderConfigChanged(); fadersView.invalidate() }

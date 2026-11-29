@@ -528,7 +528,21 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 - Actions › « Publish Skiff-Remote » (ou le tag) passe au vert ; la release contient `skiff-2.7.2-pm1.fwsc`. Un message « FELUCCA_VERSION » à l'arrêt = le tag n'est pas exactement `v2.7.2-pm1`.
 - L'app : Réglages › Firmware de l'émulé › Mettre à jour la liste : Skiff-Remote 2.7.2-pm1 apparaît.
 - Sur le FM-1 : le firmware démarre (le départ doit durer environ une seconde), PANEL MIDI (GLO + FX une seconde), les voyants, MASTER, USB PLAY (liste de la section 0.29.2).
-- Menu AUDIO du Skiff-Remote 2.7.2-pm1 : **plus de ligne USB PLAY** (désactivé pour que le firmware tienne). Le son du téléphone par USB ne passe donc pas par le FM-1 avec ce firmware.
+- Menu AUDIO du Skiff-Remote 2.7.2-pm1 : **USB PLAY est là** (OFF, 25 à 100 %) ; **plus de SYNC OUT / PPQN / INVERT** (retirés pour que le firmware tienne). Tester le son du téléphone par USB dans le casque du FM-1.
+
+## 0.54.0 : pads, noms de faders, pastilles de l'enregistreur
+- Pads : 16 touches hautes en 2 rangées de 8, 4 couleurs ; la touche s'enfonce et le voyant rouge s'allume à l'appui ; la vélocité (hauteur du doigt sur la touche) marche ; pas de pad voisin touché.
+- Faders : appui long sur un fader puis « Nom au-dessus du fader » : 6 caractères au plus, mis en majuscules ; vide : « CC 74 » revient. Enregistrer le profil, le recharger : le nom est là. Un profil livré (FM-106, OberVave…) montre CUTOFF, RESO… au lieu de « CC 74 » (copies déjà installées et non modifiées : mises à jour au 1er démarrage).
+- Enregistreur : 3 pastilles sous le chrono. SOURCES ouvre la liste (mix, émulé, FM-1, boucles, radio) et la pastille résume ; FICHIERS ouvre résolution, fréquence, canaux ; RADIO ouvre station, lecture, volume (voyant vert si elle joue). Pendant un enregistrement : SOURCES et FICHIERS refusent avec un message, RADIO s'ouvre. Radio retirée dans « Mon interface » : la pastille disparaît.
+- Vérifier que le chrono, les pastilles et l'onde ne se chevauchent pas sur ton écran.
+
+## À prévoir : nouveau visuel des pads de 16 pas (pas encore fait)
+- Les 16 touches sont reconnaissables d'un coup d'œil (4 couleurs par groupe de 4), les chiffres 1 à 16 lisibles, le voyant suit le pas joué.
+- Pas d'appui manqué ni de pad voisin touché à 20 dp de large ; la vélocité par la hauteur du doigt marche toujours.
+
+## À prévoir : nom d'un fader (pas encore fait)
+- Appui long sur un fader : saisir un nom de 6 caractères au plus ; il s'affiche en majuscules au-dessus du fader ; vide : « CC 74 » revient.
+- Enregistrer le profil, le recharger : les noms sont revenus ; un ancien profil (sans noms) se charge comme avant.
 
 ## 0.53.2 : l'app s'ouvre enfin ?
 - Installer le debug 0.53.2 : l'app doit s'ouvrir. Sinon : rouvrir une 2e fois, une fenêtre de rapport peut apparaître ; me la copier.

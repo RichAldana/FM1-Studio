@@ -61,7 +61,12 @@ class FadersView(ctx: Context) : View(ctx) {
             p.style = Paint.Style.FILL
             p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 11f * d
             p.color = if (f.assigned) 0xFFD9D6CE.toInt() else 0xFF6A6C72.toInt()
-            c.drawText(if (f.assigned) "CC ${f.cc}" else "—", cx, labelH() - 4f * d, p)
+            val title = f.title()
+            val room = w - 4f * d
+            val wide = p.measureText(title)
+            if (wide > room) p.textSize = p.textSize * room / wide      // a name never runs into the next fader's
+            c.drawText(title, cx, labelH() - 4f * d, p)
+            p.textSize = 11f * d
             // the groove, and what is filled
             val top = trackTop(); val bot = trackBottom()
             r.set(cx - 3f * d, top, cx + 3f * d, bot)

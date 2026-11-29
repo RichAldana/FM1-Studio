@@ -1125,9 +1125,37 @@ Le détail de chaque sujet, regroupé par thème (les mêmes noms que dans le ta
 - À vérifier : que le constructeur partagé laisse `pip install` ; sinon l'erreur suivante dira lequel.
 - 21 h 13 : « tag already exists » : le 1er lancement à la main avait créé le tag `v2.7.2-pm1` avant l'échec du build. `release.yml` déplace maintenant un tag sans release sur le commit en cours (`git tag -f`, `push -f`). Sans ce correctif : supprimer le tag sur GitHub (Tags › ⋯ › Delete).
 - 21 h 30 : 2e échec du build : l'image dépasse la mémoire du FM-1 (`.ram_text will not fit in region XIP`, **880 octets en trop**) et `__floatunsisf` manque (conversion entier vers flottant dans `uac_play`, USB PLAY).
-  - Fait : `uac_play` réécrit en calcul entier (plus de flottants, ~130 octets de moins, compteurs inutiles retirés) ; **USB PLAY désactivé par défaut** (`FELUCCA_UAC_OUT 0` dans felucca.c) : la ligne du menu AUDIO disparaît, le code reste. Estimation locale (Thumb, sans la vraie chaîne JieLi) : ~0,9 à 1 Ko gagnés, donc marge **mince**.
-  - Non vérifié : la taille réelle (pas de chaîne pi32v2 ici). Si ça déborde encore, le message donnera le nombre d'octets : on retirera autre chose.
-  - Pour réactiver USB PLAY plus tard : trouver ~1 Ko ailleurs (ex. alléger `pl_frame` / `pl_sysex`), puis `-DFELUCCA_UAC_OUT=1`.
+  - Fait (3e version) : `uac_play` en calcul entier (~130 octets de moins) et **SYNC OUT retiré** (idée de Richard : le sync pour Pocket Operators) : `FELUCCA_SYNC_OUT 0` par défaut dans felucca.c, plus le code `sync_out.c` ni les 3 lignes SYNC OUT / SYNC PPQN / SYNC INVERT du menu AUDIO. **USB PLAY est de retour.** Estimation locale (Thumb, pas la vraie chaîne JieLi) : sync ≈ 600 octets + l'entier ≈ 130 : proche des 880 à gagner, **marge incertaine**.
+  - Si ça déborde encore : le message donnera l'écart, on retirera autre chose (pistes : un effet d'insert, `pl_sysex`). `-DFELUCCA_SYNC_OUT=1` rétablit le sync (sync_out_test le fait).
+
+## 0.54.0 : pads 808, noms de faders, pastilles de l'enregistreur (29 novembre, 22 h 50)
+- **Pads** : `PadsView` redessiné (touches hautes, rouge / orange / jaune / crème par groupe de 4, voyant en haut, numéros dessous, rail sous chaque rangée, la touche s'enfonce de 2 dp). Le voyant s'allume quand le pad est pressé (ici ou sur le FM-1 branché) ; **il ne montre pas encore les pas actifs ni le pas joué du séquenceur** (l'app ne les connaît pas : à étudier). Le cadre ambre de la maquette n'est donc pas dessiné.
+- **Faders** : nom de 6 caractères au plus (majuscules, chiffres, espace, `- . / +`), saisi dans la feuille du fader (« Nom au-dessus du fader »), écrit en 5e champ `:NOM` de la ligne (profils et projets), police réduite si trop long. Les profils livrés des firmwares (FM-106, FMini-1, OberVave, ChoralRoot, CS-1, Shrub) ont de vrais noms ; une copie déjà installée et non modifiée est mise à jour une fois (`faderNamed`). Pas de nom sur les profils de contrôleurs (nanoKONTROL, etc.) ni sur FMini-1 CTRL (CC 21 à 26) et F.ENV 46-49 : noms inconnus.
+- **Enregistreur** : 3 pastilles sous le chrono, SOURCES (les sources prises : ouvre « Contenu »), FICHIERS (le format : résolution, fréquence, canaux), RADIO (station, lecture, volume ; seulement si la fonction radio est active ; voyant vert quand elle joue). Sources et Fichiers refusées pendant un enregistrement ; la radio reste accessible.
+- **Écart avec la maquette** : la fenêtre FICHIERS n'a pas « un fichier par source », dossier ni nom (ils n'existent pas dans l'app : dossier fixe Musique/FM1 Mix). À ajouter si voulu.
+- Dans `tools/midi_check` : tests des noms de faders (écriture, lecture, nettoyage, anciennes lignes).
+
+## Pads de 16 pas : un visuel inspiré du séquenceur du TR-808 (idée de Richard, 29 novembre, 22 h)
+- Constat (Richard) : l'organisation des pads (`PadsView.kt` : 16 pads, 4 groupes de 4, 2 rangées de 8) est bonne, mais le visuel ne lui plaît pas. Référence : la photo du TR-808 (touches hautes et étroites, couleurs par groupe de 4).
+- Proposition, d'après la photo :
+  - **Forme** : chaque pas est une touche **haute et étroite** (environ 1 de large pour 1,6 de haut, coins très peu arrondis), pas un carré. Une seule rangée de 16 si la largeur le permet (environ 20 dp par touche sur un téléphone de 360 dp, avec 4 dp d'écart) ; sinon 2 rangées de 8 comme aujourd'hui, mêmes touches.
+  - **Couleur par groupe de 4**, comme le 808 : pas 1-4 rouge, 5-8 orange, 9-12 jaune, 13-16 blanc crème. Le teinte donne le repère de temps sans aucun texte.
+  - **Voyant** : une petite pastille (LED) en haut de chaque touche, éteinte (rouge sombre) ou allumée (rouge vif avec un léger halo). Elle s'allume pour un pas actif et suit le pas joué.
+  - **Chiffres 1 à 16** gros et gras en dessous, comme sur le 808 (le 808 recommence à 1 après 12 ; ici 1 à 16 d'affilée).
+  - **Bandeau sous les chiffres** : un fin rail gris sombre sur toute la largeur, avec un petit repère par groupe de 4 (dans le 808, des barres de croches).
+  - **Appui** : la touche s'enfonce de 2 dp (ombre réduite) et la vélocité par la hauteur du doigt reste, avec un bref éclair du voyant.
+  - **Palette** : fond du panneau gris très sombre (#1e1f22), touches mates avec un léger dégradé haut-bas, façon plastique ; cohérent avec le thème Juno-60 du reste de l'app.
+- **Choix de Richard (29 novembre, 22 h 02) : mode portrait, 2 rangées de 8**, d'après la maquette (touches 30 x 48 dp, 4 couleurs par groupe de 4, voyant en haut, chiffres 1 à 16 dessous, rail gris sous chaque rangée, cadre ambre sur le pas joué). Le paysage n'est pas retenu.
+- (Options d'origine, tranchées ci-dessus) : 16 touches sur une rangée (plus fidèle au 808) ou 2 rangées de 8 (plus grosses, plus faciles au doigt) ; garder la 1re touche de chaque groupe ambrée seule, ou les 4 couleurs complètes. Mon avis : une rangée de 16 en paysage, 2 rangées de 8 en portrait.
+- Avant de coder : je peux dessiner une maquette (image) pour valider. Couleurs des groupes à vérifier sur fond clair et sombre. Les pads doivent rester pressables sans erreur à 20 dp de large (test au doigt).
+
+## Panneau de faders : renommer l'étiquette d'un fader (idée de Richard, 29 novembre, 21 h 55)
+- Idée : l'utilisateur donne son propre nom à l'étiquette qui surplombe chaque fader (aujourd'hui « CC 74 »), par exemple « CUTOFF », « RESO », « ATK ».
+- Longueur proposée : **6 caractères au maximum**. Huit faders sur la largeur d'un téléphone (environ 45 dp chacun), l'étiquette en gras 11 sp : 6 lettres majuscules tiennent sans réduire la police ; au-delà ce serait coupé ou illisible. Variante : 8 caractères avec une police qui rétrécit, moins lisible.
+- Saisie : champ limité à 6 caractères (compteur visible), tout en majuscules pour la cohérence, lettres, chiffres, espace et quelques signes (`-` `.` `/` `+`) ; vide = revient à « CC 74 ».
+- Où : appui long (1,5 s) sur le fader ouvre déjà « donner un CC » ; y ajouter une ligne « Nom » (ou une feuille « Fader : CC, canal, nom »). Le nom est une 5e donnée du fader, à côté de `cc:ch:origin:value`.
+- Profils : le nom suit le fader dans le profil enregistré. Le format actuel (ligne 3 : huit champs `cc:ch:origin:value` séparés par `|`) devra gagner un 5e champ optionnel `:nom` (les anciens profils, sans nom, se lisent comme avant ; vérifier avec `tools/midi_check/check.sh`). Les profils livrés peuvent recevoir de vrais noms (CUTOFF, RESO, ATK, DEC, SUS, REL, LFO, MIX…) : bien plus lisible que « CC 74 ».
+- Les « conseillés » par firmware (cat:<id>) en profiteraient en premier.
 
 ## 0.53.2 : cause trouvée du plantage au démarrage (29 novembre, 21 h 45)
 - Symptôme (Richard) : installée, ferme aussitôt, aucune fenêtre de rapport. Cause probable : `ifOff` (Mon interface) lisait `prefs` (`getSharedPreferences`) dans le constructeur de MainActivity, avant que l'Activity soit rattachée : plantage avant `onCreate`, donc ni crash.txt ni repères. Corrigé : lecture au premier usage. Présent depuis l'ajout de « Mon interface ».

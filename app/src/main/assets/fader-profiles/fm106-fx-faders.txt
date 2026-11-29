@@ -1,4 +1,4 @@
 fm1mix-faders 1
 FM-106 - effets et bend
-84:1:0:0|85:1:0:0|86:1:0:0|21:1:0:0|22:1:0:0|23:1:0:0|87:1:0:0|88:1:0:0
+84:1:0:0:TAPE|85:1:0:0:RATE|86:1:0:0:CHAR|21:1:0:0:REV|22:1:0:0:DECAY|23:1:0:0:SHIMR|87:1:0:0:B.DCO|88:1:0:0:B.VCF
 source: FM-106 (PatttF), online manual section 11 (patttf.github.io/fm-106/manual.html#midi-cc-reference), 45-parameter default CC table (changeable by MIDI Learn); channel 1 assumed: TAPE MIX 84, RATE 85, CHAR 86, REV MIX 21, DECAY 22, SHIMMER 23, BEND DCO 87, BEND VCF 88

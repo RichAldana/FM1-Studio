@@ -24,6 +24,19 @@ fun checkFaders() {
     check(back != null && back.first == "Mon panneau" && back.second == Faders.encode(), "a profile written and read back")
     check(Faders.parseProfile("hello") == null && Faders.parseProfile("fm1mix-faders 1\nx\n1:2:3:4\n") == null, "a file that is not a profile is refused")
     check(Faders.fileName("Mon panneau / live!") == "Mon-panneau---live.txt".replace("---", "---") && Faders.fileName("   ") == "faders.txt", "a file name from a name: ${Faders.fileName("Mon panneau / live!")}")
+    // 0.54: a name over a fader
+    Faders.decode("")
+    Faders.list[0].cc = 74; Faders.list[0].label = "CUTOFF"; Faders.list[2].cc = 5
+    val named = Faders.encode()
+    check(named.startsWith("74:1:0:0:CUTOFF|") && named.split("|")[2] == "5:1:0:0", "a name is written as a fifth field, only when there is one: $named")
+    Faders.decode(named)
+    check(Faders.list[0].label == "CUTOFF" && Faders.list[0].title() == "CUTOFF" && Faders.list[2].title() == "CC 5" && Faders.list[1].title() == "—", "read back: the name, or CC n, or a dash")
+    check(Faders.cleanLabel("  cutoff-long ") == "CUTOFF" && Faders.cleanLabel("a:b|c") == "ABC" && Faders.cleanLabel("é!?") == "" && Faders.cleanLabel(null) == "", "a name is capitals, at most ${Faders.LABEL_MAX}, no separators")
+    Faders.decode("21:1:0:0|7:2:64:0:atk|-1:1:0:0|-1:1:0:0|-1:1:0:0|-1:1:0:0|-1:1:0:0|-1:1:0:0")
+    check(Faders.list[0].label == "" && Faders.list[1].label == "ATK" && Faders.list[1].cc == 7 && Faders.list[1].ch == 2, "an old line (no names) reads as before; a lower-case name is put in capitals")
+    check(Faders.stripLabels(named) == named.split("|").joinToString("|") { it.split(":").take(4).joinToString(":") } && Faders.hasLabels(named) && !Faders.hasLabels(Faders.stripLabels(named)), "stripLabels / hasLabels")
+    val c = Faders.list[1].copy()
+    check(c.label == "ATK" && c.cc == 7, "copy keeps the name")
 }
 
 /** the faders profiles that come with the app (assets/fader-profiles) are all well formed, and no name or file clashes */
