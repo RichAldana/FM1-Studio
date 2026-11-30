@@ -402,10 +402,18 @@ pub extern "system" fn Java_app_fm1mix_Native_recStart(
         if let Some(old) = g.take() {
             let _ = old.stop();
         }
-        *g = Some(Recorder::start(files, q)?.arm(arm != 0, bars.max(0) as u32));
+        let trig = crate::recorder::ARM_TRIGGER.load(std::sync::atomic::Ordering::Relaxed);
+        *g = Some(Recorder::start(files, q)?.arm(arm != 0, bars.max(0) as u32).trigger(trig));
         Ok(())
     })();
     jstr(&mut env, &msg.err().unwrap_or_default())
+}
+
+/// What triggers an armed recording from the next one on: 0 the bar if something moves, else the mix's first note;
+/// 1 the bar; 2 the mix, 3 the emulated FM-1, 4 the real one, 5 the loops, 6 the radio (their first note).
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_recTrigger(_e: JNIEnv, _c: JClass, mode: jint) {
+    crate::recorder::ARM_TRIGGER.store(mode.clamp(0, 6) as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Stop the recording: what is queued is written, the WAV headers completed. Returns "" or an error.
@@ -454,11 +462,12 @@ pub extern "system" fn Java_app_fm1mix_Native_setLimiter(_e: JNIEnv, _c: JClass,
     crate::dsp::LIMIT.store(on != 0, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// An EQ's three bands in dB (-12 .. 12): source 0 the emulated FM-1, 1 the real one, 2 the master, 3 the loops.
+/// An EQ's three bands in dB (-12 .. 12): source 0 the emulated FM-1, 1 the real one, 2 the master, 3 the loops' strip,
+/// 4 to 7 each loop on its own.
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_setEq(_e: JNIEnv, _c: JClass, source: jint, low: jfloat, mid: jfloat, high: jfloat) {
     use crate::dsp::{set_f, EQ_DB};
-    if (0..4).contains(&source) {
+    if (0..8).contains(&source) {
         let k = 3 * source as usize;
         set_f(&EQ_DB[k], low.clamp(-12.0, 12.0));
         set_f(&EQ_DB[k + 1], mid.clamp(-12.0, 12.0));
@@ -617,7 +626,7 @@ pub extern "system" fn Java_app_fm1mix_Native_loopSet(
     level_db: jfloat, stop: jint, gain: jfloat, after_min: jint, after_max: jint, atk_ms: jfloat, dec_ms: jfloat, sus: jfloat, rel_ms: jfloat, sync: jint, pan: jfloat,
 ) {
     crate::loops::set(slot.max(0) as usize, crate::loops::Settings {
-        dir: dir.clamp(0, 4) as u8, once: once != 0, trig: trig.clamp(0, 5) as u8, quant: quant.clamp(1, 64) as u32,
+        dir: dir.clamp(0, 4) as u8, once: once != 0, trig: trig.clamp(0, 6) as u8, quant: quant.clamp(1, 64) as u32,
         note: note.clamp(-1, 127), after: after.clamp(0, 3) as usize, level_db: level_db.clamp(-60.0, 0.0),
         stop: stop.clamp(0, 2) as u8, gain: gain.clamp(0.0, 2.0),
         after_min: after_min.clamp(1, 16) as u32, after_max: after_max.clamp(1, 16) as u32,

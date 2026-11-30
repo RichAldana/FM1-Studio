@@ -530,6 +530,16 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 - Sur le FM-1 : le firmware démarre (le départ doit durer environ une seconde), PANEL MIDI (GLO + FX une seconde), les voyants, MASTER, USB PLAY (liste de la section 0.29.2).
 - Menu AUDIO du Skiff-Remote 2.7.2-pm1 : **USB PLAY est là** (OFF, 25 à 100 %) ; **plus de SYNC OUT / PPQN / INVERT** (retirés pour que le firmware tienne). Tester le son du téléphone par USB dans le casque du FM-1.
 
+## 0.54.4 : « En même temps qu'une autre boucle », départ de l'enregistrement armé
+- Boucle B : Réglages › Départ › « En même temps qu'une autre boucle », choisir la boucle A. B armée (en attente) ; A part (au toucher, à l'horloge, sur une note…) : B part à l'instant même. Chaîne : C avec B, B avec A : les trois partent ensemble. Le résumé de la ligne dit « Avec la boucle 1 » ; le badge de la case dit « AVEC B1 ». Rouvrir l'app : le réglage est gardé.
+- Enregistreur : 4e pastille « DÉPART » (auto, la mesure, note du mix / émulé / FM-1 / boucles / radio). Armer (●), choisir « note de la radio » : l'enregistrement ne part pas au son du mix, mais quand la radio joue. Pareil pour les autres sources. « Automatique » : comme avant. Le choix est refusé pendant une prise. Vérifier que les 4 pastilles tiennent sur ton écran (texte coupé ?).
+
+## 0.54.3 : release en fin de passage, EQ par boucle, voyants des pads
+- Boucle « Une seule fois » ou arrêt « À la fin du passage », avec un Relâchement de 500 ms (écran du passage, point R) : le son descend en douceur pendant les 500 dernières millisecondes de la passe au lieu de s'arrêter net. À 5 ms (défaut) : comme avant. Arrêt « tout de suite » ou « au même pas » : la release joue déjà après l'arrêt.
+- Boucle très courte avec une longue release : la descente ne dépasse jamais la moitié de la passe.
+- EQ par boucle : feuille de la boucle › Son › Égaliseur : 3 bandes ±12 dB (grave 150 Hz, médium 1 kHz, aigu 6 kHz), « Remettre à plat ». S'entend tout de suite sur la boucle qui joue ; chaque boucle garde le sien (rouvrir l'app, projet). L'EQ du mixeur des boucles reste en plus.
+- Pads : une touche dont le voyant est allumé par le firmware (pas actif du séquenceur) reste éclairée sur le pad ; la touche ne s'enfonce que sous le doigt. Les noires n'ont plus aucun texte. Vérifier avec un firmware à séquenceur (pas actifs) et sur la page Clavier.
+
 ## 0.54.2 : pads : 16 blanches + bande des 11 noires
 - Bandeau Pads : en haut une bande de 11 petites touches grises (groupées 5 + 6) avec leur note écrite dessus (F♯ G♯ A♯ C♯ D♯ F♯ G♯ A♯ C♯ D♯ F♯) ; dessous, deux rangées de 8 grandes touches numérotées 1 à 16, le numéro écrit sur la touche.
 - Pad 1 = fa grave du clavier ; pad 16 = sol aigu ; chaque pad joue la même touche blanche que sur le clavier. Chaque pad de la bande du haut joue la touche noire correspondante. Comparer avec la page Clavier.

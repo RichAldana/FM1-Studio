@@ -35,7 +35,9 @@ pub const EQ_EXT: usize = 1;
 pub const EQ_MASTER: usize = 2;
 /// the loop player's strip (loops.rs)
 pub const EQ_LOOP: usize = 3;
-pub static EQ_DB: [AtomicU32; 12] = [const { AtomicU32::new(0) }; 12];
+/// each loop slot's own EQ: sources EQ_SLOT0 .. EQ_SLOT0 + 3 (before the slots are summed into the loops' strip)
+pub const EQ_SLOT0: usize = 4;
+pub static EQ_DB: [AtomicU32; 24] = [const { AtomicU32::new(0) }; 24];
 /// the bands: a low shelf, a bell, a high shelf (Hz), and the bell's Q
 pub const EQ_FREQ: [f32; 3] = [150.0, 1000.0, 6000.0];
 const EQ_Q: f32 = 0.7;

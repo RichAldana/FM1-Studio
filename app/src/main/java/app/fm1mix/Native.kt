@@ -116,6 +116,7 @@ object Native {
 
     // recording to WAV (native/src/recorder.rs, Recorder.kt)
     /** Record into [fdA] (the mix, or the emulated FM-1 when [fdB] >= 0) and [fdB] (the real FM-1). "" or an error. */
+    external fun recTrigger(mode: Int)
     external fun recStart(fds: IntArray, sources: IntArray, bits: Int, rate: Int, channels: Int, arm: Int, bars: Int): String
     /** "" or an error */
     external fun recStop(): String
@@ -149,7 +150,7 @@ object Native {
     /** A sound into [slot]: [data] interleaved by [channels] at [rate], cut at 30 s. Its length (s), or -1. */
     external fun loopLoad(slot: Int, data: FloatArray, channels: Int, rate: Int): Float
     external fun loopClear(slot: Int)
-    /** dir 0 forward 1 reverse 2 ping-pong; trig 0 clock 1 touch 2 note 3 Start 4 after a slot 5 level; stop 0 now 1 bar 2 end */
+    /** dir 0 forward 1 reverse 2 ping-pong; trig 0 clock 1 touch 2 note 3 Start 4 after a slot 5 level 6 together with a slot; stop 0 now 1 bar 2 end */
     external fun loopSet(slot: Int, dir: Int, once: Boolean, trig: Int, quant: Int, note: Int, after: Int, levelDb: Float, stop: Int, gain: Float,
                          afterMin: Int, afterMax: Int, atkMs: Float, decMs: Float, sus: Float, relMs: Float, sync: Int, pan: Float)
     /** who keeps time (native/src/clock.rs): master 0 auto, 1 the plugged FM-1, 2 the emulated one; emuMode 0 the app's

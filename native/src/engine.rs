@@ -462,7 +462,7 @@ pub struct Shared {
     ext_reader: Mutex<crate::dsp::DriftReader>,
     limiter: Mutex<crate::dsp::Limiter>,
     /// the EQs: the emulated FM-1, the real one, the master of what plays, the master of what is recorded, the loops
-    eq: Mutex<[crate::dsp::Eq3; 5]>,
+    eq: Mutex<[crate::dsp::Eq3; 9]>,
     /// peaks of what plays (before the limiter) and of what is recorded, as the other peaks
     peak_out: AtomicU32,
     peak_rec: AtomicU32,
@@ -512,7 +512,7 @@ impl Shared {
             ext_relearn: AtomicBool::new(false),
             ext_reader: Mutex::new(crate::dsp::DriftReader::default()),
             limiter: Mutex::new(crate::dsp::Limiter::default()),
-            eq: Mutex::new([crate::dsp::Eq3::default(); 5]),
+            eq: Mutex::new([crate::dsp::Eq3::default(); 9]),
             peak_out: AtomicU32::new(0),
             peak_rec: AtomicU32::new(0),
             peak_loop: AtomicU32::new(0),
@@ -760,7 +760,12 @@ impl Engine {
             laps.lap(crate::perf::FX0 + 2);
             for k in 0..crate::loops::SLOTS { bank.process(3 + k, &mut parts[k * n2..(k + 1) * n2]); laps.lap(crate::perf::FX0 + 3 + k); }
         }
-        // the loops' strip: their sum through its EQ, at its volume and the master's
+        // each loop's own EQ (off while its three gains are 0), then the loops' strip: their sum through its EQ, at its
+        // volume and the master's
+        for k in 0..crate::loops::SLOTS {
+            eq[5 + k].set(eq_db(crate::dsp::EQ_SLOT0 + k));
+            eq[5 + k].process(&mut parts[k * n2..(k + 1) * n2]);
+        }
         let mut lp = vec![0f32; n2];
         for p in 0..crate::loops::PARTS {
             for k in 0..n2 { lp[k] += parts[p * n2 + k]; }

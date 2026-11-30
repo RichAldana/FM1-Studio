@@ -11,7 +11,7 @@ import android.view.View
 /**
  * The recorder, bare: a chrono, the wave of what is recorded drawing itself as it comes (the peaks of the recorded
  * mix, 30 a second, red where it would clip), and one big button. After a take: "Découper" opens it in the slicer.
- * Under the chrono, up to three pastilles (SOURCES, FICHIERS, RADIO): what is recorded, the files' format, the web radio;
+ * Under the chrono, up to four pastilles (SOURCES, DÉPART, FICHIERS, RADIO): what is recorded, what starts an armed take, the files' format, the web radio;
  * a tap opens the activity's sheet for it ([onPastille]).
  */
 class RecorderView(ctx: Context) : View(ctx) {

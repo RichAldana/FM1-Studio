@@ -289,6 +289,18 @@ pub enum Gate {
 /// The first note: the mix over this (dB of full scale) after a stretch of quiet.
 pub const NOTE_DB: f32 = -50.0;
 
+/// What triggers an armed recording (`Recorder::trigger`): the bar when something moves, else the mix's first note
+/// (as it always was), only the bar, or the first note of one source.
+pub const TRIG_AUTO: u8 = 0;
+pub const TRIG_BAR: u8 = 1;
+pub const TRIG_MIX: u8 = 2;
+pub const TRIG_EMU: u8 = 3;
+pub const TRIG_EXT: u8 = 4;
+pub const TRIG_LOOPS: u8 = 5;
+pub const TRIG_RADIO: u8 = 6;
+/// the trigger the next recording takes (set by the app before it starts one)
+pub static ARM_TRIGGER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 pub struct Recorder {
     tx: Option<SyncSender<Block>>,
     thread: Option<JoinHandle<Result<u64, String>>>,
@@ -296,6 +308,8 @@ pub struct Recorder {
     gate: std::cell::Cell<Gate>,
     /// frames taken since the start
     taken: std::cell::Cell<u64>,
+    /// what ends the wait of an armed recording (TRIG_*)
+    trig: std::cell::Cell<u8>,
 }
 
 impl Recorder {
@@ -345,7 +359,8 @@ impl Recorder {
             })
             .map_err(|e| e.to_string())?;
         Ok(Recorder { tx: Some(tx), thread: Some(thread), stats: Arc::new(Stats::default()),
-            gate: std::cell::Cell::new(Gate::Running { end_beat: f64::INFINITY, max_frames: u64::MAX }), taken: std::cell::Cell::new(0) })
+            gate: std::cell::Cell::new(Gate::Running { end_beat: f64::INFINITY, max_frames: u64::MAX }), taken: std::cell::Cell::new(0),
+            trig: std::cell::Cell::new(TRIG_AUTO) })
     }
 
     /// Armed (`arm`) and for `bars` bars (0: no limit), or running from the first block.
@@ -359,6 +374,9 @@ impl Recorder {
         }
         self
     }
+
+    /// What ends the wait of an armed recording (TRIG_*).
+    pub fn trigger(self, t: u8) -> Recorder { self.trig.set(t); self }
 
     /// 0 recording, 1 armed and waiting, 2 its length reached
     pub fn phase(&self) -> i64 {
@@ -403,11 +421,16 @@ impl Recorder {
             Gate::Done => return,
             Gate::Waiting { bars } => {
                 let nf = n / 2;
-                let start = if moving && bpf > 0.0 {
-                    bar_start(b0, bpf, nf)
-                } else {
-                    let t = 32768.0 * 10f32.powf(NOTE_DB / 20.0);
-                    (0..nf).find(|&k| mix[2 * k].abs().max(mix[2 * k + 1].abs()) > t)
+                let t = 32768.0 * 10f32.powf(NOTE_DB / 20.0);
+                let over = |v: &[f32], k: usize| v.get(2 * k).map_or(false, |x| x.abs() > t) || v.get(2 * k + 1).map_or(false, |x| x.abs() > t);
+                let start = match self.trig.get() {
+                    TRIG_BAR => if moving && bpf > 0.0 { bar_start(b0, bpf, nf) } else { None },
+                    TRIG_MIX => (0..nf).find(|&k| over(&mix, k)),
+                    TRIG_EMU => (0..nf).find(|&k| emu[2 * k].abs() as f32 > t || emu[2 * k + 1].abs() as f32 > t),
+                    TRIG_EXT => (0..nf).find(|&k| ext[2 * k].abs() as f32 > t || ext[2 * k + 1].abs() as f32 > t),
+                    TRIG_LOOPS => (0..nf).find(|&k| over(&loops, k)),
+                    TRIG_RADIO => (0..nf).find(|&k| over(&radio, k)),
+                    _ => if moving && bpf > 0.0 { bar_start(b0, bpf, nf) } else { (0..nf).find(|&k| over(&mix, k)) },
                 };
                 let Some(o) = start else { return };
                 from = o * 2;
@@ -819,6 +842,21 @@ mod tests {
         assert!((frames as i64 - 3 * 88_200).abs() <= 2, "{frames}");
         let frames = gated(false, 0, 10, 100, 0.5);
         assert_eq!(frames, 90 * 4410);
+    }
+
+    #[test]
+    fn armed_on_a_source_it_starts_on_that_sources_first_note_only() {
+        let p = tmp("trig.wav");
+        let r = Recorder::start(vec![(open_rw(&p), Source::Mix)], Quality::CD).unwrap().arm(true, 0).trigger(TRIG_RADIO);
+        let bpf = 2.0 / 44_100.0;
+        // the mix is loud but the radio is silent for 10 blocks, then loud
+        for k in 0..30 {
+            let radio = if k >= 10 { vec![8000.0; 8820] } else { vec![0.0; 8820] };
+            r.feed_gated_l(&vec![0; 8820], &vec![0; 8820], Vec::new(), radio, vec![8000.0; 8820], (k as f64 * 4410.0 * bpf, bpf), false);
+            if k < 10 { assert_eq!(r.phase(), 1, "block {k}"); }
+        }
+        assert_eq!(r.phase(), 0);
+        assert_eq!(r.stop().unwrap(), 20 * 4410);
     }
 
     #[test]

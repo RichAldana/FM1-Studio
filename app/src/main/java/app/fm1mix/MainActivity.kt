@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.54.2"
+const val APP_VERSION = "0.54.4"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -400,6 +400,7 @@ class MainActivity : ComponentActivity() {
             onMute = { s, off -> setMuted(s, off) }
         }
         loadEffects()
+        Native.recTrigger(prefs.getInt("recTrig", 0))
         Native.fxAllow(ifOn("fx")); Native.loopsAllow(ifOn("loops"))
         loopsView = LoopsView(this, loopBank).apply {
             onPick = { i -> chooseLoopFile(i) }
@@ -986,7 +987,7 @@ class MainActivity : ComponentActivity() {
             Native.lcd(px)
             Native.leds(leds)
             panel.update(px, leds)
-            keysPanel.update(px, leds)
+            keysPanel.update(px, leds); padsView.leds(leds)
             // the peaks of this frame: the mixer's meters, the recorder's wave, the status line's
             Native.meters(m4)
             // (played on the FM-1, its sound does not go through the phone's output: the master shows what is heard
@@ -1259,6 +1260,10 @@ class MainActivity : ComponentActivity() {
                 s.afterMax = it; if (s.afterMin > it) s.afterMin = it; loopBank.apply(i)
             }
         }
+        choice(tr("En même temps qu'une autre boucle", "Together with another loop"),
+            tr("Armée, elle part à l'instant où l'autre part (au toucher, à l'horloge, à une note…)", "Armed, it starts the instant the other one starts (on touch, on the clock, on a note…)"), s.trig == 6) { s.trig = 6; loopBank.apply(i); sh.refresh() }
+        if (s.trig == 6) for (o in 0 until 4) if (o != i) choice(tr("Avec la boucle ${o + 1}", "With loop ${o + 1}") + (loopBank.slots[o].label.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
+            null, s.after == o) { s.after = o; loopBank.apply(i); sh.refresh() }
         choice(tr("Sur le son du FM-1 (seuil)", "On the FM-1's sound (level)"), tr("Armée, elle part quand le son du FM-1 passe le seuil, après un moment de calme", "Armed, it starts when the FM-1's sound goes over the level, after a quiet moment"), s.trig == 5) { s.trig = 5; loopBank.apply(i); sh.refresh() }
         if (s.trig == 5) slider(tr("Seuil", "Level"), s.levelDb, -60, -6, { "$it dB" }) { s.levelDb = it; loopBank.apply(i) }
     }
@@ -1296,6 +1301,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** a loop's own three-band EQ (before the loops' strip, which has its own in the mixer) */
+    private fun Sheet.Page.loopEqPage(i: Int, sh: Sheet) {
+        val s = loopBank.slots[i]
+        val db = { v: Int -> if (v > 0) "+$v dB" else "$v dB" }
+        group(tr("Trois bandes", "Three bands"))
+        slider(tr("Grave (150 Hz)", "Low (150 Hz)"), s.eqLo, -12, 12, db) { s.eqLo = it; loopBank.applyEq(i) }
+        slider(tr("Médium (1 kHz)", "Mid (1 kHz)"), s.eqMid, -12, 12, db) { s.eqMid = it; loopBank.applyEq(i) }
+        slider(tr("Aigu (6 kHz)", "High (6 kHz)"), s.eqHi, -12, 12, db) { s.eqHi = it; loopBank.applyEq(i) }
+        group()
+        action(tr("Remettre à plat", "Reset to flat")) { s.eqLo = 0; s.eqMid = 0; s.eqHi = 0; loopBank.applyEq(i); sh.refresh() }
+        note(tr("Chaque boucle a son EQ, avant le mixeur des boucles (qui garde le sien, Réglages › Mixeur et EQ). À plat, il ne coûte rien.",
+            "Each loop has its own EQ, before the loops' mixer strip (which keeps its own, Settings › Mixer and EQ). Flat, it costs nothing."))
+    }
+
     /** the start, in a few words (the summary of its row) */
     private fun startSummary(s: LoopBank.Slot): String = when (s.trig) {
         0 -> tr("Au prochain ", "On the next ") + LoopBank.quantName(s.quant)
@@ -1303,6 +1322,7 @@ class MainActivity : ComponentActivity() {
         2 -> tr("Note MIDI ", "MIDI note ") + if (s.note >= 0) PanelView.noteName(s.note) else tr("(toutes)", "(any)")
         3 -> tr("Au Start du FM-1", "On the FM-1's Start")
         4 -> tr("Après la boucle ${s.after + 1}", "After loop ${s.after + 1}")
+        6 -> tr("Avec la boucle ${s.after + 1}", "With loop ${s.after + 1}")
         else -> tr("Sur le son du FM-1", "On the FM-1's sound")
     }
 
@@ -1358,6 +1378,8 @@ class MainActivity : ComponentActivity() {
                 sh.push(tr("Hauteur et tempo", "Pitch and tempo")) { loopPitchGroups(i, sh) } }
             group(tr("Son", "Sound"))
             slider(tr("Volume", "Volume"), s.volPct, 0, 150, { "$it %" }) { s.volPct = it; loopBank.apply(i) }
+            nav(tr("Égaliseur", "Equalizer"), if (s.eqLo == 0 && s.eqMid == 0 && s.eqHi == 0) tr("à plat", "flat") else "${s.eqLo} / ${s.eqMid} / ${s.eqHi} dB") {
+                sh.push(tr("Égaliseur de la boucle ${i + 1}", "Loop ${i + 1} equalizer")) { loopEqPage(i, sh) } }
             if (s.uri != null) {
                 group()
                 action(tr("Vider la case", "Empty the slot"), danger = true) {
@@ -1926,6 +1948,7 @@ class MainActivity : ComponentActivity() {
         val l = ArrayList<RecorderView.Pastille>()
         val src = Recorder.listOf(recorder.sources)
         l += RecorderView.Pastille(0, tr("SOURCES", "SOURCES"), if (src == listOf(Recorder.SRC_MIX)) tr("le mix", "the mix") else src.joinToString(" + ") { Recorder.sourceName(it) }, src != listOf(Recorder.SRC_MIX))
+        l += RecorderView.Pastille(3, tr("DÉPART", "START"), recTriggerName(prefs.getInt("recTrig", 0)), prefs.getInt("recTrig", 0) != 0)
         l += RecorderView.Pastille(1, tr("FICHIERS", "FILES"), recFormat())
         if (ifOn("radio")) {
             val playing = radio.state == RadioPlayer.PLAYING
@@ -1945,6 +1968,29 @@ class MainActivity : ComponentActivity() {
         recView.info = recInfo()
     }
 
+    /** what starts an armed recording, in a word (the pastille's second line) */
+    private fun recTriggerName(m: Int) = when (m) {
+        1 -> tr("la mesure", "the bar"); 2 -> tr("note du mix", "mix note"); 3 -> tr("note émulé", "emulated note")
+        4 -> tr("note FM-1", "FM-1 note"); 5 -> tr("note boucles", "loops note"); 6 -> tr("note radio", "radio note")
+        else -> tr("auto", "auto")
+    }
+
+    /** the page of what starts an armed recording */
+    private fun Sheet.Page.recTriggerPage() {
+        val now = prefs.getInt("recTrig", 0)
+        group(tr("Quand l'enregistrement armé démarre", "When an armed recording starts"))
+        val l = arrayListOf(
+            Triple(0, tr("Automatique", "Automatic"), tr("La mesure si une horloge ou une boucle joue, sinon la première note du mix", "The bar if a clock or a loop plays, else the mix's first note")),
+            Triple(1, tr("La mesure", "The bar"), tr("Attend la prochaine mesure, quand une horloge ou une boucle bouge", "Waits for the next bar, once a clock or a loop moves")),
+            Triple(2, tr("Une note du mix", "A note of the mix"), tr("Dès que le mix sonne", "As soon as the mix sounds")),
+            Triple(3, tr("Une note de l'émulé", "A note of the emulated FM-1"), tr("Dès que l'émulé sonne, le reste n'y change rien", "As soon as the emulated one sounds, whatever the rest does")),
+            Triple(4, tr("Une note du FM-1", "A note of the FM-1"), tr("Dès que le FM-1 branché sonne", "As soon as the plugged FM-1 sounds")),
+            Triple(5, tr("Une note des boucles", "A note of the loops"), tr("Dès qu'une boucle joue", "As soon as a loop plays")))
+        if (ifOn("radio")) l += Triple(6, tr("Une note de la radio", "A note of the radio"), tr("Dès que la radio web sonne", "As soon as the web radio sounds"))
+        for ((m, t, sub) in l) choice(t, sub, now == m) { prefs.edit().putInt("recTrig", m).apply(); Native.recTrigger(m) }
+        note(tr("Ne sert que si l'enregistrement est armé (●). La note est lue avant le volume du mixeur.", "Only when the recording is armed (●). The note is read before the mixer's volume."))
+    }
+
     /** a pastille of the recorder: its sheet (the sources and the format are not changed while a take runs) */
     private fun recPastille(id: Int) {
         if (id != 2 && recorder.recording) { notify(tr("Pas pendant un enregistrement : arrête-le d'abord.", "Not during a recording: stop it first.")); return }
@@ -1956,6 +2002,7 @@ class MainActivity : ComponentActivity() {
                 recFormatPage()
                 note(tr("Les fichiers vont dans Musique/${Recorder.FOLDER}.", "The files go to Music/${Recorder.FOLDER}."))
             }
+            3 -> sh.show(tr("Départ de l'enregistrement", "Recording start")) { recTriggerPage() }
             else -> sh.show(tr("Radio web", "Web radio")) { radioPage() }
         }
     }

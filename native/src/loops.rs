@@ -46,6 +46,8 @@ pub const TRIG_NOTE: u8 = 2;
 pub const TRIG_START: u8 = 3;
 pub const TRIG_AFTER: u8 = 4;
 pub const TRIG_LEVEL: u8 = 5;
+/// starts together with another slot: the moment that slot begins (`after` names it)
+pub const TRIG_WITH: u8 = 6;
 
 /// whose clock and transport a slot follows: the app's master (clock.rs), the plugged FM-1, the emulated FM-1
 pub const SYNC_MASTER: u8 = 0;
@@ -65,7 +67,7 @@ pub struct Settings {
     pub quant: u32,
     /// the note (TRIG_NOTE), -1 any
     pub note: i32,
-    /// the slot whose pass ends start this one (TRIG_AFTER)
+    /// the slot whose pass ends start this one (TRIG_AFTER), or whose start starts this one (TRIG_WITH)
     pub after: usize,
     /// TRIG_LEVEL, dBFS
     pub level_db: f32,
@@ -141,7 +143,7 @@ impl Slot {
                rng: 0x9E37_79B9 }
     }
 
-    fn event_driven(&self) -> bool { matches!(self.s.trig, TRIG_NOTE | TRIG_START | TRIG_AFTER | TRIG_LEVEL) }
+    fn event_driven(&self) -> bool { matches!(self.s.trig, TRIG_NOTE | TRIG_START | TRIG_AFTER | TRIG_LEVEL | TRIG_WITH) }
 
     fn begin(&mut self) {
         if self.buf.is_none() { return; }
@@ -227,6 +229,21 @@ impl Slot {
         self.state = if rearm && self.event_driven() { State::Armed } else { State::Ready };
     }
 
+    /// The fade of the release over the end of the last pass (1: none yet): the frames left in the pass against the
+    /// release's length, for a play that ends with its pass.
+    fn pass_taper(&self, n: i64) -> f32 {
+        if !(self.s.once || self.stop_at_end) || self.out { return 1.0; }
+        let rel = ((self.s.rel_ms.max(0.05) * 0.001 * SR as f32) as i64).clamp(1, (n / 2).max(1));   // (at most the half of the pass)
+        let left = if self.sliced() {
+            self.sl_left + (SLICES - 1 - self.played).max(0) * self.sl_len
+        } else { match self.s.dir {
+            DIR_REVERSE => self.pos + 1,
+            DIR_PINGPONG => if self.step < 0 { self.pos + 1 } else { i64::MAX },
+            _ => n - self.pos,
+        } };
+        if left >= rel { 1.0 } else { (left.max(0) as f32 / rel as f32).clamp(0.0, 1.0) }
+    }
+
     /// Play frames `from..to` into `out` (stereo, the 16-bit scale). Returns the frame after the end of a pass, if
     /// one ended here (the slots that follow this one start there).
     fn render(&mut self, out: &mut [f32], from: usize, to: usize) -> Option<usize> {
@@ -261,7 +278,9 @@ impl Slot {
                 let into = self.sl_cur - self.sl_left;
                 (into.min(self.sl_left - 1).max(0) as f32 / 64.0).min(1.0)
             } else { 1.0 };
-            let a = g * self.env * edge;
+            // a loop that ends with its pass (once, or "stop at the end of the pass") lets its release play out over
+            // the last [rel_ms] of that pass, so it does not end on a cut
+            let a = g * self.env * edge * self.pass_taper(n);
             out[2 * k] += buf[2 * i] as f32 * a * pl;
             out[2 * k + 1] += buf[2 * i + 1] as f32 * a * pr;
             self.pos += self.step;
@@ -335,6 +354,8 @@ pub const SRC_MAX_SECONDS: f64 = 600.0;
 
 // events from the MIDI thread, taken by the audio thread (no lock on the way)
 static NOTE_HIT: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
+/// a slot began on a touch (tap): the slots set to start with it do so in the next block
+static TOUCH_BEGAN: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
 static NOTE_OF: [AtomicI32; SLOTS] = [const { AtomicI32::new(-1) }; SLOTS];
 static START_HIT: AtomicBool = AtomicBool::new(false);
 static STOP_HIT: AtomicBool = AtomicBool::new(false);
@@ -589,7 +610,7 @@ pub fn tap(i: usize) {
     match s.state {
         State::Empty => {}
         State::Ready => match s.s.trig {
-            TRIG_TOUCH => s.begin(),
+            TRIG_TOUCH => { s.begin(); TOUCH_BEGAN[i].store(true, Relaxed); }
             // nothing plays and no MIDI clock: the internal clock starts with it, the bar from here
             TRIG_CLOCK if !midi && !any_playing => { s.begin(); restart_clock = true; }
             _ => { s.state = State::Armed; s.quiet = 0; }
@@ -737,6 +758,8 @@ pub fn process_split(parts: &mut [f32], n2: usize, ext: &[f32], ext_late_frames:
         (0..n.min(ext.len() / 2)).find(|&k| ext[2 * k].abs().max(ext[2 * k + 1].abs()) > t)
     };
     let mut ends: [Option<usize>; SLOTS] = [None; SLOTS];
+    // where each slot began in this block (the slots set to start with another one follow it)
+    let mut begun: [Option<usize>; SLOTS] = std::array::from_fn(|i| if TOUCH_BEGAN[i].swap(false, Relaxed) { Some(0) } else { None });
     for i in 0..SLOTS {
         let note_hit = NOTE_HIT[i].swap(false, Relaxed);
         let Src { bpf, b0, start: start_hit, .. } = src[i];
@@ -770,6 +793,7 @@ pub fn process_split(parts: &mut [f32], n2: usize, ext: &[f32], ext_late_frames:
             // (a retrigger while it plays: what played so far in the block stays)
             if s.state == State::Playing { ends[i] = s.render(out, 0, o).or(ends[i]); }
             s.begin();
+            begun[i] = Some(o);
             from = o;
         }
         match stop_at {
@@ -795,9 +819,26 @@ pub fn process_split(parts: &mut [f32], n2: usize, ext: &[f32], ext_late_frames:
             s.plays += 1;
             if s.plays >= s.plays_target {
                 s.begin();
+                begun[i] = Some(o.min(n));
                 s.render(&mut parts[i * n2..(i + 1) * n2], o.min(n), n);
             }
         }
+    }
+    // the slots that start together with another one (one that began above, or one of these: a chain, at most SLOTS deep)
+    for _ in 0..SLOTS {
+        let mut any = false;
+        for i in 0..SLOTS {
+            let s = &g.slots[i];
+            if s.state != State::Armed || s.s.trig != TRIG_WITH || s.s.after == i || s.buf.is_none() { continue; }
+            if let Some(o) = begun[s.s.after] {
+                let s = &mut g.slots[i];
+                s.begin();
+                begun[i] = Some(o);
+                s.render(&mut parts[i * n2..(i + 1) * n2], o, n);
+                any = true;
+            }
+        }
+        if !any { break; }
     }
     g.beat += ibpf * n as f64;
     publish(&g);
@@ -1026,7 +1067,7 @@ pub(crate) fn reset_for_test() {
     for s in g.slots.iter_mut() { *s = Slot::new(); }
     *TEST_EMU.lock().unwrap_or_else(|p| p.into_inner()) = (false, None, (false, false, false));
     g.beat = 0.0;
-    for i in 0..SLOTS { NOTE_OF[i].store(-1, Relaxed); NOTE_HIT[i].store(false, Relaxed); }
+    for i in 0..SLOTS { NOTE_OF[i].store(-1, Relaxed); NOTE_HIT[i].store(false, Relaxed); TOUCH_BEGAN[i].store(false, Relaxed); }
     START_HIT.store(false, Relaxed);
     STOP_HIT.store(false, Relaxed);
     CONT_HIT.store(false, Relaxed);
@@ -1329,6 +1370,41 @@ mod tests {
         assert!(o[2 * 400] > 100.0 && o[2 * 400] < 450.0, "going down: {}", o[2 * 400]);
         assert_eq!(o[2 * 1100], 0.0, "silent after the release");
         assert_eq!(state(0), State::Ready as i32 as f32);
+    }
+
+    #[test]
+    fn a_slot_set_to_start_with_another_starts_when_it_does() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        load(0, &flat(4410), 2, 44100).unwrap();
+        load(1, &flat(4410), 2, 44100).unwrap();
+        load(2, &flat(4410), 2, 44100).unwrap();
+        set(0, Settings { trig: TRIG_TOUCH, ..Default::default() });
+        set(1, Settings { trig: TRIG_WITH, after: 0, ..Default::default() });
+        set(2, Settings { trig: TRIG_WITH, after: 1, ..Default::default() });      // a chain: with the one that is with 0
+        tap(1); tap(2);
+        let _ = run(500);
+        assert_eq!(state(1), State::Armed as i32 as f32);
+        assert_eq!(state(2), State::Armed as i32 as f32);
+        tap(0);                                         // 0 begins on a touch: 1 and 2 begin with it
+        let _ = run(100);
+        assert_eq!(state(0), State::Playing as i32 as f32);
+        assert_eq!(state(1), State::Playing as i32 as f32);
+        assert_eq!(state(2), State::Playing as i32 as f32);
+    }
+
+    #[test]
+    fn a_loop_that_ends_with_its_pass_releases_over_its_last_milliseconds() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        load(0, &flat(4410), 2, 44100).unwrap();
+        // once, with a 20 ms release (882 frames): full until the last 882 frames, then down to nothing
+        set(0, Settings { trig: TRIG_TOUCH, once: true, atk_ms: 1.0, rel_ms: 20.0, ..Default::default() });
+        tap(0);
+        let o = run(4410);
+        assert!((o[2 * 2000] - 1000.0).abs() < 5.0, "full in the middle: {}", o[2 * 2000]);
+        assert!(o[2 * 4000] > 100.0 && o[2 * 4000] < 900.0, "going down at the end: {}", o[2 * 4000]);
+        assert!(o[2 * 4400].abs() < 50.0, "nearly nothing on the last frames: {}", o[2 * 4400]);
     }
 
     #[test]

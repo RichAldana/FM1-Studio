@@ -1206,3 +1206,10 @@ Le détail de chaque sujet, regroupé par thème (les mêmes noms que dans le ta
 
 ## 0.54.2 : fait
 - Pads : les 16 pads = les 16 touches blanches, bande de 11 noires avec leur note, numéros sur les touches, réglage « première touche » retiré (pref `padBase` ignorée, inoffensive).
+
+## 0.54.3 : fait, et à décider
+- Fait : release sur la fin de passe (`pass_taper`, loops.rs, test à l'appui), EQ par boucle (sources EQ 4 à 7, `Eq3` avant la somme des boucles), voyants des pads, noires sans texte.
+- **À préciser avec Richard : « le mode avec une autre boucle » du départ.** « Après une autre boucle » existe déjà (Départ › Ou sur un autre événement, après N lectures de l'autre, N tiré entre deux nombres). Idée possible : « En même temps qu'une autre boucle » (part au départ de l'autre).
+
+## 0.54.4 : fait
+- Départ de boucle « En même temps qu'une autre boucle » (TRIG_WITH, chaînes possibles) ; déclencheur d'armement de l'enregistreur choisi (pastille DÉPART). Le texte « Armé : j'attends la mesure ou la première note » de l'enregistreur n'en tient pas encore compte (à adapter).

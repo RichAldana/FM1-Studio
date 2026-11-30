@@ -61,6 +61,10 @@ class LoopBank(private val ctx: Context) {
         var follow = false
         var originBars = 0
         var originBpm = 0f
+        /** its own three-band EQ (dB, -12..12): low shelf 150 Hz, bell 1 kHz, high shelf 6 kHz */
+        var eqLo = 0
+        var eqMid = 0
+        var eqHi = 0
     }
 
     val slots = Array(4) { Slot() }
@@ -82,7 +86,7 @@ class LoopBank(private val ctx: Context) {
             s.seconds = prefs.getFloat(k("sec"), 0f)
             s.dir = prefs.getInt(k("dir"), 0)
             s.once = prefs.getBoolean(k("once"), false)
-            s.trig = prefs.getInt(k("trig"), 0).coerceIn(0, 5)
+            s.trig = prefs.getInt(k("trig"), 0).coerceIn(0, 6)
             s.quant = prefs.getInt(k("quant"), 4)
             s.note = prefs.getInt(k("note"), -1)
             s.after = prefs.getInt(k("after"), (i + 3) % 4)
@@ -101,6 +105,7 @@ class LoopBank(private val ctx: Context) {
             s.semi = prefs.getInt(k("semi"), 0).coerceIn(-12, 12); s.cents = prefs.getInt(k("cents"), 0).coerceIn(-50, 50)
             s.follow = prefs.getBoolean(k("follow"), false)
             s.originBars = prefs.getInt(k("oBars"), 0); s.originBpm = prefs.getFloat(k("oBpm"), 0f)
+            s.eqLo = prefs.getInt(k("eqLo"), 0).coerceIn(-12, 12); s.eqMid = prefs.getInt(k("eqMid"), 0).coerceIn(-12, 12); s.eqHi = prefs.getInt(k("eqHi"), 0).coerceIn(-12, 12)
         }
     }
 
@@ -126,6 +131,7 @@ class LoopBank(private val ctx: Context) {
             .putInt(k("sync"), s.sync).putInt(k("pan"), s.panPct)
             .putInt(k("semi"), s.semi).putInt(k("cents"), s.cents).putBoolean(k("follow"), s.follow)
             .putInt(k("oBars"), s.originBars).putFloat(k("oBpm"), s.originBpm)
+            .putInt(k("eqLo"), s.eqLo).putInt(k("eqMid"), s.eqMid).putInt(k("eqHi"), s.eqHi)
             .putString(k("wave"), s.wave.joinToString(",") { "%.3f".format(java.util.Locale.ROOT, it) })
             .apply()
     }
@@ -135,9 +141,17 @@ class LoopBank(private val ctx: Context) {
         val s = slots[i]
         Native.loopSet(i, s.dir, s.once, s.trig, s.quant, s.note, s.after, s.levelDb.toFloat(), s.stop, s.volPct / 100f,
             s.afterMin, maxOf(s.afterMin, s.afterMax), s.atkMs.toFloat(), s.decMs.toFloat(), s.susPct / 100f, s.relMs.toFloat(), s.sync, s.panPct / 100f)
+        applyEq(i)
         render(i)
         save(i)
         onChange?.invoke()
+    }
+
+    /** the slot's own EQ to the engine (its sources 4..7), kept; no new stretch */
+    fun applyEq(i: Int) {
+        val s = slots[i]
+        Native.setEq(4 + i, s.eqLo.toFloat(), s.eqMid.toFloat(), s.eqHi.toFloat())
+        save(i)
     }
 
     /** the envelope and the pan only (the passage screen, while a finger moves them): no new stretch, no waiting */
@@ -250,6 +264,7 @@ class LoopBank(private val ctx: Context) {
             .put("atk", s.atkMs).put("dec", s.decMs).put("sus", s.susPct).put("rel", s.relMs)
             .put("sync", s.sync).put("pan", s.panPct)
             .put("semi", s.semi).put("cents", s.cents).put("follow", s.follow).put("oBars", s.originBars).put("oBpm", s.originBpm.toDouble())
+            .put("eqLo", s.eqLo).put("eqMid", s.eqMid).put("eqHi", s.eqHi)
             .put("from", s.from.toDouble()).put("to", s.to.toDouble()).put("fileSec", s.fileSec.toDouble())
     }
 
@@ -259,13 +274,14 @@ class LoopBank(private val ctx: Context) {
         if (o == null || o.optBoolean("empty")) { clear(i); s.label = o?.optString("label", "") ?: ""; save(i); return }
         s.dir = o.optInt("dir", 0); s.once = o.optBoolean("once", false); s.quant = o.optInt("quant", 4)
         s.stop = o.optInt("stop", 1); s.volPct = o.optInt("vol", 100); s.label = o.optString("label", "")
-        s.trig = o.optInt("trig", 0).coerceIn(0, 5); s.after = o.optInt("after", (i + 3) % 4)
+        s.trig = o.optInt("trig", 0).coerceIn(0, 6); s.after = o.optInt("after", (i + 3) % 4)
         s.note = o.optInt("note", -1); s.levelDb = o.optInt("lvl", -30)
         s.afterMin = o.optInt("aMin", 1); s.afterMax = o.optInt("aMax", 1)
         s.atkMs = o.optInt("atk", 2); s.decMs = o.optInt("dec", 0); s.susPct = o.optInt("sus", 100); s.relMs = o.optInt("rel", 5)
         s.sync = o.optInt("sync", 0).coerceIn(0, 2); s.panPct = o.optInt("pan", 0).coerceIn(-100, 100)
         s.semi = o.optInt("semi", 0).coerceIn(-12, 12); s.cents = o.optInt("cents", 0).coerceIn(-50, 50)
         s.follow = o.optBoolean("follow", false); s.originBars = o.optInt("oBars", 0); s.originBpm = o.optDouble("oBpm", 0.0).toFloat()
+        s.eqLo = o.optInt("eqLo", 0).coerceIn(-12, 12); s.eqMid = o.optInt("eqMid", 0).coerceIn(-12, 12); s.eqHi = o.optInt("eqHi", 0).coerceIn(-12, 12)
         // (a light project: the settings and the name, no sound)
         if (file == null) { clear(i); apply(i); save(i); return }
         apply(i)
@@ -338,6 +354,7 @@ class LoopBank(private val ctx: Context) {
             2 -> "NOTE " + if (s.note < 0) tr("TOUTES", "ANY") else PanelView.noteName(s.note)
             3 -> "START FM-1"
             4 -> tr("APRÈS B", "AFTER L") + (s.after + 1) + if (s.afterMax > 1 || s.afterMin > 1) " · " + (if (s.afterMin == s.afterMax) "${s.afterMin}×" else "${s.afterMin}-${s.afterMax}×") else ""
+            6 -> tr("AVEC B", "WITH L") + (s.after + 1)
             else -> tr("SEUIL ", "LEVEL ") + s.levelDb + " dB"
         }
     }

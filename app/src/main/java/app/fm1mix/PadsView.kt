@@ -33,7 +33,6 @@ class PadsView(ctx: Context) : View(ctx) {
         /** the matrix ids of the white keys (pads 1-16), then of the black keys, lowest first (14 = F3) */
         val WHITE_IDS = intArrayOf(14, 16, 18, 20, 21, 23, 25, 26, 28, 30, 32, 33, 35, 37, 38, 40)
         val BLACK_IDS = intArrayOf(15, 17, 19, 22, 24, 27, 29, 31, 34, 36, 39)
-        private val BLACK_NAMES = arrayOf("F♯", "G♯", "A♯", "C♯", "D♯", "F♯", "G♯", "A♯", "C♯", "D♯", "F♯")
         /** the matrix id key [i] presses: 0..15 the white keys (pads 1-16), 16..26 the black ones */
         fun keyId(i: Int) = if (i < WHITE) WHITE_IDS[i] else BLACK_IDS[i - WHITE]
         /** the keys' colours by group of four: red, orange, yellow, cream (a TR-808's steps) */
@@ -105,7 +104,17 @@ class PadsView(ctx: Context) : View(ctx) {
         invalidate()
     }
 
+    /** the panel's LEDs by matrix id (what the firmware lights: an active step stays lit, as on the keys) */
+    private var leds = FloatArray(0)
+    fun leds(l: FloatArray) {
+        var changed = leds.size != l.size
+        if (!changed) for (k in l.indices) if ((l[k] > 0.5f) != (leds[k] > 0.5f)) { changed = true; break }
+        leds = l.copyOf()
+        if (changed) postInvalidate()
+    }
+
     private fun lit(i: Int) = held[i] || (far shr keyId(i)) and 1L != 0L
+    private fun glow(i: Int) = leds.getOrElse(keyId(i)) { 0f } > 0.5f
 
     private fun shade(color: Int, f: Float): Int {
         val rr = (((color shr 16) and 255) * f).toInt().coerceIn(0, 255)
@@ -129,15 +138,16 @@ class PadsView(ctx: Context) : View(ctx) {
         for (i in 0 until COUNT) {
             val q = rect(i, w, h, d)
             val black = i >= WHITE
-            val on = lit(i) && powered
+            val pressed = lit(i) && powered
+            val on = pressed || (powered && glow(i))                // lit: pressed, or a step the firmware keeps on
             val col = if (black) BLACK_COLOR else GROUP_COLOR[(i / GROUP) % 4]
             val color = if (!powered) shade(col, 0.35f) else col
-            val dy = if (on) 2f * d else 0f                       // the key goes down a little when pressed
+            val dy = if (pressed) 2f * d else 0f                  // the key goes down a little when pressed
             val top = q[1] + dy
             val bottom = (if (black) q[3] else q[3] - 7f * d) + dy
             r.set(q[0], top, q[2], bottom)
             fill.style = Paint.Style.FILL
-            if (!on) { fill.shader = null; fill.color = 0xFF0B0B0C.toInt(); c.drawRoundRect(r.left, r.top + 3f * d, r.right, r.bottom + 3f * d, 3f * d, 3f * d, fill) }   // its edge, under it
+            if (!pressed) { fill.shader = null; fill.color = 0xFF0B0B0C.toInt(); c.drawRoundRect(r.left, r.top + 3f * d, r.right, r.bottom + 3f * d, 3f * d, 3f * d, fill) }   // its edge, under it
             fill.shader = android.graphics.LinearGradient(0f, top, 0f, bottom, shade(color, if (on) 1.18f else 1.08f), shade(color, 0.82f), android.graphics.Shader.TileMode.CLAMP)
             c.drawRoundRect(r, 3f * d, 3f * d, fill)
             fill.shader = null
@@ -147,15 +157,15 @@ class PadsView(ctx: Context) : View(ctx) {
             fill.color = if (on) 0xFFFF4A3A.toInt() else 0xFF3A1614.toInt()
             c.drawCircle(cx, cy, rl, fill)
             // the number (white keys) or the note (black keys), written on the key under its LED
-            val label = if (black) BLACK_NAMES[i - WHITE] else (i + 1).toString()
-            txt.textSize = if (black) minOf(q[2] - q[0], 24f * d) * 0.42f else minOf(q[2] - q[0], 24f * d) * 0.55f
-            txt.color = when {
-                !powered -> 0xFF6A6863.toInt()
-                black -> 0xFFB8B5AE.toInt()
-                i / GROUP >= 2 -> 0xFF2A1A10.toInt()               // dark on yellow and cream
-                else -> 0xFFF3E9DA.toInt()
+            if (!black) {                                          // (the black keys carry no text)
+                txt.textSize = minOf(q[2] - q[0], 24f * d) * 0.55f
+                txt.color = when {
+                    !powered -> 0xFF6A6863.toInt()
+                    i / GROUP >= 2 -> 0xFF2A1A10.toInt()           // dark on yellow and cream
+                    else -> 0xFFF3E9DA.toInt()
+                }
+                c.drawText((i + 1).toString(), (q[0] + q[2]) / 2f, bottom - 7f * d, txt)
             }
-            c.drawText(label, (q[0] + q[2]) / 2f, bottom - (if (black) 4f else 7f) * d, txt)
         }
     }
 

@@ -602,7 +602,7 @@ Imported firmwares now appear in the list (name suffix if it exists); delete cro
 
 ## v0.24 : les boucles au mixeur et dans les effets
 - **Mixeur** : une tranche BOUCLES fine entre FM-1 et MASTER (maquette « Mixeur 2 » validée) : allumer/couper, fader,
-  vumètre, sans EQ (chaque boucle a son volume dans ses réglages). Aussi dans Réglages > Mixeur.
+  vumètre, sans EQ de bande ; depuis 0.54.3 chaque boucle a son EQ à 3 bandes dans ses réglages (Son › Égaliseur) et son volume. Aussi dans Réglages > Mixeur.
 - **Effets** : l'envoi devient un sélecteur compact TOUT / ÉMU / FM-1 / BOUCLES. BOUCLES n'envoie que les boucles ;
   TOUT reste les deux FM-1, sauf avec le réglage « Aussi dans TOUT (effets) » (Réglages > Mixeur > Boucles).
 
