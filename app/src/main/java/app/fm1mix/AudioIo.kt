@@ -52,6 +52,29 @@ class AudioIo(private val ctx: Context) {
     private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     /** The FM-1 read straight from USB (UsbAudioIn): when Android offers no USB input, or [ownDriver]. */
     private val usbIn = UsbAudioIn(ctx)
+    /** several FM-1s (beta, step 1c): the second FM-1's own reader; idle unless [setSecond] names one */
+    private val usbIn2 = UsbAudioIn(ctx, second = true)
+    @Volatile private var secondOf: ((android.hardware.usb.UsbDevice) -> Boolean)? = null
+
+    /**
+     * Several FM-1s (beta): [isB] tells the second FM-1 among the plugged ones; it is read by its own reader, and the
+     * first reader leaves it alone. null (one FM-1, the default): the second reader stops, the first takes any FM-1,
+     * as always. Called now and then: (re)starts the second reader while the sound runs.
+     */
+    fun setSecond(isB: ((android.hardware.usb.UsbDevice) -> Boolean)?) {
+        if (isB == null) {
+            if (secondOf != null) { secondOf = null; usbIn.pick = null; usbIn2.pick = null; usbIn2.stop() }
+            return
+        }
+        secondOf = isB
+        usbIn.pick = { !isB(it) }
+        usbIn2.pick = isB
+        if (running && !usbIn2.active && !usbIn2.waiting && usbIn2.candidate() != null) usbIn2.start()
+        else if (usbIn2.active) usbIn2.status()       // (cleans a reader that stopped: unplugged)
+    }
+
+    val secondActive get() = usbIn2.active
+    fun secondStatus(): String = usbIn2.status()
     /**
      * The FM-1 is read by the app's own driver even when Android offers it as an input: a Pixel 8a offers it since
      * Android 16, and its capture comes out crackling, metallic and muffled (the app's driver, used on that phone
@@ -112,10 +135,25 @@ class AudioIo(private val ctx: Context) {
     /** The FM-1's USB audio input, if one is plugged in (a USB headset's microphone is never taken). */
     fun usbInput(): AudioDeviceInfo? = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { isFm1(it) }
 
+    /**
+     * Several FM-1s (beta, step 1d): which of the FM-1 outputs Android offers is the target; null (the default, one
+     * FM-1): the first one, as always.
+     */
+    @Volatile var outPick: ((List<AudioDeviceInfo>) -> AudioDeviceInfo?)? = null
+
+    /** the FM-1 outputs Android offers now */
+    fun fm1Outputs(): List<AudioDeviceInfo> = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { isFm1(it) }
+
+    /** the output the sound goes to now (its id), -1 none */
+    fun currentOutputId(): Int = outputFor(target)?.id ?: -1
+
     /** The output for [t]: the FM-1's USB device, or the phone's best (Bluetooth, wired, then the speaker). */
     private fun outputFor(t: Int): AudioDeviceInfo? {
         val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        if (t == OUT_FM1) return outs.firstOrNull { isFm1(it) }
+        if (t == OUT_FM1) {
+            outPick?.let { p -> p(outs.filter { isFm1(it) })?.let { return it } }
+            return outs.firstOrNull { isFm1(it) }
+        }
         // on the phone: what is plugged in first (a USB headphone output, then wired: the least delay), then Bluetooth
         // (LE Audio before classic), then the speaker
         outs.firstOrNull { isUsb(it) && !isFm1(it) }?.let { return it }
@@ -258,15 +296,33 @@ class AudioIo(private val ctx: Context) {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
             )
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            .setBufferSizeInBytes(maxOf(minOut, frames * 4 * 2))
+            // (room for 2048 frames, 2 blocks used at first: it grows by a block each time the output runs dry, as the
+            //  phone's AAudio stream does, instead of staying at two blocks whatever the phone's scheduling)
+            .setBufferSizeInBytes(maxOf(minOut, frames * 4 * 8))
             .build()
+        runCatching { t.bufferSizeInFrames = maxOf(minOut / 4, frames * 2) }
         track = t
         written = 0
+        trackUnderruns = 0
+        trackBufferFrames = t.bufferSizeInFrames
         t.setPreferredDevice(outputFor(target))
         t.play()
         outThread = Thread({
+            // (the audio thread of the system's own level: a Java priority alone leaves it behind the decoder and the network)
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val buf = ShortArray(frames * 2)
+            var blocks = 0
+            var seen = 0
             while (running && track === t) {
+                if (++blocks % 128 == 0) {                       // (about every 0.75 s)
+                    val u = runCatching { t.underrunCount }.getOrDefault(seen)
+                    if (u > seen) {
+                        seen = u; trackUnderruns = u
+                        // it ran dry: one more block of room, up to what was made (no going back down: a hiccup is worse than 6 ms)
+                        runCatching { t.bufferSizeInFrames = minOf(t.bufferSizeInFrames + frames, t.bufferCapacityInFrames) }
+                        trackBufferFrames = t.bufferSizeInFrames
+                    }
+                }
                 // to the FM-1: only the emulated one (the FM-1 already plays its own sound)
                 val gx = if (target == OUT_FM1) 0f else gExt
                 Native.readMixed(buf, gEmu, gx, gExt)   // (a recording keeps the real FM-1)
@@ -288,6 +344,11 @@ class AudioIo(private val ctx: Context) {
 
     /** frames handed to the output since its start (for its latency) */
     @Volatile private var written = 0L
+    /** the AudioTrack's runs dry since it started, and its buffer now (frames): for Mesurer (0.57.2) */
+    @Volatile var trackUnderruns = 0
+        private set
+    @Volatile var trackBufferFrames = 0
+        private set
 
     /**
      * How long a frame written now takes to be heard (ms), from the output's timestamp: what is still in Android's
@@ -398,5 +459,6 @@ class AudioIo(private val ctx: Context) {
         nativeDevice = -1
         stopTrack()
         stopCapture()
+        usbIn2.stop()
     }
 }

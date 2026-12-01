@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.54.4"
+const val APP_VERSION = "0.61.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
     /** the watch over the phone's load: since when it has been too much (0: it is not) */
     private var overSince = 0L
     private var pickSlot = 0
-    private val m4 = FloatArray(5)        // the peaks: emulated, real, what plays, what is recorded, the loops
+    private val m4 = FloatArray(6)        // the peaks: emulated, real, what plays, what is recorded, the loops, the radio
     private val statPeak = FloatArray(2)
     private lateinit var recBtn: TextView
     private var recSize = 17f
@@ -95,6 +95,8 @@ class MainActivity : ComponentActivity() {
     private val radio = RadioPlayer(APP_VERSION) { ui.post { sheet?.refresh(); refreshRecChips() } }
     private var radioList: List<RadioStations.Station>? = null
     private val loopTempo = FloatArray(3)
+    private var metroBtn: BarButton? = null
+    private var tempoPop: android.widget.PopupWindow? = null
     private var radioListMsg = ""
     private val audio by lazy { AudioIo(this) }
     private val midi by lazy { MidiIn(this) }
@@ -138,11 +140,12 @@ class MainActivity : ComponentActivity() {
     /** the loops' strip (its fader; each loop has its own volume too) */
     private var loopPct = 100
     /** the mixer's on/off: the emulated FM-1 (its firmware's), the real one, the master, the loops */
-    private val muted = BooleanArray(4)
+    private val muted = BooleanArray(5)       // the strips off: emulated, FM-1, master, loops, radio
     /** the emulated keyboard's octave as the app follows it (OCT- / OCT+ pressed on the screen or the FM-1's panel) */
     private var octave = 0
     /** the EQs' bands in dB: [source * 3 + band], sources EQ_EMU, EQ_EXT, EQ_MASTER, bands low, mid, high */
-    private val eqDb = IntArray(9)
+    /** the EQs, [strip * 3 + band] dB: 0 emulated, 1 FM-1, 2 master, 3 the loops' strip, 4 the web radio */
+    private val eqDb = IntArray(15)
     private var outTarget = AudioIo.OUT_FM1
     private var lowLatency = false
     private var offsetMs = 0                        // > 0: the real FM-1 later; < 0: the emulated one later
@@ -312,6 +315,280 @@ class MainActivity : ComponentActivity() {
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (running) { audio.stop(); audioMsg = audio.start(ok) }
     }
+
+    // ------------------------------------------------------------------ 0.56: my files (taking back, the audio manager)
+
+    private var freshInstall = false
+    private var panelViews: Map<String, View> = emptyMap()
+    private var bottomViews: Map<String, View> = emptyMap()
+    private var swipeZones: List<SwipeZone> = emptyList()
+    private var recoveryShown = false
+    private var recoveryMsg = ""
+    private var recoveryBusy = false
+    private var fmList: List<FileTools.Audio> = emptyList()
+    private val fmSel = HashSet<android.net.Uri>()
+    private val askAudio = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        notify(if (ok) tr("Lecture des enregistrements autorisée.", "Reading the recordings allowed.")
+            else tr("Lecture refusée : les anciens enregistrements restent cachés à l'App.", "Refused: the old recordings stay hidden from the app."), long = true)
+        fmLoad(); sheet?.refresh()
+    }
+    private val pickOldFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) takeBackFiles(uri) }
+    private val confirmDelete = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == RESULT_OK) notify(tr("Fichiers supprimés.", "Files deleted."))
+        fmSel.clear(); fmLoad(); sheet?.refresh()
+    }
+
+    private fun fmLoad() { fmList = FileTools.audio(this) }
+
+    // ------------------------------------------------------------------ 0.56: the panels (their order, how to change page)
+
+    private val PANEL_IDS = listOf("fm1", "fx", "motion", "loops", "rec")
+    private fun panelName(id: String) = when (id) {
+        "fm1" -> "FM-1"; "fx" -> tr("Effets", "Effects"); "motion" -> "Motion"; "loops" -> tr("Boucles", "Loops"); else -> tr("Enregistreur", "Recorder")
+    }
+    /** every panel, in the order chosen (the original one by default; a panel not listed goes after) */
+    private fun orderOf(key: String, all: List<String>): List<String> {
+        val kept = (prefs.getString(key, null) ?: "").split(',').filter { it in all }.distinct()
+        return kept + all.filter { it !in kept }
+    }
+    private fun panelOrder() = orderOf("panelOrder", PANEL_IDS)
+
+    // the bottom zone's pages: the keyboard, the pads, the mixer and EQ, the faders
+    private val BOTTOM_IDS = listOf("keys", "pads", "mix", "faders")
+    private fun bottomName(id: String) = when (id) { "keys" -> tr("Clavier", "Keyboard"); "pads" -> "Pads"; "mix" -> tr("Mixeur et EQ", "Mixer and EQ"); else -> "Faders" }
+    private fun bottomOrder() = orderOf("panelOrderBottom", BOTTOM_IDS)
+    private fun bottomOn(id: String) = when (id) {
+        "keys" -> prefs.getInt("strip", 0) != 1
+        "pads" -> prefs.getInt("strip", 0) >= 1
+        "mix" -> true
+        else -> prefs.getBoolean("fadersOn", false)
+    }
+    private fun shownBottom() = bottomOrder().filter { bottomOn(it) }
+    /** the panels the composition keeps, in order */
+    private fun shownPanels() = panelOrder().filter { it == "fm1" || ifOn(it) }
+
+    private fun orderSummary(bottom: Boolean) =
+        if (bottom) shownBottom().joinToString(" · ") { bottomName(it) } else shownPanels().joinToString(" · ") { panelName(it) }
+
+    /** a small capture of a panel as it is now (null when it has never been laid out) */
+    private fun shotOf(v: View?): android.graphics.Bitmap? {
+        if (v == null || v.width <= 0 || v.height <= 0) return null
+        val sc = 360f / v.width
+        return runCatching {
+            val b = android.graphics.Bitmap.createBitmap(360, (v.height * sc).toInt().coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(b); c.scale(sc, sc); v.draw(c); b
+        }.getOrNull()
+    }
+
+    private fun Sheet.Page.panelOrderPage(bottom: Boolean) {
+        val all = if (bottom) BOTTOM_IDS else PANEL_IDS
+        val key = if (bottom) "panelOrderBottom" else "panelOrder"
+        val nameOf: (String) -> String = if (bottom) { id -> bottomName(id) } else { id -> panelName(id) }
+        val views = if (bottom) bottomViews else panelViews
+        val ids = (if (bottom) shownBottom() else shownPanels()).toMutableList()
+        group()
+        note(tr("Fais glisser le carrousel pour choisir un panneau ; « Plus tôt » et « Plus tard » le déplacent. Tu peux aussi le tenir et le glisser. Seuls les panneaux de ta composition sont là.",
+            "Slide the carousel to choose a panel; \"Earlier\" and \"Later\" move it. You can also hold it and slide it. Only the panels of your composition are here."))
+        val v = PanelOrderView(ctx, ids, all.associateWith { nameOf(it) }, ids.associateWith { shotOf(views[it]) }) { now ->
+            val full = orderOf(key, all).toMutableList()
+            val slots = full.indices.filter { full[it] in now }
+            slots.zip(now).forEach { (i, id) -> full[i] = id }
+            prefs.edit().putString(key, full.joinToString(",")).apply()
+        }
+        root.addView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val off = all.filter { it !in ids }
+        if (off.isNotEmpty()) {
+            group(tr("Pas dans ta composition", "Not in your composition"))
+            note(off.joinToString(", ") { nameOf(it) } + if (bottom) tr(" : écarté par la disposition de l'écran ou le panneau de faders (plus bas dans Ma session).", ": left out by the screen layout or the faders panel (below in My session).")
+                else tr(" : désactivé. Coche-le dans ta composition pour le ranger ici.", ": off. Turn it on in your composition to place it here."))
+        }
+        group()
+        action(tr("Revenir à l'ordre d'origine", "Back to the original order")) { prefs.edit().remove(key).apply(); sheet.pop(); sheet.refresh() }
+        note(tr("L'ordre change à la prochaine ouverture de l'app.", "The order changes the next time the app opens."))
+    }
+
+    private fun swipeOne() = prefs.getBoolean("swipeOne", true)
+    private fun swipeTwo() = prefs.getBoolean("swipeTwo", false)
+    private fun swipeDots() = prefs.getBoolean("swipeDots", true)
+    private fun applySwipe() { swipeZones.forEach { it.oneFinger = swipeOne(); it.twoFingers = swipeTwo(); it.dotsTap = swipeDots() } }
+    private fun swipeSummary() = listOfNotNull(
+        if (swipeOne()) tr("1 doigt", "1 finger") else null, if (swipeTwo()) tr("2 doigts", "2 fingers") else null,
+        if (swipeDots()) tr("points", "dots") else null).joinToString(" · ")
+
+    private fun Sheet.Page.swipePage() {
+        fun set(key: String, on: Boolean) {
+            val other = listOf("swipeOne" to swipeOne(), "swipeTwo" to swipeTwo(), "swipeDots" to swipeDots()).filter { it.first != key }.count { it.second }
+            if (!on && other == 0) { notify(tr("Garde au moins une façon de changer de panneau.", "Keep at least one way to change panel."), true); sheet.refresh(); return }
+            prefs.edit().putBoolean(key, on).apply(); applySwipe(); sheet.refresh()
+        }
+        group(tr("Comment passer d'un panneau à l'autre", "How to change panel"))
+        toggle(tr("Glisser un doigt depuis le bord", "One finger from the edge"),
+            tr("Comme avant : un doigt qui part du bord gauche ou droit du panneau", "As before: one finger starting at the panel's left or right edge"), swipeOne()) { set("swipeOne", it) }
+        toggle(tr("Glisser deux doigts", "Two fingers"),
+            tr("Partout sur le panneau, dans le même sens. Un doigt seul reste libre pour jouer ; deux doigts qui jouent ensemble sur un panneau (faders, pad) restent des doigts qui jouent : le geste demande un mouvement net de côté.",
+                "Anywhere on the panel, the same way. A single finger stays free to play; two fingers playing together (faders, pad) stay playing: the gesture needs a clear move sideways."), swipeTwo()) { set("swipeTwo", it) }
+        toggle(tr("Toucher les points du bas", "Touch the dots below"),
+            tr("Les petits points sous chaque panneau, maintenant espacés : toucher un point ouvre ce panneau. Sans cette case, un toucher passe au suivant.",
+                "The small dots under each panel, now further apart: touching one opens that panel. Without this, a touch goes to the next one."), swipeDots()) { set("swipeDots", it) }
+        note(tr("Les trois marchent ensemble ; au moins une reste cochée. Le changement agit tout de suite. Réglage par défaut : un doigt + points.",
+            "All three work together; at least one stays ticked. It acts at once. Default: one finger + dots."))
+    }
+
+    /** the first time the app opens on a phone it has not been set up on: offer to take back an earlier installation's files */
+    private fun maybeAskRecovery() {
+        if (recoveryShown || prefs.getBoolean("recoveryAsked", false)) return
+        recoveryShown = true
+        if (!freshInstall) { prefs.edit().putBoolean("recoveryAsked", true).apply(); return }     // (an update: nothing to take back)
+        ui.postDelayed({
+            if (!isFinishing && sheet == null) { prefs.edit().putBoolean("recoveryAsked", true).apply(); openRecovery() }
+            else recoveryShown = false
+        }, 1500)
+    }
+
+    /** a gentle reminder, every two weeks at most: a project not saved is lost with the app (Android cannot warn at the uninstall itself) */
+    private fun maybeRemind() {
+        val now = System.currentTimeMillis()
+        if (!prefs.getBoolean("recoveryAsked", false) || now - prefs.getLong("remindAt", 0L) < 14L * 86_400_000L) return
+        ui.postDelayed({
+            if (!isFinishing && projUnsaved()) {
+                prefs.edit().putLong("remindAt", System.currentTimeMillis()).apply()
+                notify(tr("Pense à enregistrer un projet : désinstaller l'App efface tes réglages (Réglages › Mes fichiers).",
+                    "Remember to save a project: uninstalling the app erases your settings (Settings › My files)."), long = true)
+            }
+        }, 6000)
+    }
+
+    private fun openRecovery() {
+        val sh = Sheet(this).onClose { sheet = null }
+        sheet = sh
+        sh.show(tr("Reprendre mes anciens fichiers", "Take back my old files")) { recoveryPage() }
+    }
+
+    private fun Sheet.Page.recoveryPage() {
+        group()
+        text(tr("Si tu as déjà utilisé FM1 Mix sur ce téléphone : après une réinstallation, Android cache à l'App ce que l'ancienne a enregistré. Deux étapes pour le lui rendre.",
+            "If you already used FM1 Mix on this phone: after a reinstall, Android hides from the app what the old one wrote. Two steps to give it back."))
+        group(tr("1 · Les enregistrements", "1 · The recordings"))
+        if (FileTools.audioGranted(this@MainActivity)) info(tr("Lecture des fichiers audio", "Reading audio files"), tr("autorisée ✓", "allowed ✓"))
+        else action(tr("Autoriser la lecture des enregistrements", "Allow reading the recordings"),
+            tr("Android demande l'accès aux fichiers audio : tes prises de Musique/FM1 Mix reviennent dans l'App", "Android asks for the audio files: your takes in Music/FM1 Mix come back in the app")) {
+            askAudio.launch(FileTools.AUDIO_PERMISSION) }
+        group(tr("2 · Projets, firmwares, set-ups", "2 · Projects, firmwares, set-ups"))
+        action(tr("Choisir le dossier « FM1 Mix » de Documents", "Pick the \"FM1 Mix\" folder of Documents"),
+            tr("Les fichiers y sont déplacés dans l'App : aucun en double", "The files are moved into the app: none doubled")) {
+            if (!recoveryBusy) pickOldFolder.launch(FileTools.oldFolderUri()) }
+        if (recoveryMsg.isNotEmpty()) text(recoveryMsg, 14f)
+        note(tr("Dans le sélecteur, ouvre Documents, touche FM1 Mix, puis « Utiliser ce dossier ».",
+            "In the picker, open Documents, tap FM1 Mix, then \"Use this folder\"."))
+        group()
+        action(tr("Je n'ai rien à reprendre", "Nothing to take back")) { sheet.close() }
+        note(tr("Plus tard : Réglages › Mes fichiers.", "Later: Settings › My files."))
+    }
+
+    /** moves the old files of the folder picked into the app (off the screen's thread) */
+    private fun takeBackFiles(tree: android.net.Uri) {
+        recoveryBusy = true
+        recoveryMsg = tr("Reprise en cours…", "Taking back…")
+        sheet?.refresh()
+        saver.execute {
+            val r = runCatching { FileTools.importTree(this, tree) { n, t -> ui.post { notify(tr("Reprise des fichiers : $n / $t", "Taking back files: $n / $t")) } } }
+            ui.post {
+                recoveryBusy = false
+                val res = r.getOrNull()
+                recoveryMsg = when {
+                    res == null -> tr("Échec : ", "Failed: ") + (r.exceptionOrNull()?.message ?: "")
+                    res.seen == 0 -> tr("Aucun fichier de l'App dans ce dossier. Choisis le dossier « FM1 Mix » de Documents.", "No app file in that folder. Pick the \"FM1 Mix\" folder of Documents.")
+                    else -> buildString {
+                        append(tr("${res.moved + res.copied} fichier(s) repris", "${res.moved + res.copied} file(s) taken back"))
+                        if (res.already > 0) append(tr(" · ${res.already} déjà là", " · ${res.already} already there"))
+                        if (res.copied > 0) append(tr(" · ${res.copied} copiés (original gardé)", " · ${res.copied} copied (original kept)"))
+                        if (res.failed > 0) append(tr(" · ${res.failed} non repris", " · ${res.failed} not done"))
+                    }
+                }
+                notify(recoveryMsg, long = true)
+                sheet?.refresh()
+            }
+        }
+    }
+
+    /** the project saved no longer matches what is on the screen, or none was ever saved */
+    private fun projUnsaved() = !prefs.contains("proj.fp") || projDirty()
+
+    private fun Sheet.Page.filesPage(sh: Sheet) {
+        group(tr("Avant de désinstaller l'App", "Before uninstalling the app"))
+        text(tr("Désinstaller efface ce que l'App garde pour elle : réglages, mixeur, effets, motions, mémoire des firmwares émulés, profils. Restent sur le téléphone : tes enregistrements (Musique/FM1 Mix), tes projets, firmwares et set-ups (Documents/FM1 Mix).",
+            "Uninstalling erases what the app keeps for itself: settings, mixer, effects, motions, the emulated firmwares' memory, profiles. Left on the phone: your recordings (Music/FM1 Mix), your projects, firmwares and set-ups (Documents/FM1 Mix)."))
+        if (projUnsaved()) {
+            info(tr("Projet", "Project"), if (prefs.contains("proj.fp")) tr("modifié depuis l'enregistrement", "changed since saved") else tr("jamais enregistré", "never saved"))
+            action(tr("Enregistrer un projet maintenant", "Save a project now"), tr("Il garde tout ça, et les sons de tes boucles", "It keeps all that, and your loops' sounds")) { sh.close(); saveProjectNow() }
+        } else info(tr("Projet", "Project"), tr("à jour ✓", "up to date ✓"))
+        group(tr("Après une réinstallation", "After a reinstall"))
+        nav(tr("Reprendre mes anciens fichiers", "Take back my old files"), null, tr("Enregistrements, projets, firmwares, set-ups", "Recordings, projects, firmwares, set-ups")) {
+            sh.push(tr("Reprendre mes anciens fichiers", "Take back my old files")) { recoveryPage() } }
+        group(tr("Audio", "Audio"))
+        nav(tr("Fichiers audio", "Audio files"), null, tr("Voir et supprimer les enregistrements et les découpes", "See and delete the recordings and the slices")) {
+            fmLoad(); fmSel.clear(); sh.push(tr("Fichiers audio", "Audio files")) { audioFilesPage(sh) } }
+    }
+
+    private fun openAudioFiles() {
+        fmLoad(); fmSel.clear()
+        val sh = Sheet(this).onClose { sheet = null }
+        sheet = sh
+        sh.show(tr("Fichiers audio", "Audio files")) { audioFilesPage(sh) }
+    }
+
+    private fun Sheet.Page.audioFilesPage(sh: Sheet) {
+        val total = fmList.sumOf { it.size }
+        val used = HashMap<String, Int>()
+        loopBank.slots.forEachIndexed { i, sl -> sl.uri?.let { used[it] = i + 1 } }
+        val fmt = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault())
+        fun dur(ms: Long) = if (ms <= 0) "" else if (ms < 60_000) "%.1f s".format(ms / 1000.0) else "%d:%02d".format(ms / 60_000, ms / 1000 % 60)
+        group()
+        info(tr("Fichiers", "Files"), "${fmList.size} · ${mb(total)}")
+        if (!FileTools.audioGranted(this@MainActivity))
+            action(tr("Voir aussi les enregistrements d'avant", "Also see the earlier recordings"),
+                tr("Autorise la lecture des fichiers audio (réinstallation)", "Allow reading audio files (after a reinstall)")) { askAudio.launch(FileTools.AUDIO_PERMISSION) }
+        if (fmList.isEmpty()) note(tr("Rien dans Musique/${Recorder.FOLDER} pour l'instant.", "Nothing in Music/${Recorder.FOLDER} yet."))
+        else {
+            action(if (fmSel.size == fmList.size) tr("Tout désélectionner", "Select none") else tr("Tout sélectionner", "Select all")) {
+                if (fmSel.size == fmList.size) fmSel.clear() else fmSel.addAll(fmList.map { it.uri }); sh.refresh() }
+            if (fmSel.isNotEmpty()) {
+                val bytes = fmList.filter { it.uri in fmSel }.sumOf { it.size }
+                action(tr("Supprimer la sélection (${fmSel.size} · ${mb(bytes)})", "Delete the selection (${fmSel.size} · ${mb(bytes)})"), danger = true) {
+                    sh.push(tr("Supprimer ?", "Delete?")) { confirmDeletePage(sh, used) } }
+            }
+        }
+        val shown = fmList.take(300)
+        for ((folder, list) in shown.groupBy { it.folder }.toSortedMap(compareBy { it.isNotEmpty() })) {
+            group(if (folder.isEmpty()) tr("Enregistrements", "Recordings") else folder)
+            for (f in list) {
+                val sub = listOf(dur(f.ms), mb(f.size), fmt.format(java.util.Date(f.at))).filter { it.isNotEmpty() }.joinToString(" · ")
+                val u = used[f.uri.toString()]
+                toggle(f.name, sub, f.uri in fmSel, tag = u?.let { tr("boucle $it", "loop $it") }) { on ->
+                    if (on) fmSel.add(f.uri) else fmSel.remove(f.uri); sh.refresh() }
+            }
+        }
+        if (fmList.size > shown.size) note(tr("${fmList.size - shown.size} fichiers plus anciens non montrés.", "${fmList.size - shown.size} older files not shown."))
+        note(tr("Un fichier joué par une boucle est repéré : la boucle l'oubliera s'il est supprimé.", "A file a loop plays is marked: the loop loses it if it is deleted."))
+    }
+
+    private fun Sheet.Page.confirmDeletePage(sh: Sheet, used: Map<String, Int>) {
+        val targets = fmList.filter { it.uri in fmSel }
+        val inUse = targets.count { used.containsKey(it.uri.toString()) }
+        group()
+        text(tr("Supprimer ${targets.size} fichier(s), ${mb(targets.sumOf { it.size })} ? Cela ne se défait pas.", "Delete ${targets.size} file(s), ${mb(targets.sumOf { it.size })}? This cannot be undone."))
+        if (inUse > 0) text(tr("$inUse est/sont joué(s) par une boucle : elle ne trouvera plus son son.", "$inUse played by a loop: it will no longer find its sound."))
+        action(tr("Supprimer", "Delete"), danger = true) {
+            val res = FileTools.delete(this@MainActivity, targets.map { it.uri })
+            for (t in targets) if (used.containsKey(t.uri.toString())) loopBank.slots[used[t.uri.toString()]!! - 1].missing = true
+            if (res.ask.isNotEmpty()) {
+                runCatching { confirmDelete.launch(androidx.activity.result.IntentSenderRequest.Builder(FileTools.deleteRequest(this@MainActivity, res.ask)).build()) }
+                    .onFailure { notify(tr("Suppression impossible : ", "Cannot delete: ") + (it.message ?: ""), long = true) }
+            } else notify(tr("${res.done} fichier(s) supprimé(s).", "${res.done} file(s) deleted."))
+            fmSel.clear(); fmLoad(); sh.pop(); sh.refresh()
+        }
+        action(tr("Annuler", "Cancel")) { sh.pop() }
+    }
     private val pickFaderProfile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val txt = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
@@ -339,6 +616,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
+        freshInstall = prefs.all.isEmpty()      // (before anything is written: a reinstallation starts with no setting)
         catchCrashes()
         crumbReport = Crumb.begin(filesDir)
         Crumb.mark("onCreate")
@@ -359,6 +637,8 @@ class MainActivity : ComponentActivity() {
         lowLatency = prefs.getBoolean("lowLatency", false)
         offsetMs = prefs.getInt("offsetMs", 0)
         limiter = prefs.getBoolean("limiter", true)
+        setMicExternal(prefs.getBoolean("recMicExt", false))
+        recorder.fm1InputId = { runCatching { audio.usbInput()?.id }.getOrNull() }
         recorder.sources = if (prefs.contains("recSrc")) prefs.getInt("recSrc", Recorder.SRC_MIX)
             else if (prefs.getInt("recMode", 0) == 1) Recorder.SRC_EMU or Recorder.SRC_EXT else Recorder.SRC_MIX   // (before 0.40: the mix, or two tracks)
         recorder.bits = prefs.getInt("recBits", 16)
@@ -380,6 +660,11 @@ class MainActivity : ComponentActivity() {
         panel = PanelView(this, PanelView.PART_TOP)
         panel.potValue = fwInt("pot", 1023)
         panel.onPot = { fwPut("pot", it); Motion.input("pot", it.toFloat()) }
+        // MASTER held 1.5 s without moving: the knobs' speed on a knob beside the finger (the sheet stays in the settings)
+        panel.potHoldLabels = KNOB_SPEEDS.map { it.second }
+        panel.potHoldTitle = tr("vitesse des potards", "knob speed")
+        panel.potHoldAt = { KNOB_SPEEDS.indexOfFirst { it.first == knobQ() }.coerceAtLeast(0) }
+        panel.onPotHoldPick = { k -> fwPut("knobQ", KNOB_SPEEDS[k].first); applyKnobSpeed() }
         panel.onEnc = { id, clicks -> Motion.input("enc$id", clicks.toFloat()) }
         keysPanel = PanelView(this, PanelView.PART_KEYS)
         padsView = PadsView(this)
@@ -390,6 +675,7 @@ class MainActivity : ComponentActivity() {
             onRec = { toggleRecord() }
             onSlice = { openSlicer(recorder.lastKept.firstOrNull()) }
             onSlicer = { openSlicer(null) }
+            onFiles = { openAudioFiles() }
             bars = prefs.getInt("recBars", 0).also { recorder.bars = it }
             onBars = { b -> recorder.bars = b; prefs.edit().putInt("recBars", b).apply(); bars = b }
             onPastille = { id -> recPastille(id) }
@@ -407,7 +693,11 @@ class MainActivity : ComponentActivity() {
             onSettings = { i -> loopSettings(i) }
             onTrigger = { i -> loopTriggerSheet(i) }
             onPassage = { i -> loopBank.slots[i].uri?.let { openPassage(i, android.net.Uri.parse(it)) } }
+            onCaler = { toggleCaler() }
+            onBadge = { i -> fitSheet(i) }
+            caler = prefs.getBoolean("loopCaler", false)
         }
+        loopBank.caler = prefs.getBoolean("loopCaler", false)
         loopsView.onTransport = { Native.appTransport(!Native.appRunning()) }
         loopBank.onChange = { loopsView.invalidate() }
         loopBank.restore()
@@ -418,9 +708,12 @@ class MainActivity : ComponentActivity() {
         val oldMid = intArrayOf(0, 4, 1, 2, 3)
         val startMid = if (prefs.contains("pageMid2")) prefs.getInt("pageMid2", 0) else oldMid[prefs.getInt("pageMid", 0).coerceIn(0, 4)]
         // (a page whose function is turned off in Mon interface is not there; the page kept is told by its place among all five)
-        val midAll = listOf(Triple("", panel as View, "FM-1"), Triple("fx", FxPadView(this) as View, tr("Effets", "Effects")), Triple("motion", motionView as View, "Motion"),
+        val fxPage = FxPadView(this)
+        val midAll = listOf(Triple("", panel as View, "FM-1"), Triple("fx", fxPage as View, tr("Effets", "Effects")), Triple("motion", motionView as View, "Motion"),
             Triple("loops", loopsView as View, tr("Boucles", "Loops")), Triple("rec", recView as View, tr("Enregistreur", "Recorder")))
-        val midShown = midAll.filter { it.first.isEmpty() || ifOn(it.first) }
+        panelViews = midAll.associate { (if (it.first.isEmpty()) "fm1" else it.first) to it.second }
+        // (in the order the user gave in Ma session › Panneaux; the page kept is still told by its place among all five)
+        val midShown = midAll.filter { it.first.isEmpty() || ifOn(it.first) }.sortedBy { panelOrder().indexOf(if (it.first.isEmpty()) "fm1" else it.first) }
         val mid = SwipeZone(this, midShown.map { it.second }, midShown.map { it.third },
             midShown.indexOfFirst { it === midAll[startMid.coerceIn(0, 4)] }.coerceAtLeast(0)) { prefs.edit().putInt("pageMid2", midAll.indexOfFirst { a -> a === midShown[it] }).apply() }
         seedFaderProfiles()
@@ -434,12 +727,19 @@ class MainActivity : ComponentActivity() {
         }
         val fadersOn = prefs.getBoolean("fadersOn", false)
         val strip = prefs.getInt("strip", 0)                       // 0 piano, 1 pads, 2 both (two pages)
-        val bottomPages = (if (strip != 1) listOf<View>(keysPanel) else emptyList()) + (if (strip >= 1) listOf<View>(padsView) else emptyList()) +
-            listOf<View>(mixView) + (if (fadersOn) listOf<View>(fadersView) else emptyList())
-        val bottomNames = (if (strip != 1) listOf(tr("Clavier", "Keyboard")) else emptyList()) + (if (strip >= 1) listOf("Pads") else emptyList()) +
-            listOf(tr("Mixeur et EQ", "Mixer and EQ")) + (if (fadersOn) listOf("Faders") else emptyList())
-        val bottom = SwipeZone(this, bottomPages, bottomNames,
-            prefs.getInt("pageBottom", 0).coerceIn(0, bottomPages.size - 1)) { prefs.edit().putInt("pageBottom", it).apply() }
+        val bottomAll = listOf(Triple("keys", keysPanel as View, tr("Clavier", "Keyboard")), Triple("pads", padsView as View, "Pads"),
+            Triple("mix", mixView as View, tr("Mixeur et EQ", "Mixer and EQ")), Triple("faders", fadersView as View, "Faders"))
+        bottomViews = bottomAll.associate { it.first to it.second }
+        // (in the order given in Ma session › Panneaux; "strip" and the faders' switch say which are there)
+        val bottomShown = bottomAll.filter { bottomOn(it.first) }.sortedBy { bottomOrder().indexOf(it.first) }
+        val bottomPages = bottomShown.map { it.second }
+        val bottomNames = bottomShown.map { it.third }
+        val bottomStart = bottomShown.indexOfFirst { it.first == prefs.getString("pageBottomId", null) }.takeIf { it >= 0 }
+            ?: prefs.getInt("pageBottom", 0).coerceIn(0, bottomPages.size - 1)
+        val bottom = SwipeZone(this, bottomPages, bottomNames, bottomStart) {
+            prefs.edit().putInt("pageBottom", it).putString("pageBottomId", bottomShown[it].first).apply() }
+        swipeZones = listOf(mid, bottom)
+        applySwipe()
         root.addView(Zones(this, mid, bottom, PanelLayout.TOP_H / PanelLayout.REF_W + 0.02f),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         syncMixer()
@@ -573,9 +873,11 @@ class MainActivity : ComponentActivity() {
         recSize = 17f * k
         bar.addView(recBtn, lp(40, 40))
         if (!ifOn("rec")) recBtn.visibility = View.GONE
-        bar.addView(BarButton(this, BarIcons.STOP, tr("Tout arrêter", "Stop everything")).apply {
-            setOnClickListener { stopEverything() }
-        }, lp(40, 40))
+        // 0.55: the tempo's pastille in STOP's place (STOP is in its window): who leads, who follows, start, stop all
+        metroBtn = BarButton(this, BarIcons.METRONOME, tr("Tempo : qui mène, qui suit", "Tempo: who leads, who follows")).apply {
+            setOnClickListener { openTempoWindow(this) }
+        }
+        bar.addView(metroBtn, lp(40, 40))
         powerBtn = PowerButton(this).apply { setOnClickListener { togglePower() } }
         bar.addView(powerBtn, lp(40, 40))
         ctlSwitch = ModeSwitch(this, BarIcons.CONTROL, tr("Qui joue l'émulé : le téléphone ou le FM-1", "Who plays the emulated one: the phone or the FM-1")).apply {
@@ -589,6 +891,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         bar.addView(outSwitch, lp(52, 40))
+        outSwitch.onHoldStart = { openFan() }
+        outSwitch.onHoldMove = { x, y -> fan?.track(x, y) }
+        outSwitch.onHoldEnd = { x, y -> closeFan(x, y) }
         midiLamp = MidiLamp(this).apply {
             setOnClickListener { openSettings(midiOnly = true) }
             setOnLongClickListener { togglePanel(); true }
@@ -624,6 +929,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         midi.onPanelOct = { d -> ui.post { moveOctave(d) } }
+        maybeAskRecovery()
+        maybeRemind()
         midi.onDevice = { names -> recognizeKeyboard(names) }
         if (prefs.getBoolean("fadersOn", false)) midi.faders = { i, v -> ui.post { Faders.list[i].value = v; fadersView.invalidate(); saveFaders() }; sendFader(i, v) }
         midi.connect(ui)
@@ -645,6 +952,7 @@ class MainActivity : ComponentActivity() {
         powerOff()
         panelRemote.stop()
         clockOut.stop()
+        stopFmFinder()
         midi.close()
         super.onStop()
     }
@@ -677,8 +985,72 @@ class MainActivity : ComponentActivity() {
     /** the clock the firmware runs at: the one chosen, or its measured minimum with a margin (less work for the phone) */
     private fun clockFor(fw: String): Int {
         if (mhz != MHZ_AUTO) return mhz
-        val m = entryOf(fw)?.minMhz ?: return 240
-        return minOf(240, maxOf(80, (m * 5 / 4 + 9) / 10 * 10))
+        val m = entryOf(fw)?.minMhz ?: return learnedMhz(fw) ?: 240
+        val base = minOf(240, maxOf(80, (m * 5 / 4 + 9) / 10 * 10))
+        return learnedMhz(fw)?.let { minOf(base, it) } ?: base
+    }
+
+    // ------------------------------------------------------------------ adaptive clock (AutoMhz.kt)
+
+    private val breaker = AutoMhz.Breaker()
+    private val descents = AutoMhz.Descents()
+    private var mhzAsked = false
+
+    /** 0 off, 1 asks (the default), 2 decides alone; only with the clock on Auto: a MHz chosen by hand is kept */
+    private fun autoAdapt() = prefs.getInt("autoAdapt", 1)
+    private fun mhzKey(fw: String) = "autoMhz|$fw|${android.os.Build.MODEL}"
+    /** the clock found for this firmware on this phone, or null */
+    private fun learnedMhz(fw: String): Int? = prefs.getInt(mhzKey(fw), 0).takeIf { it > 0 }
+
+    /** now and then: the breaker watches the emulation; when it trips, a strategy is asked (or the clock lowered) */
+    private fun watchMhz() {
+        if (!running || booting || mhz != MHZ_AUTO || autoAdapt() == 0 || recorder.recording || mhzAsked) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!breaker.feed(now, Native.load(), Feasibility.underruns(Native.status()))) return
+        val cur = clockFor(firmware)
+        val next = AutoMhz.next(cur, AutoMhz.floor(entryOf(firmware)?.minMhz))
+        val may = next != null && descents.allowed(now)
+        if (autoAdapt() == 2 && may) { lowerClock(next!!, true); return }
+        askStrategy(cur, next, may)
+    }
+
+    private fun askStrategy(cur: Int, next: Int?, may: Boolean) {
+        mhzAsked = true
+        val why = tr("Le processeur ne suit plus à $cur MHz : le son craque ou la charge reste au maximum.", "The processor can no longer keep up at $cur MHz: the sound crackles or the load stays at its maximum.")
+        val note = when {
+            next == null -> tr("\n\nL'horloge est déjà au minimum que ce firmware supporte (${AutoMhz.floor(entryOf(firmware)?.minMhz)} MHz).", "\n\nThe clock is already at the lowest this firmware holds (${AutoMhz.floor(entryOf(firmware)?.minMhz)} MHz).")
+            !may -> tr("\n\nL'horloge a déjà été baissée ${AutoMhz.MAX_DOWN} fois de suite : on s'arrête là.", "\n\nThe clock was already lowered ${AutoMhz.MAX_DOWN} times in a row: it stops there.")
+            else -> tr("\n\nBaisser l'horloge redémarre le firmware (son état est sauvegardé).", "\n\nLowering the clock restarts the firmware (its state is saved).")
+        }
+        val b = android.app.AlertDialog.Builder(this)
+            .setTitle(tr("Le téléphone ne suit pas", "The phone cannot keep up"))
+            .setMessage(why + note)
+            .setNegativeButton(tr("Alléger l'app", "Lighten the app")) { _, _ -> lightenApp() }
+            .setNeutralButton(tr("Ignorer", "Ignore")) { _, _ -> breaker.hold(android.os.SystemClock.uptimeMillis() + AutoMhz.IGNORE_MS) }
+        if (may && next != null) b.setPositiveButton(tr("Baisser à $next MHz", "Lower to $next MHz")) { _, _ -> lowerClock(next, false) }
+        b.setOnDismissListener { mhzAsked = false; breaker.hold(android.os.SystemClock.uptimeMillis() + 20_000L) }
+        b.show()
+    }
+
+    /** the phone's strategy: the clock one step down, remembered for this firmware on this phone; the firmware starts again (it saves its state) */
+    private fun lowerClock(next: Int, alone: Boolean) {
+        prefs.edit().putInt(mhzKey(firmware), next).apply()
+        descents.done(android.os.SystemClock.uptimeMillis())
+        notify(tr("Horloge baissée à $next MHz${if (alone) " (automatique)" else ""} : le firmware redémarre", "Clock lowered to $next MHz${if (alone) " (automatic)" else ""}: the firmware restarts"), long = true)
+        restart()
+    }
+
+    /** the app's strategy: the effect added last is cut; with none, the settings open where functions are removed */
+    private fun lightenApp() {
+        val t = FxState.lastAdded()
+        if (FxState.active() > 0 && t >= 0) {
+            val name = FxState.catalog?.let { c -> c.all.getOrNull(FxState.selected[t])?.let { c.shown(it.label) } } ?: ""
+            FxState.pick(t, -1)
+            notify(tr("$name coupé sur ${FxState.name(t)} pour alléger", "$name turned off on ${FxState.name(t)} to lighten"), long = true)
+        } else {
+            notify(tr("Retire des fonctions ou choisis une composition plus légère (Ma session)", "Remove functions or pick a lighter composition (My session)"), long = true)
+            openSettings()
+        }
     }
 
     /** Download [e] off the screen's thread, then [then] on it with an error or null. */
@@ -762,6 +1134,7 @@ class MainActivity : ComponentActivity() {
                     return@post
                 }
                 running = true
+                breaker.reset(android.os.SystemClock.uptimeMillis())
                 Native.setLatency(lowLatency, offsetMs)
                 Native.setLimiter(limiter)
                 Native.fxReturnMode(fxReturn())
@@ -935,8 +1308,9 @@ class MainActivity : ComponentActivity() {
         muted[1] = prefs.getBoolean("muteExt", false)
         muted[2] = prefs.getBoolean("muteMaster", false)
         muted[3] = prefs.getBoolean("muteLoop", false)
+        muted[4] = prefs.getBoolean("muteRadio", false); radio.mute = muted[4]
         loopPct = prefs.getInt("gLoop", 100)
-        for (i in 3 until 9) eqDb[i] = prefs.getInt("eq$i", 0)
+        for (i in 3 until 15) eqDb[i] = prefs.getInt("eq$i", 0)
     }
 
     /** the firmware's own saved state (state.rs), one file per firmware */
@@ -992,10 +1366,20 @@ class MainActivity : ComponentActivity() {
             Native.meters(m4)
             // (played on the FM-1, its sound does not go through the phone's output: the master shows what is heard
             // and recorded, the FM-1 with the emulated one, as the recording holds it)
-            mixView.levels(m4[0], m4[1], if (outTarget == AudioIo.OUT_FM1) maxOf(m4[2], m4[3]) else m4[2], m4[4])
+            mixView.levels(m4[0], m4[1], if (outTarget == AudioIo.OUT_FM1) maxOf(m4[2], m4[3]) else m4[2], m4[4], m4[5])
             loopsView.update()
-            if (n % 15 == 0) { Native.fxInfo(loopTempo); loopBank.followTempo(loopTempo[0]) }
+            if (n % 15 == 0) {
+                Native.fxInfo(loopTempo); loopBank.followTempo(loopTempo[0])
+                // the pastille amber while a tempo runs (an outside clock, or the app's started); what each one was seen to do
+                metroBtn?.calling = loopTempo[2] > 0.5f || Native.appRunning()
+                if (loopTempo[2] > 1.5f && clockMaster() == 2 && emuTempo() == 1 && fwInt("sendsClock", 0) == 0) fwPut("sendsClock", 1)
+                if (midi.clockCount > 0 && System.currentTimeMillis() - midi.lastClockMs < 500 && !prefs.getBoolean("extSendsClock", false))
+                    prefs.edit().putBoolean("extSendsClock", true).apply()
+            }
             if (recorder.recording) recView.addPeak(m4[3])
+            // the microphone's meter while it is read (its peak falls back slowly)
+            recView.micTag = if (recorder.micExternal) "EXT" else "MIC"
+            recView.micLevel = if (recorder.mic.running) maxOf(Native.micPeak(), if (recView.micLevel > 0f) recView.micLevel * 0.85f else 0f) else -1f
             statPeak[0] = maxOf(statPeak[0], m4[0]); statPeak[1] = maxOf(statPeak[1], m4[1])
             panelRemote.lights(leds)
             followMaster()
@@ -1012,8 +1396,8 @@ class MainActivity : ComponentActivity() {
             lastMidiCount = mi[0]
             midiLamp.active = active
             if (n % 30 == 0) saveStateIfChanged()
-            if (n % 10 == 0) watchLoad()
-            if (n % 90 == 0) watchSources()
+            if (n % 10 == 0) { watchLoad(); watchMhz() }
+            if (n % 90 == 0) { watchSources(); syncSecond(); applyTargets() }
             if (n++ % 15 == 0) {
                 val load = Native.load()
                 if (load == -2) {
@@ -1091,7 +1475,7 @@ class MainActivity : ComponentActivity() {
             id == "vol1" -> { gExtPct = iv.coerceIn(0, 150); applyGains(); syncMixer() }
             id == "vol2" -> { masterPct = iv.coerceIn(0, 150); applyMix() }
             id == "vol3" -> { loopPct = iv.coerceIn(0, 150); applyGains(); syncMixer() }
-            id.startsWith("eq") -> id.removePrefix("eq").toIntOrNull()?.takeIf { it in 0 until 9 }?.let { eqDb[it] = iv.coerceIn(-12, 12); applyMix() }
+            id.startsWith("eq") -> id.removePrefix("eq").toIntOrNull()?.takeIf { it in 0 until 15 }?.let { eqDb[it] = iv.coerceIn(-12, 12); applyMix() }
             id == "pot" -> if (running) { panel.potValue = iv.coerceIn(0, 1023); Native.pot(panel.potValue); panel.invalidate() }
         }
     }
@@ -1179,8 +1563,10 @@ class MainActivity : ComponentActivity() {
 
     private fun applyMaster() {
         Native.setMaster(clockMaster(), emuTempo(), sendExtClock())
+        Native.holdTempo(prefs.getBoolean("holdTempo", true))
         if (clockMaster() == 2 && emuTempo() == 0) Native.fxSetBpm(prefs.getInt("appBpm", 120).toFloat())
         clockOut.enabled = clockMaster() == 2 && sendExtClock()
+        if (multiFm1()) applyClock()
         if (::loopsView.isInitialized) { loopsView.appClock = clockMaster() == 2 && emuTempo() == 0; loopsView.invalidate() }
     }
 
@@ -1196,9 +1582,147 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** one line of the Tempo window and page: who, its part, what is seen, fine (green) or not (amber) */
+    private class TempoLine(val who: String, val part: String, val seen: String, val ok: Boolean)
+
+    private fun extClockNow() = midi.clockCount > 0 && System.currentTimeMillis() - midi.lastClockMs < 1000
+
+    /** who leads the tempo now, in a few words */
+    private fun leaderText(): String = when {
+        clockMaster() == 0 -> if (extClockNow()) tr("le FM-1 mène", "the FM-1 leads") else tr("l'App mène (TAP)", "the app leads (TAP)")
+        clockMaster() == 1 -> tr("le FM-1 mène", "the FM-1 leads")
+        emuTempo() == 0 -> tr("l'App mène", "the app leads")
+        else -> tr("l'émulé mène", "the emulated one leads")
+    }
+
+    /** the emulated FM-1, the plugged one, the loops and effects: their part, and what the app does for them */
+    private fun tempoLines(): List<TempoLine> {
+        val m = clockMaster(); val et = emuTempo(); val ext = extClockNow()
+        val emu = when {
+            m == 2 && et == 1 -> TempoLine(tr("Émulé", "Emulated"), tr("mène", "leads"),
+                if (loopTempo[2] > 1.5f) tr("envoie son horloge", "sends its clock") else tr("rien reçu : son firmware doit envoyer l'horloge (CLOCK = SEND)", "nothing heard: its firmware must send its clock (CLOCK = SEND)"), loopTempo[2] > 1.5f)
+            m == 2 -> TempoLine(tr("Émulé", "Emulated"), tr("suit", "follows"), tr("l'App lui envoie son tempo (son firmware en horloge externe)", "the app sends it its tempo (its firmware on an outside clock)"), true)
+            ext -> TempoLine(tr("Émulé", "Emulated"), tr("suit", "follows"), tr("l'App lui relaie l'horloge du FM-1", "the app passes the FM-1's clock on to it"), true)
+            else -> TempoLine(tr("Émulé", "Emulated"), tr("suit", "follows"), tr("attend l'horloge du FM-1", "waits for the FM-1's clock"), m == 0)
+        }
+        val fm1 = when {
+            m == 2 && sendExtClock() -> TempoLine("FM-1", tr("suit", "follows"), tr("l'App lui envoie l'horloge", "the app sends it the clock"), true)
+            m == 2 -> TempoLine("FM-1", tr("indépendant", "on its own"), tr("ne reçoit pas d'horloge (Plus de réglages)", "gets no clock (More settings)"), true)
+            ext -> TempoLine("FM-1", tr("mène", "leads"), tr("envoie son horloge", "sends its clock"), true)
+            else -> TempoLine("FM-1", if (m == 1) tr("mène", "leads") else "—",
+                tr("rien reçu : son firmware doit envoyer l'horloge", "nothing heard: its firmware must send its clock"), m == 0)
+        }
+        val other = loopBank.slots.count { it.uri != null && it.sync != 0 }
+        val loops = TempoLine(tr("Boucles et effets", "Loops and effects"), tr("suivent", "follow"),
+            if (other == 0) tr("suivent celui qui mène", "follow whoever leads") else tr("$other boucle(s) suivent une autre horloge", "$other loop(s) follow another clock"), true)
+        return listOf(emu, fm1, loops)
+    }
+
+    /** the four masters of the window: Auto, the FM-1, the emulated one (its firmware), the app */
+    private fun pickMaster(k: Int) = when (k) {
+        0 -> setMasterAndRestart(0, emuTempo()); 1 -> setMasterAndRestart(1, emuTempo())
+        2 -> setMasterAndRestart(2, 1); else -> setMasterAndRestart(2, 0)
+    }
+    private fun masterIndex() = when { clockMaster() == 0 -> 0; clockMaster() == 1 -> 1; emuTempo() == 1 -> 2; else -> 3 }
+
+    /**
+     * The tempo's light window (0.55), under the pastille: the tempo and who leads; Auto / FM-1 / Émulé / App; who
+     * follows; Départ (the app's tempo), Tout arrêter; Plus de réglages (the Tempo page). A touch outside, or Back, shuts it.
+     */
+    private fun openTempoWindow(anchor: View) {
+        tempoPop?.dismiss()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(12))
+            background = pill(0xFF2A2B2F.toInt(), AMBER, dp(14))
+        }
+        fun text(t: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+            text = t; textSize = size; setTextColor(color); if (bold) typeface = Typeface.DEFAULT_BOLD }
+        val pop = android.widget.PopupWindow(box, resources.displayMetrics.widthPixels - dp(20), ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        fun fill() {
+            box.removeAllViews()
+            box.addView(text(tr("TEMPO", "TEMPO"), 10f, 0xFF9A9892.toInt(), true).apply { letterSpacing = 0.1f })
+            val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
+            Native.fxInfo(loopTempo)
+            head.addView(text("%.0f".format(loopTempo[0]), 30f, 0xFFF3E9DA.toInt(), true))
+            head.addView(text(" BPM · " + leaderText(), 12f, 0xFF9A9892.toInt()).apply { setPadding(dp(6), 0, 0, dp(6)) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (loopTempo[2] < 0.5f) head.addView(text("TAP", 13f, 0xFF1E1F22.toInt(), true).apply {
+                gravity = Gravity.CENTER; background = pill(AMBER, 0, dp(14)); setPadding(dp(14), dp(6), dp(14), dp(6))
+                setOnClickListener { Native.fxTap(); if (clockMaster() == 2 && emuTempo() == 0) { Native.fxInfo(loopTempo); prefs.edit().putInt("appBpm", loopTempo[0].toInt()).apply() }; fill() }
+            })
+            box.addView(head)
+            // the four masters
+            val seg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(6)) }
+            for ((k, name) in listOf(tr("Auto", "Auto"), "FM-1", tr("Émulé", "Emulated"), "App").withIndex()) {
+                val on = masterIndex() == k
+                seg.addView(text(name, 13f, if (on) 0xFF1E1F22.toInt() else 0xFFF3E9DA.toInt(), on).apply {
+                    gravity = Gravity.CENTER; setPadding(0, dp(9), 0, dp(9))
+                    background = pill(if (on) AMBER else 0xFF3A3B40.toInt(), 0, dp(9))
+                    setOnClickListener { pickMaster(k); fill() }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (k > 0) leftMargin = dp(4) })
+            }
+            box.addView(seg)
+            // who follows
+            for (l in tempoLines()) {
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(3), 0, dp(3)) }
+                row.addView(View(this).apply { background = pill(if (l.ok) 0xFF5FCF80.toInt() else AMBER, 0, dp(4)) }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(8) })
+                row.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(text("${l.who} · ${l.part}", 13.5f, 0xFFF3E9DA.toInt()))
+                    addView(text(l.seen, 11f, 0xFF9A9892.toInt()))
+                })
+                box.addView(row)
+            }
+            // start (the app's tempo), stop everything
+            val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
+            val appTempo = clockMaster() == 2 && emuTempo() == 0
+            val playing = Native.appRunning()
+            btns.addView(text(if (playing) tr("■ Arrêter le tempo", "■ Stop the tempo") else tr("▶ Départ", "▶ Start"), 13f, if (appTempo) 0xFFF3E9DA.toInt() else 0xFF6E6F74.toInt()).apply {
+                gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(10)); background = pill(0xFF3A3B40.toInt(), 0, dp(9))
+                setOnClickListener {
+                    if (appTempo) { Native.appTransport(!Native.appRunning()); ui.postDelayed({ fill() }, 120) }
+                    else notify(tr("Départ : quand l'App mène (choix « App »). Sinon, c'est celui qui mène qui part.", "Start: when the app leads (“App”). Otherwise whoever leads starts."))
+                }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            btns.addView(text(tr("■ Tout arrêter", "■ Stop everything"), 13f, 0xFFF1A19B.toInt()).apply {
+                gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(10)); background = pill(0xFF3A3B40.toInt(), 0, dp(9))
+                setOnClickListener { stopEverything(); pop.dismiss() }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+            box.addView(btns)
+            box.addView(text(tr("Plus de réglages ›", "More settings ›"), 13f, 0xFFF7C489.toInt()).apply {
+                gravity = Gravity.END; setPadding(0, dp(10), 0, 0)
+                setOnClickListener { pop.dismiss(); openTempoPage() }
+            })
+        }
+        fill()
+        pop.isOutsideTouchable = true
+        pop.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+        pop.elevation = dp(8).toFloat()
+        pop.setOnDismissListener { tempoPop = null }
+        tempoPop = pop
+        val at = IntArray(2).also { anchor.getLocationOnScreen(it) }
+        pop.showAsDropDown(anchor, dp(10) - at[0], dp(6))           // (the window spans the screen, 10 dp from its edges)
+    }
+
+    /** the Tempo page on its own (from the window's "Plus de réglages") */
+    private fun openTempoPage() {
+        val sh = Sheet(this).onClose { sheet = null }
+        sheet = sh
+        sh.show(tr("Tempo", "Tempo")) { masterPage() }
+    }
+
     private fun Sheet.Page.masterPage() {
         val sh = sheet
         val usbNow = clockMaster() == 2 && emuTempo() == 1     // (the emulated one's USB is on only then: changing it restarts the emulated FM-1)
+        // 0.55: who follows, and what the app does for each
+        group(tr("En ce moment", "Now"))
+        info(tr("Qui mène", "Who leads"), leaderText())
+        for (l in tempoLines()) info(l.who + " · " + l.part, l.seen)
+        val fwKnown = fwInt("sendsClock", 0) == 1
+        if (fwKnown || prefs.getBoolean("extSendsClock", false))
+            note(listOfNotNull(if (fwKnown) tr("Ce firmware émulé a déjà envoyé une horloge.", "This emulated firmware has sent a clock before.") else null,
+                if (prefs.getBoolean("extSendsClock", false)) tr("Le FM-1 branché a déjà envoyé une horloge.", "The plugged FM-1 has sent a clock before.") else null).joinToString(" "))
         group(tr("Le master de l'app", "The app's master"))
         choice(tr("Auto", "Auto"), tr("Le FM-1 branché quand il envoie son horloge, sinon le tempo de l'app (TAP)", "The plugged FM-1 when it sends its clock, else the app's tempo (TAP)"), clockMaster() == 0, tag = if (usbNow) TAG_MAYBE else null) {
             setMasterAndRestart(0, emuTempo()); sh?.refresh() }
@@ -1221,6 +1745,11 @@ class MainActivity : ComponentActivity() {
                     "The chosen clock and Start/Stop (app or emulated) are sent to it, early by its lateness in the mix. Its firmware must follow an external clock."), sendExtClock()) {
                 prefs.edit().putBoolean("sendExtClock", it).apply(); applyMaster() }
         }
+        group(tr("Si celui qui mène se tait", "If whoever leads goes quiet"))
+        toggle(tr("L'App garde le tempo", "The app keeps the tempo"),
+            tr("Le dernier tempo entendu continue, sans couper ce qui joue ; il revient quand l'horloge revient. Sinon, l'App reprend son propre tempo (TAP).",
+                "The last tempo heard goes on, without cutting what plays; it comes back when the clock does. Otherwise the app takes its own tempo (TAP) back."),
+            prefs.getBoolean("holdTempo", true)) { prefs.edit().putBoolean("holdTempo", it).apply(); Native.holdTempo(it) }
         note(tr("Chaque boucle peut aussi suivre une autre horloge que le master (ses réglages › Horloge suivie). Les effets suivent toujours le master.",
             "Each loop can also follow another clock than the master (its settings › Clock followed). The effects always follow the master."))
     }
@@ -1253,12 +1782,14 @@ class MainActivity : ComponentActivity() {
         if (s.trig == 4) {
             for (o in 0 until 4) if (o != i) choice(tr("Après la boucle ${o + 1}", "After loop ${o + 1}") + (loopBank.slots[o].label.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
                 null, s.after == o) { s.after = o; loopBank.apply(i); sh.refresh() }
-            slider(tr("Après au moins", "After at least"), s.afterMin, 1, 16, { tr("$it lecture(s)", "$it play(s)") }) {
+            // (in half-passes: 2 is one pass, 3 a pass and a half, 1 half a pass: the same two sliders, in steps of a half)
+            slider(tr("Après au moins", "After at least"), s.afterMin, 1, 32, { tr("${halves(it)} lecture(s)", "${halves(it)} play(s)") }) {
                 s.afterMin = it; if (s.afterMax < it) s.afterMax = it; loopBank.apply(i)
             }
-            slider(tr("Au plus (tirage au hasard entre les deux)", "At most (drawn at random between the two)"), s.afterMax, 1, 16, { tr("$it lecture(s)", "$it play(s)") }) {
+            slider(tr("Au plus (tirage au hasard entre les deux)", "At most (drawn at random between the two)"), s.afterMax, 1, 32, { tr("${halves(it)} lecture(s)", "${halves(it)} play(s)") }) {
                 s.afterMax = it; if (s.afterMin > it) s.afterMin = it; loopBank.apply(i)
             }
+            note(tr("Une demi-lecture tombe au milieu du son de l'autre boucle : « 1,5 » part au milieu de sa deuxième lecture.", "Half a play falls in the middle of the other loop's sound: \"1.5\" starts in the middle of its second play."))
         }
         choice(tr("En même temps qu'une autre boucle", "Together with another loop"),
             tr("Armée, elle part à l'instant où l'autre part (au toucher, à l'horloge, à une note…)", "Armed, it starts the instant the other one starts (on touch, on the clock, on a note…)"), s.trig == 6) { s.trig = 6; loopBank.apply(i); sh.refresh() }
@@ -1349,34 +1880,19 @@ class MainActivity : ComponentActivity() {
         val sh = Sheet(this).onClose { sheet = null }
         sheet = sh
         sh.show(tr("Boucle ${i + 1}", "Loop ${i + 1}") + (s.label.ifEmpty { s.name }.let { if (it.isNotEmpty()) " · $it" else "" })) {
-            group(tr("Fichier", "File"))
-            nav(tr("Nom", "Name"), s.label.ifEmpty { "${i + 1}" },
-                tr("10 caractères au plus ; le bouton en montre 5. Vide : le numéro.", "10 characters at most; the button shows 5. Empty: the number.")) { renameLoop(i) { sh.refresh() } }
-            nav(if (s.name.isEmpty()) tr("Choisir un WAV", "Choose a WAV") else s.name,
-                if (s.seconds > 0f) "%.1f s".format(s.seconds) else null,
-                tr("Toucher pour en prendre un autre (plus de 30 s : choix du passage)", "Tap to take another (over 30 s: choose the passage)")) {
-                sh.close(); chooseLoopFile(i)
-            }
-            if (s.uri != null) nav(tr("Passage, enveloppe, panoramique", "Passage, envelope, pan"), "%.1f → %.1f s".format(s.from, s.to),
-                tr("Le calage, l'enveloppe ADSR sur l'onde et le panoramique", "The snap, the ADSR envelope on the wave and the pan")) {
-                sh.close(); openPassage(i, android.net.Uri.parse(s.uri))
-            }
-            group(tr("Sens", "Direction"))
-            for ((d, name) in listOf(0 to tr("En avant →", "Forward →"), 1 to tr("À l'envers ←", "Backward ←"), 2 to tr("Aller-retour ↔", "Back and forth ↔")))
-                choice(name, null, s.dir == d) { s.dir = d; loopBank.apply(i); sh.refresh() }
-            choice(tr("Au hasard", "Random"), tr("16 tranches jouées dans un ordre au hasard", "16 slices played in a random order"), s.dir == 3) { s.dir = 3; loopBank.apply(i); sh.refresh() }
-            choice(tr("Glitch", "Glitch"), tr("Répétitions courtes, sauts et tranches à l'envers, au hasard", "Short repeats, jumps and backward slices, at random"), s.dir == 4) { s.dir = 4; loopBank.apply(i); sh.refresh() }
-            group(tr("Répétition", "Repeat"))
-            choice(tr("En boucle ↻", "Looped ↻"), tr("Elle repart au début jusqu'à l'arrêt", "It goes round until stopped"), !s.once) { s.once = false; loopBank.apply(i); sh.refresh() }
-            choice(tr("Une seule fois 1×", "Once 1×"), tr("Elle joue son passage une fois, puis s'arrête", "It plays its passage once, then stops"), s.once) { s.once = true; loopBank.apply(i); sh.refresh() }
-            group(tr("Réglages", "Settings"))
+            // (two levels: nine lines here, each showing its state; the rest one tap away)
+            nav(tr("Nom", "Name"), s.label.ifEmpty { "${i + 1}" }) { renameLoop(i) { sh.refresh() } }
+            nav(tr("Fichier et passage", "File and passage"),
+                if (s.name.isEmpty()) tr("aucun", "none") else s.name.take(14) + (if (s.uri != null) " · %.1f→%.1f s".format(s.from, s.to) else "")) {
+                sh.push(tr("Fichier et passage", "File and passage")) { loopFilePage(i, sh) } }
+            nav(tr("Lecture", "Playing"), loopDirName(s.dir) + " · " + if (s.once) tr("une fois", "once") else tr("en boucle", "looped")) {
+                sh.push(tr("Lecture", "Playing")) { loopPlayPage(i, sh) } }
             nav(tr("Départ", "Start"), startSummary(s)) { sh.push(tr("Départ", "Start")) { loopStartGroups(i, sh) } }
             nav(tr("Arrêt et horloge", "Stop and clock"),
                 when (s.stop) { 0 -> tr("tout de suite", "at once"); 2 -> tr("fin du passage", "end of pass"); else -> tr("même pas", "same step") }) {
                 sh.push(tr("Arrêt et horloge", "Stop and clock")) { loopStopGroups(i, sh) } }
             nav(tr("Hauteur et tempo", "Pitch and tempo"), loopBank.tag(i).ifEmpty { tr("aucun", "none") }) {
                 sh.push(tr("Hauteur et tempo", "Pitch and tempo")) { loopPitchGroups(i, sh) } }
-            group(tr("Son", "Sound"))
             slider(tr("Volume", "Volume"), s.volPct, 0, 150, { "$it %" }) { s.volPct = it; loopBank.apply(i) }
             nav(tr("Égaliseur", "Equalizer"), if (s.eqLo == 0 && s.eqMid == 0 && s.eqHi == 0) tr("à plat", "flat") else "${s.eqLo} / ${s.eqMid} / ${s.eqHi} dB") {
                 sh.push(tr("Égaliseur de la boucle ${i + 1}", "Loop ${i + 1} equalizer")) { loopEqPage(i, sh) } }
@@ -1391,6 +1907,68 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun loopDirName(d: Int) = when (d) {
+        1 -> tr("à l'envers", "backward"); 2 -> tr("aller-retour", "back and forth"); 3 -> tr("au hasard", "random")
+        4 -> tr("glitch", "glitch"); else -> tr("en avant", "forward") }
+
+    /** CALER (0.55): the loops fitted to the tempo, or back to what each one did */
+    private fun toggleCaler() {
+        val on = !prefs.getBoolean("loopCaler", false)
+        val was = loopBank.setCaler(on, prefs.getInt("loopCalerPrev", 0))
+        prefs.edit().putBoolean("loopCaler", on).apply { if (on) putInt("loopCalerPrev", was) }.apply()
+        loopsView.caler = on
+        loopsView.invalidate()
+        notify(if (on) tr("CALER : les boucles suivent le tempo. Badge ambre : trop étirée, touche-le (×2 / ÷2).", "FIT: the loops follow the tempo. Amber badge: stretched too far, tap it (×2 / ÷2).")
+            else tr("CALER coupé : chaque boucle reprend son réglage", "FIT off: each loop takes its own setting back"), long = on)
+    }
+
+    /** a loop stretched too far: its length counted twice as many bars (×2) or half (÷2), the fit each gives */
+    private fun fitSheet(i: Int) {
+        val s = loopBank.slots[i]
+        val bars = if (s.originBars > 0) s.originBars else LoopTempo.autoBars(s.seconds)
+        val sh = Sheet(this).onClose { sheet = null; loopsView.invalidate() }
+        sheet = sh
+        fun fit(b: Int) = LoopTempo.factor(LoopTempo.bpmOf(s.seconds, b), loopBank.tempo)
+        sh.show(tr("Caler la boucle ${i + 1}", "Fit loop ${i + 1}")) {
+            info(tr("En ce moment", "Now"), tr("$bars mesure(s) : ≈%.0f BPM, ×%.2f", "$bars bar(s): ≈%.0f BPM, ×%.2f").format(LoopTempo.bpmOf(s.seconds, bars), fit(bars)).replace('.', ','))
+            group(tr("Compter sa longueur autrement", "Count its length another way"))
+            for ((b, name) in listOf(bars * 2 to tr("×2 : deux fois plus de mesures", "×2: twice as many bars"), bars / 2 to tr("÷2 : deux fois moins de mesures", "÷2: half as many bars"))) {
+                if (b < 1 || b > 64) continue
+                val f = fit(b)
+                choice(name, tr("$b mesure(s) : ≈%.0f BPM, ×%.2f", "$b bar(s): ≈%.0f BPM, ×%.2f").format(LoopTempo.bpmOf(s.seconds, b), f).replace('.', ',') +
+                    if (LoopTempo.good(f)) tr(" · sonne bien", " · sounds fine") else "", false) {
+                    s.originBars = b; s.originBpm = 0f; loopBank.apply(i); sh.close()
+                }
+            }
+            note(tr("Ne change pas le son chargé : seulement le nombre de mesures qu'il fait, donc son étirement. Il sonne le mieux entre ×0,75 et ×1,5.",
+                "Does not change the sound loaded: only the number of bars it makes, so its stretch. It sounds best between ×0.75 and ×1.5."))
+        }
+    }
+
+    /** a loop's settings, 2nd level: its WAV and its passage (the same gestures as before) */
+    private fun Sheet.Page.loopFilePage(i: Int, sh: Sheet) {
+        val s = loopBank.slots[i]
+        nav(if (s.name.isEmpty()) tr("Choisir un WAV", "Choose a WAV") else tr("Choisir un autre WAV", "Choose another WAV"),
+            if (s.name.isEmpty()) null else s.name + if (s.seconds > 0f) " · %.1f s".format(s.seconds) else "",
+            tr("Plus de 30 s : choix du passage", "Over 30 s: choose the passage")) { sh.close(); chooseLoopFile(i) }
+        if (s.uri != null) nav(tr("Passage", "Passage"), "%.1f → %.1f s".format(s.from, s.to)) {
+            sh.close(); openPassage(i, android.net.Uri.parse(s.uri)) }
+        note(tr("Le passage ouvre l'écran de l'onde : calage, enveloppe ADSR et panoramique.", "The passage opens the wave's screen: snap, ADSR envelope and pan."))
+    }
+
+    /** a loop's settings, 2nd level: which way it plays, and whether it repeats */
+    private fun Sheet.Page.loopPlayPage(i: Int, sh: Sheet) {
+        val s = loopBank.slots[i]
+        group(tr("Sens", "Direction"))
+        for ((d, name) in listOf(0 to tr("En avant →", "Forward →"), 1 to tr("À l'envers ←", "Backward ←"), 2 to tr("Aller-retour ↔", "Back and forth ↔")))
+            choice(name, null, s.dir == d) { s.dir = d; loopBank.apply(i); sh.refresh() }
+        choice(tr("Au hasard", "Random"), tr("16 tranches jouées dans un ordre au hasard", "16 slices played in a random order"), s.dir == 3) { s.dir = 3; loopBank.apply(i); sh.refresh() }
+        choice(tr("Glitch", "Glitch"), tr("Répétitions courtes, sauts et tranches à l'envers, au hasard", "Short repeats, jumps and backward slices, at random"), s.dir == 4) { s.dir = 4; loopBank.apply(i); sh.refresh() }
+        group(tr("Répétition", "Repeat"))
+        choice(tr("En boucle ↻", "Looped ↻"), tr("Elle repart au début jusqu'à l'arrêt", "It goes round until stopped"), !s.once) { s.once = false; loopBank.apply(i); sh.refresh() }
+        choice(tr("Une seule fois 1×", "Once 1×"), tr("Elle joue son passage une fois, puis s'arrête", "It plays its passage once, then stops"), s.once) { s.once = true; loopBank.apply(i); sh.refresh() }
     }
 
     /** a loop's pitch (its length kept) and its tempo (stretched, its pitch kept): native/src/loops.rs, Signalsmith Stretch */
@@ -1572,7 +2150,7 @@ class MainActivity : ComponentActivity() {
 
     /** the mixer's own settings a project keeps (the firmware's are its "name@firmware" ones) */
     private val mixKeys = listOf("gExt", "balExt", "master", "muteExt", "muteMaster", "muteLoop", "gLoop",
-        "eq3", "eq4", "eq5", "eq6", "eq7", "eq8")
+        "eq3", "eq4", "eq5", "eq6", "eq7", "eq8", "eq9", "eq10", "eq11", "eq12", "eq13", "eq14")
 
     private fun prefJson(key: String, v: Any?): org.json.JSONObject? = when (v) {
         is Int -> org.json.JSONObject().put("k", key).put("t", "i").put("v", v)
@@ -1966,13 +2544,43 @@ class MainActivity : ComponentActivity() {
         if (!::recView.isInitialized) return
         recView.pastilles = recPastilles()
         recView.info = recInfo()
+        recView.waitText = recWaitText()
     }
 
     /** what starts an armed recording, in a word (the pastille's second line) */
     private fun recTriggerName(m: Int) = when (m) {
         1 -> tr("la mesure", "the bar"); 2 -> tr("note du mix", "mix note"); 3 -> tr("note émulé", "emulated note")
         4 -> tr("note FM-1", "FM-1 note"); 5 -> tr("note boucles", "loops note"); 6 -> tr("note radio", "radio note")
+        7 -> if (recorder.micExternal) tr("micro branché", "plugged mic") else tr("micro tél.", "phone mic")
         else -> tr("auto", "auto")
+    }
+
+    /** the recorder's microphone: the phone's own (false) or a plugged one (true), kept */
+    private fun setMicExternal(ext: Boolean) {
+        recorder.micExternal = ext
+        Recorder.micName = if (ext) tr("micro branché", "plugged mic") else tr("micro du téléphone", "phone mic")
+        prefs.edit().putBoolean("recMicExt", ext).apply()
+    }
+
+    private fun micGranted() = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** the microphone is wanted (a source, or the armed start): its permission asked if not given yet */
+    private fun needMic() {
+        if (micGranted()) return
+        notify(tr("Le micro a besoin de l'autorisation d'enregistrer : accepte-la, puis relance ●.", "The microphone needs the permission to record: accept it, then tap ● again."), long = true)
+        askMic.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    /** what an armed recording waits for, as a sentence (the recorder's screen and the message when arming) */
+    private fun recWaitText(m: Int = prefs.getInt("recTrig", 0)) = when (m) {
+        1 -> tr("Armé : j'attends la prochaine mesure", "Armed: waiting for the next bar")
+        2 -> tr("Armé : j'attends une note du mix", "Armed: waiting for a note of the mix")
+        3 -> tr("Armé : j'attends une note de l'émulé", "Armed: waiting for a note of the emulated FM-1")
+        4 -> tr("Armé : j'attends une note du FM-1", "Armed: waiting for a note of the FM-1")
+        5 -> tr("Armé : j'attends une note des boucles", "Armed: waiting for a note of the loops")
+        6 -> tr("Armé : j'attends une note de la radio", "Armed: waiting for a note of the radio")
+        7 -> tr("Armé : j'attends un son du ${Recorder.micName}", "Armed: waiting for a sound from the ${Recorder.micName}")
+        else -> tr("Armé : j'attends la mesure ou la première note du mix", "Armed: waiting for the bar or the mix's first note")
     }
 
     /** the page of what starts an armed recording */
@@ -1987,7 +2595,11 @@ class MainActivity : ComponentActivity() {
             Triple(4, tr("Une note du FM-1", "A note of the FM-1"), tr("Dès que le FM-1 branché sonne", "As soon as the plugged FM-1 sounds")),
             Triple(5, tr("Une note des boucles", "A note of the loops"), tr("Dès qu'une boucle joue", "As soon as a loop plays")))
         if (ifOn("radio")) l += Triple(6, tr("Une note de la radio", "A note of the radio"), tr("Dès que la radio web sonne", "As soon as the web radio sounds"))
-        for ((m, t, sub) in l) choice(t, sub, now == m) { prefs.edit().putInt("recTrig", m).apply(); Native.recTrigger(m) }
+        l += Triple(7, tr("Un son du micro", "A sound from the microphone"), tr("Dès que le ${Recorder.micName} entend quelque chose (choisi dans SOURCES ; lu seulement pendant l'enregistrement)", "As soon as the ${Recorder.micName} hears something (chosen in SOURCES; read only during the recording)"))
+        for ((m, t, sub) in l) choice(t, sub, now == m) {
+            prefs.edit().putInt("recTrig", m).apply(); Native.recTrigger(m)
+            if (m == 7) needMic()
+        }
         note(tr("Ne sert que si l'enregistrement est armé (●). La note est lue avant le volume du mixeur.", "Only when the recording is armed (●). The note is read before the mixer's volume."))
     }
 
@@ -2013,6 +2625,7 @@ class MainActivity : ComponentActivity() {
             0 -> { gEmuPct = v; applyGains(); fwPut("gEmu", v) }
             1 -> { gExtPct = v; applyGains(); prefs.edit().putInt("gExt", v).apply() }
             3 -> { loopPct = v; applyGains(); prefs.edit().putInt("gLoop", v).apply() }
+            4 -> { prefs.edit().putInt("radioVol", v).apply(); radio.volume(v); syncMixer() }
             else -> { masterPct = v; prefs.edit().putInt("master", v).apply(); applyMix() }
         }
     }
@@ -2104,6 +2717,7 @@ class MainActivity : ComponentActivity() {
             0 -> fwPut("muteEmu", if (off) 1 else 0)
             1 -> prefs.edit().putBoolean("muteExt", off).apply()
             2 -> prefs.edit().putBoolean("muteMaster", off).apply()
+            4 -> { prefs.edit().putBoolean("muteRadio", off).apply(); radio.mute = off; radio.volume(prefs.getInt("radioVol", 80)) }
             else -> prefs.edit().putBoolean("muteLoop", off).apply()
         }
         applyGains(); applyMix()
@@ -2112,7 +2726,8 @@ class MainActivity : ComponentActivity() {
     /** the mixer page as the settings are (they change from the menu too) */
     private fun syncMixer() {
         if (!::mixView.isInitialized) return
-        mixView.set(intArrayOf(gEmuPct, gExtPct, masterPct, loopPct), eqDb, muted)
+        mixView.radioOn = ifOn("radio")
+        mixView.set(intArrayOf(gEmuPct, gExtPct, masterPct, loopPct, prefs.getInt("radioVol", 80)), eqDb, muted)
     }
 
     private fun showRec() {
@@ -2159,11 +2774,13 @@ class MainActivity : ComponentActivity() {
         if (!ifOn("rec")) { notify(tr("L'enregistreur est retiré (Réglages › Mon interface)", "The recorder is turned off (Settings › My interface)")); return }
         if (!recorder.recording) {
             if (!running) { notify(tr("Allume d'abord la machine (⏻)", "Turn the machine on first (⏻)")); return }
+            recorder.micTrigger = prefs.getInt("recTrig", 0) == 7
+            if ((recorder.sources and Recorder.SRC_MIC != 0 || recorder.micTrigger) && !micGranted()) { needMic(); return }
             val err = recorder.start()
             if (err.isNotEmpty()) notify(tr("Enregistrement impossible : $err", "Cannot record: $err"), long = true)
             else notify(
-                if (recorder.bars > 0) tr("Armé : ${recorder.bars} mesure(s), départ à la mesure ou à la première note", "Armed: ${recorder.bars} bar(s), starts on the bar or the first note")
-                else tr("Armé : départ à la mesure ou à la première note", "Armed: starts on the bar or the first note"))
+                recWaitText() + (if (recorder.bars > 0) tr(" · ${recorder.bars} mesure(s)", " · ${recorder.bars} bar(s)") else "") +
+                    (if (recorder.micError.isNotEmpty()) " · " + recorder.micError else ""), long = recorder.micError.isNotEmpty())
             showRec()
             return
         }
@@ -2502,6 +3119,8 @@ class MainActivity : ComponentActivity() {
             nav(tr("Flasher le FM-1", "Flash the FM-1"), fwm.pluggedLabel(), tr("Choisir un firmware, sauvegarder, la banque, le secours", "Pick a firmware, back up, the bank, rescue")) { fwm.open(sh) }
             group(tr("Projets", "Projects"))
             nav(tr("Projets", "Projects"), projShown(), tr("Enregistrer, ouvrir, exporter", "Save, open, export")) { sh.push(tr("Projets", "Projects")) { projectsMenuPage(sh) } }
+            nav(tr("Mes fichiers", "My files"), null, tr("Avant de désinstaller, reprendre d'anciens fichiers, fichiers audio", "Before uninstalling, taking back old files, audio files")) {
+                sh.push(tr("Mes fichiers", "My files")) { filesPage(sh) } }
             group(tr("Son", "Sound"))
             nav(tr("Sortie", "Output"), outName(), tr("Où va le son, alignement, limiteur", "Where the sound goes, alignment, limiter")) { sh.push(tr("Sortie du son", "Sound output")) { outputPage() } }
             nav(tr("Mixeur et EQ", "Mixer and EQ"), mixSummary()) { sh.push(tr("Mixeur et EQ", "Mixer and EQ")) { mixerPage() } }
@@ -2551,8 +3170,8 @@ class MainActivity : ComponentActivity() {
         nav(tr("Sources et set-up", "Sources and set-up"), tr("${setup.sources.size} sources", "${setup.sources.size} sources")) {
             sh?.push(tr("Sources", "Sources")) { sourcesPage() } }
         group(tr("Tempo", "Tempo"))
-        nav(tr("Qui donne le tempo", "Who keeps time"), masterName(), tag = tr("↻ peut redémarrer l'émulé", "↻ may restart the emulated FM-1")) {
-            sh?.push(tr("Qui donne le tempo", "Who keeps time")) { masterPage() } }
+        nav(tr("Tempo : qui mène, qui suit", "Tempo: who leads, who follows"), masterName(), tag = tr("↻ peut redémarrer l'émulé", "↻ may restart the emulated FM-1")) {
+            sh?.push(tr("Tempo", "Tempo")) { masterPage() } }
         if (ifOn("radio")) {
             group(tr("Radio web", "Web radio"))
             nav(tr("Radio web", "Web radio"), radioName(), tr("Une radio du monde comme source : on l'entend et on peut l'enregistrer", "A radio from anywhere as a source: heard with the rest, and recordable")) {
@@ -2597,7 +3216,8 @@ class MainActivity : ComponentActivity() {
     private fun applyMix() {
         Native.setMix(balEmuPct / 100f, balExtPct / 100f, if (muted[2]) 0f else masterPct / 100f)
         Native.setLoopBal(balLoopPct / 100f)
-        for (s in 0 until 3) Native.setEq(s, eqDb[3 * s].toFloat(), eqDb[3 * s + 1].toFloat(), eqDb[3 * s + 2].toFloat())
+        // (strip 3: the loops' strip, the engine's source 3; strip 4: the web radio, its source 8)
+        for (s in 0 until 5) Native.setEq(if (s == 4) 8 else s, eqDb[3 * s].toFloat(), eqDb[3 * s + 1].toFloat(), eqDb[3 * s + 2].toFloat())
         syncMixer()
     }
 
@@ -2634,6 +3254,12 @@ class MainActivity : ComponentActivity() {
         group(tr("Boucles", "Loops"))
         slider("Volume", loopPct, 0, 150, { "$it %" }) { loopPct = it; applyGains(); prefs.edit().putInt("gLoop", it).apply(); syncMixer() }
         slider("Balance", balLoopPct, -100, 100, { balName(it) }) { balLoopPct = snap(it); prefs.edit().putInt("balLoop", balLoopPct).apply(); applyMix() }
+        nav(tr("EQ des boucles", "Loops' EQ"), eqSummary(3), tr("Sur toutes les boucles ensemble, après l'EQ de chacune", "On all the loops together, after each one's EQ")) {
+            sheet?.push(tr("EQ · boucles", "EQ · loops")) { eqPage(3) } }
+        if (ifOn("radio")) {
+            group(tr("Radio web", "Web radio"))
+            nav("EQ", eqSummary(4)) { sheet?.push(tr("EQ · radio", "EQ · radio")) { eqPage(4) } }
+        }
         group(tr("Sortie", "Output"))
         slider("Master", masterPct, 0, 150, { "$it %" }) { masterPct = it; prefs.edit().putInt("master", it).apply(); applyMix() }
         nav("EQ master", eqSummary(2)) { sheet?.push("EQ · master") { eqPage(2) } }
@@ -2642,7 +3268,7 @@ class MainActivity : ComponentActivity() {
             applyGains()
             prefs.edit().putInt("gExt", 100).putInt("balExt", 0).putInt("balLoop", 0).putInt("master", 100).putInt("gLoop", 100).apply()
             fwPut("gEmu", 100); fwPut("balEmu", 0)
-            for (i in 0 until 9) { eqDb[i] = 0; putEq(i, 0) }
+            for (i in 0 until 15) { eqDb[i] = 0; putEq(i, 0) }
             applyMix(); sheet?.refresh()
         }
         note(tr("Ordre : l'EQ de chaque FM-1, son volume et sa balance, puis le master et son EQ, puis le limiteur. ", "Order: each FM-1's EQ, its volume and balance, then the master and its EQ, then the limiter. ") +
@@ -2787,6 +3413,21 @@ class MainActivity : ComponentActivity() {
             }
         note(tr("Un fichier par source cochée, alignés au même instant : « nom - mix », « nom - émulé », « nom - FM-1 », « nom - boucles ». Le mix seul garde le nom tel quel.",
             "One file per source ticked, aligned to the same instant: \"name - mix\", \"name - emulated\", \"name - FM-1\", \"name - loops\". The mix alone keeps the name as it is."))
+        // the microphone: the phone's own, or a plugged one (one at a time; the FM-1's USB input is its own source above)
+        group(tr("Micro (enregistré seul : ni dans le mix ni dans le mixeur, pas de larsen)", "Microphone (recorded alone: not in the mix nor in the mixer, no feedback)"))
+        val micOn = recorder.sources and Recorder.SRC_MIC != 0
+        for ((ext, title, sub) in listOf(
+            Triple(false, tr("Le micro du téléphone", "The phone's microphone"), tr("Celui intégré au téléphone, même si un casque est branché", "The one built into the phone, even with a headset plugged in")),
+            Triple(true, tr("Un micro branché", "A plugged microphone"), tr("Casque avec micro, micro USB ou Bluetooth ; jamais l'entrée USB du FM-1", "Headset with a mic, USB or Bluetooth microphone; never the FM-1's USB input"))))
+            toggle(title, sub, micOn && recorder.micExternal == ext, tag = TAG_REC) {
+                if (it) { needMic(); setMicExternal(ext) }
+                val now = if (it) recorder.sources or Recorder.SRC_MIC else recorder.sources and Recorder.SRC_MIC.inv()
+                if (now == 0) notify(tr("Au moins une source", "At least one source"))
+                else { recorder.sources = now; prefs.edit().putInt("recSrc", now).apply(); refreshRecChips() }
+                sheet?.refresh()
+            }
+        note(tr("Le micro n'est ouvert que pendant un enregistrement qui le prend. Selon les téléphones, il ne peut pas tourner en même temps que l'entrée USB du FM-1.",
+            "The microphone is opened only during a recording that takes it. On some phones it cannot run at the same time as the FM-1's USB input."))
     }
 
     // ------------------------------------------------------------------ session profiles (SessionProfiles.kt)
@@ -2882,6 +3523,12 @@ class MainActivity : ComponentActivity() {
         group()
         action(tr("Composer à partir de l'état actuel", "Compose from the current state"), tr("Coche ce que tu gardes ; le retard et la charge estimés se recalculent à chaque case", "Tick what you keep; the delay and load estimates follow each box")) {
             val c = nowChoice(tr("Ma composition", "My composition")); ifDraft = c; sheet?.push(tr("Composer", "Compose")) { interfaceDetailPage(c, null) } }
+        group(tr("Panneaux", "Panels"))
+        nav(tr("Ordre des panneaux du haut", "Order of the top panels"), orderSummary(false), tag = TAG_NEXT) {
+            sheet?.push(tr("Panneaux du haut", "Top panels")) { panelOrderPage(false) } }
+        nav(tr("Ordre des panneaux du bas", "Order of the bottom panels"), orderSummary(true), tag = TAG_NEXT) {
+            sheet?.push(tr("Panneaux du bas", "Bottom panels")) { panelOrderPage(true) } }
+        nav(tr("Passer d'un panneau à l'autre", "Changing panel"), swipeSummary()) { sheet?.push(tr("Passer d'un panneau à l'autre", "Changing panel")) { swipePage() } }
         group(tr("Disposition de l'écran", "Screen layout"))
         for ((t, sub, k) in listOf(
             Triple(tr("Piano", "Piano"), tr("Le clavier de 27 touches, comme aujourd'hui", "The 27-key keyboard, as now"), 0),
@@ -2981,7 +3628,8 @@ class MainActivity : ComponentActivity() {
             RadioPlayer.FAILED -> radio.message
             else -> tr("arrêtée", "stopped")
         })
-        slider(tr("Volume de la radio", "Radio volume"), prefs.getInt("radioVol", 80), 0, 150, { "$it %" }) { prefs.edit().putInt("radioVol", it).apply(); radio.volume(it) }
+        slider(tr("Volume de la radio", "Radio volume"), prefs.getInt("radioVol", 80), 0, 150, { "$it %" }) { prefs.edit().putInt("radioVol", it).apply(); radio.volume(it); syncMixer() }
+        nav(tr("Égaliseur", "Equalizer"), eqSummary(4)) { sheet?.push(tr("EQ · radio", "EQ · radio")) { eqPage(4) } }
         note(tr("La radio passe dans le mix : tu l'entends avec le reste, et « Contenu » de l'enregistrement peut la prendre seule (« nom - radio »). Formats : MP3 et AAC.",
             "The radio goes into the mix: you hear it with the rest, and the recording's \"Content\" can take it alone (\"name - radio\"). Formats: MP3 and AAC."))
     }
@@ -3076,6 +3724,19 @@ class MainActivity : ComponentActivity() {
             else tr("Pas de mesure pour ce firmware : 240 MHz", "No measurement for this firmware: 240 MHz"), mhz == MHZ_AUTO, tag = TAG_RESTART) { setClock(MHZ_AUTO) }
         for (v in intArrayOf(240, 200, 160, 120)) choice("$v MHz", if (v == 240) tr("Celle du vrai FM-1", "The real FM-1's") else null, mhz == v, tag = TAG_RESTART) { setClock(v) }
         note(tr("Redémarre le firmware émulé. Si le son craque ou que la charge dépasse 100 %, baisse l'horloge.", "Restarts the emulated firmware. If the sound crackles or the load goes over 100 %, lower the clock."))
+        group(tr("Auto adaptatif", "Adaptive Auto"))
+        for ((v, t, sub) in listOf(
+            Triple(0, tr("Ne pas surveiller", "Do not watch"), tr("L'horloge reste celle d'Auto", "The clock stays Auto's")),
+            Triple(1, tr("Demander", "Ask"), tr("Si le son craque ou que la charge reste au maximum, l'app propose quoi faire", "When the sound crackles or the load stays at its maximum, the app asks what to do")),
+            Triple(2, tr("Décider seule", "Decide alone"), tr("L'app baisse l'horloge d'un cran (20 MHz) et redémarre le firmware, sans demander", "The app lowers the clock one step (20 MHz) and restarts the firmware, without asking")))) {
+            choice(t, sub, autoAdapt() == v) { prefs.edit().putInt("autoAdapt", v).apply(); sheet?.refresh() }
+        }
+        val l = learnedMhz(firmware)
+        info(tr("Appris pour ce téléphone", "Learned for this phone"), if (l != null) "$l MHz" else tr("rien : l'horloge d'Auto n'a pas eu besoin de baisser", "nothing: Auto's clock did not need lowering"))
+        if (l != null) action(tr("Réessayer plus haut", "Try higher again"), tr("Efface ce qui a été appris et redémarre le firmware à l'horloge d'Auto", "Forgets what was learned and restarts the firmware at Auto's clock"), tag = TAG_RESTART) {
+            prefs.edit().remove(mhzKey(firmware)).apply(); descents.reset(); restart(); sheet?.refresh() }
+        note(tr("Seulement avec l'horloge « Auto » : un MHz choisi à la main est respecté. L'horloge ne descend pas sous le minimum mesuré du firmware, ni plus de ${AutoMhz.MAX_DOWN} fois de suite ; elle est retenue par firmware et par téléphone. Jamais pendant un enregistrement.",
+            "Only with the \"Auto\" clock: a MHz picked by hand is kept. The clock does not go under the firmware's measured minimum, nor lower ${AutoMhz.MAX_DOWN} times in a row; it is kept per firmware and per phone. Never during a recording."))
     }
 
     private fun setClock(v: Int) { if (v != mhz) { mhz = v; fwPut("mhz", v); restart() } }
@@ -3206,23 +3867,29 @@ class MainActivity : ComponentActivity() {
     private fun loadSetup() { setup = Sources.decode(prefs.getString("setup", null)) ?: Sources.simple(firmwareLabel(firmware)) }
     private fun keepSetup() { prefs.edit().putString("setup", Sources.encode(setup)).apply() }
 
-    private fun clockRole() = when (clockMaster()) { 1 -> Sources.FM1_A; 2 -> if (emuTempo() == 0) "app" else "emu-fw"; else -> "auto" }
+    private fun clockRole() = when (clockMaster()) { 1 -> if (multiFm1()) clockFm1() else Sources.FM1_A; 2 -> if (emuTempo() == 0) "app" else "emu-fw"; else -> "auto" }
 
     /** the set-up as things are now: the emulated one's name, the roles (from the settings that decide them) */
     private fun syncSetup(): Sources.Setup {
         setup.byId(Sources.EMU)?.name = firmwareLabel(firmware)
         setup.clock = clockRole()
-        setup.out = if (outTarget == AudioIo.OUT_FM1) Sources.FM1_A else "phone"
-        setup.panel = Sources.FM1_A
+        setup.out = if (outTarget == AudioIo.OUT_FM1) (if (multiFm1()) outFm1() else Sources.FM1_A) else "phone"
+        setup.panel = if (multiFm1()) panelFm1() else Sources.FM1_A
         keepSetup()
         return setup
     }
 
     /** the roles of [s] put into the settings that decide them (before the machine starts: it reads them) */
     private fun applySetupRoles(s: Sources.Setup) {
-        val (m, t) = when (s.clock) { Sources.FM1_A -> 1 to emuTempo(); "app" -> 2 to 0; "emu-fw" -> 2 to 1; else -> 0 to emuTempo() }
+        if (multiFm1() && s.clock.startsWith("fm1-") && s.byId(s.clock) != null) prefs.edit().putString("clockFm1", s.clock).apply()
+        val (m, t) = when (s.clock) { Sources.FM1_A, "fm1-b", "fm1-c", "fm1-d" -> 1 to emuTempo(); "app" -> 2 to 0; "emu-fw" -> 2 to 1; else -> 0 to emuTempo() }
         prefs.edit().putInt("clockMaster", m).putInt("emuTempo", t).apply()
         val out = if (s.out == "phone") AudioIo.OUT_PHONE else AudioIo.OUT_FM1
+        // (several FM-1s, beta: which FM-1 gets the sound, which lends its panel)
+        if (multiFm1()) {
+            if (s.out != "phone" && s.byId(s.out) != null) prefs.edit().putString("outFm1", s.out).apply()
+            if (s.byId(s.panel) != null) prefs.edit().putString("panelFm1", s.panel).apply()
+        }
         if (out != outTarget) setOut(out)
     }
 
@@ -3242,6 +3909,8 @@ class MainActivity : ComponentActivity() {
     private fun watchSources() {
         val seen = seenFm1() ?: return
         val a = setup.byId(Sources.FM1_A) ?: return
+        // (several FM-1s: one already kept as another is not the first one's; with one FM-1, as before)
+        if (multiFm1() && Sources.usbSources(setup).size > 1 && Sources.known(setup, seen)?.let { it.id != a.id } == true) return
         val kept = a.ident
         val better = kept == null || Sources.fit(kept, seen) < 2 || (kept.serial.isEmpty() && seen.serial.isNotEmpty()) || kept.port != seen.port
         if (better) { a.ident = seen; keepSetup() }
@@ -3254,6 +3923,296 @@ class MainActivity : ComponentActivity() {
         "phone" -> tr("Le téléphone", "The phone"); "" -> "—"
         else -> setup.byId(r)?.name ?: r
     }
+
+    // ------------------------------------------------------------------ several FM-1s (beta, step 1b)
+
+    private var fmFinder: FmFinder? = null
+    private var fmFound: Sources.Ident? = null
+    private var fmName = ""
+
+    private fun fm1sPlugged(): List<Sources.Ident> {
+        val um = getSystemService(android.content.Context.USB_SERVICE) as android.hardware.usb.UsbManager
+        return um.deviceList.values.filter { d ->
+            val midi = (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == android.hardware.usb.UsbConstants.USB_CLASS_AUDIO && d.getInterface(it).interfaceSubclass == 3 }
+            Fm1Id.looksLikeFm1(d.vendorId, d.productId, runCatching { d.productName ?: "" }.getOrDefault(""), midi)
+        }.map { identOfUsb(it) }
+    }
+
+    private fun identOfUsb(d: android.hardware.usb.UsbDevice): Sources.Ident {
+        val um = getSystemService(android.content.Context.USB_SERVICE) as android.hardware.usb.UsbManager
+        return Sources.Ident(d.vendorId, d.productId, runCatching { d.productName ?: "" }.getOrDefault(""),
+            runCatching { d.manufacturerName ?: "" }.getOrDefault(""),
+            if (um.hasPermission(d)) runCatching { d.serialNumber ?: "" }.getOrDefault("") else "", d.deviceName)
+    }
+
+    /**
+     * Several FM-1s (beta, step 1c), now and then: with the switch on and an "FM-1 B" recognised and plugged, it is
+     * read by its own reader into the FM-1's strip; otherwise (and always with the switch off) nothing is read but the
+     * first FM-1, as before.
+     */
+    private fun syncSecond() {
+        val b = if (multiFm1()) setup.byId("fm1-b")?.ident else null
+        if (b == null || fm1sPlugged().none { Sources.sameDevice(b, it) }) { audio.setSecond(null); return }
+        Native.ext2Gain(prefs.getInt("ext2Gain", 100) / 100f)
+        audio.setSecond { d -> Sources.sameDevice(b, identOfUsb(d)) }
+    }
+
+    // ------------------------------------------------------------------ targets (beta, step 1d)
+
+    /** the FM-1 that gets the sound when the output is "FM-1", the one that lends its panel (ids; FM-1 A by default) */
+    private fun outFm1() = prefs.getString("outFm1", Sources.FM1_A)?.takeIf { setup.byId(it) != null } ?: Sources.FM1_A
+    private fun panelFm1() = prefs.getString("panelFm1", Sources.FM1_A)?.takeIf { setup.byId(it) != null } ?: Sources.FM1_A
+    private var lastOutDev = -2
+    private var lastPanel = ""
+
+    /** the plugged FM-1s in the order Android numbers them (bus, then device: the order they were plugged in) */
+    private fun pluggedInOrder(): List<Sources.Ident> = fm1sPlugged().sortedBy { usbOrder(it.port) }
+    private fun usbOrder(path: String): Long { val p = path.split('/').mapNotNull { it.toLongOrNull() }; return (p.getOrNull(p.size - 2) ?: 0) * 1000 + (p.lastOrNull() ?: 0) }
+    private fun cardOf(d: android.media.AudioDeviceInfo): Int =
+        Regex("card=(\\d+)").find(runCatching { d.address ?: "" }.getOrDefault(""))?.groupValues?.get(1)?.toIntOrNull() ?: 99
+
+    /**
+     * The output Android offers for the FM-1 [id]. Android does not say which USB device an output is: its sound
+     * cards are numbered in the order the FM-1s were plugged in, like the USB devices, so the n-th of each are paired
+     * (to check by ear: beta). One output only: that one, whichever FM-1 it is.
+     */
+    private fun outputOf(id: String, outs: List<android.media.AudioDeviceInfo>): android.media.AudioDeviceInfo? {
+        if (outs.size <= 1) return outs.firstOrNull()
+        val d = setup.byId(id)?.ident ?: return null
+        val order = pluggedInOrder()
+        if (order.size != outs.size) return null
+        val i = order.indexOfFirst { Sources.sameDevice(d, it) }
+        return if (i < 0) null else outs.sortedBy { cardOf(it) }[i]
+    }
+
+    /** the FM-1 that leads when "an FM-1 leads" (step 2) */
+    private fun clockFm1() = prefs.getString("clockFm1", Sources.FM1_A)?.takeIf { setup.byId(it) != null } ?: Sources.FM1_A
+    private var lastClockKey = ""
+
+    private fun isFm1Usb(d: android.hardware.usb.UsbDevice): Boolean {
+        val midi = (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == android.hardware.usb.UsbConstants.USB_CLASS_AUDIO && d.getInterface(it).interfaceSubclass == 3 }
+        return Fm1Id.looksLikeFm1(d.vendorId, d.productId, runCatching { d.productName ?: "" }.getOrDefault(""), midi)
+    }
+
+    /**
+     * Several FM-1s (beta, step 2): one clock. Only the leading FM-1's clock is heard (the others' taken out); when an
+     * FM-1 leads, its clock, Start and Stop go to the other FM-1s; when the app leads and sends its clock, it goes to
+     * all of them. Off: nothing of this.
+     */
+    private fun applyClock() {
+        if (!multiFm1()) {
+            if (midi.clockFrom != null) { midi.clockFrom = null; midi.relay = null; clockOut.targets = null; clockOut.panelIsTarget = false; lastClockKey = ""; midi.connect(ui) }
+            return
+        }
+        val lead = clockFm1()
+        val li = setup.byId(lead)?.ident
+        val fm1Leads = clockMaster() == 1
+        val isLead = { d: android.hardware.usb.UsbDevice -> li != null && Sources.sameDevice(li, identOfUsb(d)) }
+        val key = "$lead|$fm1Leads|${li?.port}"
+        midi.clockFrom = { info -> FmFinder.usbOf(info)?.let { !isFm1Usb(it) || isLead(it) } ?: true }
+        midi.relay = if (fm1Leads) { b, t -> clockOut.relay(b, t) } else null
+        val pi = setup.byId(panelFm1())?.ident
+        val panelLinked = panelRemote.linked
+        clockOut.panelIsTarget = panelLinked && !(fm1Leads && panelFm1() == lead)
+        clockOut.targets = { info ->
+            FmFinder.usbOf(info)?.let { d ->
+                isFm1Usb(d) && !(fm1Leads && isLead(d)) && !(panelLinked && pi != null && Sources.sameDevice(pi, identOfUsb(d)))
+            } ?: false
+        }
+        if (key != lastClockKey) { lastClockKey = key; midi.connect(ui) }
+    }
+
+    // ------------------------------------------------------------------ the output switch's fan (beta, step 2b)
+
+    private var fan: FanView? = null
+
+    /** the FM-1s for the fan: those known (beta, at least two plugged), the absent ones dim */
+    private fun fanItems(): List<FanView.Item> {
+        if (!multiFm1()) return emptyList()
+        val plugged = fm1sPlugged()
+        val items = Sources.usbSources(setup).map { src ->
+            val d = src.ident
+            FanView.Item(src.id, src.name, d != null && plugged.any { Sources.sameDevice(d, it) })
+        }
+        return if (items.count { it.usable } >= 2) items else emptyList()
+    }
+
+    private fun openFan() {
+        val items = fanItems()
+        if (items.isEmpty()) return
+        val loc = IntArray(2); outSwitch.getLocationOnScreen(loc)
+        val f = FanView(this, loc[0] + outSwitch.width / 2f, loc[1] + outSwitch.height.toFloat(), items)
+        (window.decorView as android.view.ViewGroup).addView(f, android.view.ViewGroup.LayoutParams(-1, -1))
+        fan = f
+    }
+
+    /** the finger let go at ([x], [y]) (x < 0: cancelled): on an FM-1, it gets the sound, and the output goes to it */
+    private fun closeFan(x: Float, y: Float) {
+        val f = fan ?: return
+        fan = null
+        (window.decorView as android.view.ViewGroup).removeView(f)
+        val k = if (x < 0) -1 else f.at(x, y)
+        if (k < 0) return
+        val it = f.items[k]
+        prefs.edit().putString("outFm1", it.id).apply()
+        lastOutDev = -2
+        if (outTarget != AudioIo.OUT_FM1) setOut(AudioIo.OUT_FM1)
+        syncSetup(); applyTargets()
+        notify(tr("Son : ", "Sound: ") + it.name)
+    }
+
+    /** the targets put to work: off (one FM-1), nothing is chosen, as before */
+    private fun applyTargets() {
+        outSwitch.holdMs = if (fanItems().isNotEmpty()) 1500L else 0L
+        applyClock()
+        if (!multiFm1()) {
+            if (audio.outPick != null) { audio.outPick = null; audio.route() }
+            if (panelRemote.pick != null) { panelRemote.pick = null; lastPanel = ""; repickPanel() }
+            return
+        }
+        val o = outFm1()
+        audio.outPick = { outs -> outputOf(o, outs) }
+        val dev = audio.currentOutputId()
+        if (dev != lastOutDev) { lastOutDev = dev; audio.route() }
+        val p = panelFm1()
+        val pd = setup.byId(p)?.ident
+        panelRemote.pick = if (pd == null) null else { info -> FmFinder.usbOf(info)?.let { Sources.sameDevice(pd, identOfUsb(it)) } == true }
+        if (p != lastPanel) { lastPanel = p; repickPanel() }
+    }
+
+    /** the panel's link let go, then looked for again (the FM-1 chosen) */
+    private fun repickPanel() {
+        if (fwHeld) return
+        panelRemote.stop()
+        ui.postDelayed({ if (!fwHeld) panelRemote.start() }, 800)
+    }
+
+    private fun Sheet.Page.targetsPage() {
+        val sh = sheet
+        val fm1s = Sources.usbSources(setup)
+        group(tr("Sortie du son (quand elle est sur « FM-1 »)", "Sound output (when it is on \"FM-1\")"))
+        for (src in fm1s) choice(src.name, null, outFm1() == src.id) {
+            prefs.edit().putString("outFm1", src.id).apply(); syncSetup(); lastOutDev = -2; applyTargets(); sh?.refresh() }
+        val outs = audio.fm1Outputs().size
+        note(if (outs <= 1 && fm1s.size > 1) tr("Android n'offre qu'une sortie FM-1 sur ce téléphone : le son va sur celle-là, quel que soit le choix. Le pilote de l'app saura envoyer le son à un FM-1 choisi à l'étape 3.",
+                "Android offers only one FM-1 output on this phone: the sound goes there whatever the choice. The app's driver will send the sound to a chosen FM-1 at step 3.")
+            else tr("Android offre $outs sorties FM-1. Il ne dit pas laquelle est quel FM-1 : l'app les apparie dans l'ordre où ils ont été branchés. Vérifie à l'oreille.",
+                "Android offers $outs FM-1 outputs. It does not say which is which FM-1: the app pairs them in the order they were plugged in. Check by ear."))
+        group(tr("PANEL MIDI (le FM-1 qui prête son panneau)", "PANEL MIDI (the FM-1 lending its panel)"))
+        for (src in fm1s) choice(src.name, null, panelFm1() == src.id) {
+            prefs.edit().putString("panelFm1", src.id).apply(); syncSetup(); applyTargets(); sh?.refresh() }
+        note(tr("Les touches de tous les FM-1 jouent l'émulé, comme avant. Le flashage se choisira à l'étape 5.",
+            "The keys of every FM-1 play the emulated one, as before. Flashing will be chosen at step 5."))
+        group(tr("Horloge (quand « un FM-1 mène » le tempo)", "Clock (when \"an FM-1 leads\" the tempo)"))
+        for (src in fm1s) choice(src.name, null, clockFm1() == src.id) {
+            prefs.edit().putString("clockFm1", src.id).apply(); syncSetup(); applyTargets(); sh?.refresh() }
+        note(tr("Seule l'horloge de ce FM-1 est écoutée ; son horloge, Start et Stop sont renvoyés aux autres FM-1, qui suivent. Quand l'app mène et envoie son horloge (Tempo), elle va à tous les FM-1. Les autres FM-1 doivent être réglés pour suivre l'horloge MIDI.",
+            "Only this FM-1's clock is heard; its clock, Start and Stop are sent on to the other FM-1s, which follow. When the app leads and sends its clock (Tempo), it goes to every FM-1. The other FM-1s must be set to follow the MIDI clock."))
+    }
+
+    private fun secondLine(): String {
+        if (!audio.secondActive) return audio.secondStatus().ifEmpty { tr("pas lu", "not read") }
+        val v = FloatArray(4); Native.ext2Info(v)
+        return audio.secondStatus() + tr(" · file %.0f ms · %d coupures".format(v[2], v[0].toInt()), " · queue %.0f ms · %d dropouts".format(v[2], v[0].toInt()))
+    }
+
+    private fun stopFmFinder() { fmFinder?.stop(); fmFinder = null }
+
+    private fun Sheet.Page.myFm1Page() {
+        val sh = sheet
+        val plugged = fm1sPlugged()
+        group(tr("Mes FM-1", "My FM-1s"))
+        for (src in Sources.usbSources(setup)) {
+            val d = src.ident
+            val here = d != null && plugged.any { Sources.sameDevice(d, it) || (src.id == Sources.FM1_A && plugged.size == 1) }
+            nav(src.name, if (here) tr("branché", "plugged") else tr("pas branché", "not plugged"),
+                if (d == null) tr("jamais vu", "never seen") else d.shown() + (if (d.port.isNotEmpty()) " · " + d.port else "")) {
+                sh?.push(src.name) { fm1Page(src.id) } }
+        }
+        group()
+        val next = Sources.nextFm1Id(setup)
+        if (next != null) action(tr("Ajouter un FM-1…", "Add an FM-1…"), tr("Branche-le, puis appuie sur une touche", "Plug it in, then press a key on it")) {
+            fmFound = null; fmName = ""; sh?.push(tr("Ajouter un FM-1", "Add an FM-1")) { fm1AddPage() } }
+        else note(tr("Quatre FM-1 au plus.", "Four FM-1s at most."))
+        note(tr("Les FM-1 se ressemblent tous pour l'USB : on les distingue par la touche que tu presses sur chacun, et par la prise du hub où il est branché. Si tu le changes de prise, refais la reconnaissance. Étape en préparation : le son, le panneau MIDI et le flashage se choisiront dans les étapes suivantes.",
+            "All FM-1s look alike to USB: they are told apart by the key you press on each, and by the hub socket they are plugged in. If you move one to another socket, recognise it again. Work in progress: the sound, the MIDI panel and the flashing will be chosen in the next steps."))
+    }
+
+    private fun Sheet.Page.fm1Page(id: String) {
+        val sh = sheet
+        val src = setup.byId(id) ?: return
+        group(src.name)
+        info(tr("Identité", "Identity"), src.ident?.shown() ?: tr("jamais vu", "never seen"))
+        src.ident?.takeIf { it.port.isNotEmpty() }?.let { info(tr("Prise USB", "USB socket"), it.port) }
+        if (id == "fm1-b") {
+            info(tr("Lecture du son", "Sound reading"), secondLine())
+            slider(tr("Niveau dans la tranche FM-1", "Level in the FM-1 strip"), prefs.getInt("ext2Gain", 100), 0, 200, { "$it %" }) {
+                prefs.edit().putInt("ext2Gain", it).apply(); Native.ext2Gain(it / 100f) }
+            note(tr("En attendant sa propre tranche du mixeur (étape 4), le FM-1 B s'ajoute à la tranche FM-1 : même EQ, balance et effet, et il est dans l'enregistrement « FM-1 ». Il est lu par le pilote de l'app (Android demande l'accès une fois).",
+                "Until it has its own mixer strip (step 4), FM-1 B joins the FM-1 strip: same EQ, balance and effect, and it is in the \"FM-1\" recording. It is read by the app's driver (Android asks for access once)."))
+            action(tr("Actualiser", "Refresh")) { syncSecond(); sh?.refresh() }
+        } else if (id != Sources.FM1_A) note(tr("Les FM-1 C et D seront lus à l'étape 4.", "FM-1 C and D will be read at step 4."))
+        action(tr("Renommer…", "Rename…")) {
+            askName(src.name) { n -> src.name = n; keepSetup(); sh?.refresh() }
+        }
+        if (id != Sources.FM1_A) action(tr("Oublier ce FM-1", "Forget this FM-1"), tr("Ses rôles retournent au premier FM-1", "Its roles go back to the first FM-1"), danger = true) {
+            Sources.removeFm1(setup, id); keepSetup(); watchSources(); sh?.pop()
+        }
+    }
+
+    private fun Sheet.Page.fm1AddPage() {
+        val sh = sheet
+        val found = fmFound
+        if (found == null) {
+            group(tr("Reconnaître un FM-1", "Recognise an FM-1"))
+            text(tr("1. Branche le FM-1 (sur le hub).\n2. Appuie sur une touche de ce FM-1.", "1. Plug the FM-1 in (on the hub).\n2. Press a key on this FM-1."))
+            info(tr("État", "State"), tr("en attente d'une touche…", "waiting for a key…"))
+            if (fmFinder?.running != true) {
+                val f = FmFinder(this@MainActivity)
+                f.onHeard = { d -> fmFound = d; stopFmFinder(); sheet?.refresh() }
+                fmFinder = f
+                f.start(ui)
+            }
+            action(tr("Annuler", "Cancel")) { stopFmFinder(); sh?.pop() }
+            return
+        }
+        val old = Sources.known(setup, found)
+        group(tr("Touche reçue", "Key received"))
+        info(tr("Appareil", "Device"), found.shown())
+        if (found.port.isNotEmpty()) info(tr("Prise USB", "USB socket"), found.port)
+        if (old != null) {
+            info(tr("Déjà connu comme", "Already known as"), old.name)
+            action(tr("Terminer", "Done")) { sh?.pop() }
+        } else if (Sources.nextFm1Id(setup) == null) {
+            note(tr("Quatre FM-1 au plus.", "Four FM-1s at most."))
+        } else {
+            val first = setup.byId(Sources.FM1_A)?.ident
+            // (the first FM-1 never seen: this one is it)
+            if (first == null) note(tr("Le premier FM-1 n'a jamais été vu : celui-ci sera enregistré comme lui.", "The first FM-1 was never seen: this one will be recorded as it."))
+            val nm = fmName.ifEmpty { if (first == null) setup.byId(Sources.FM1_A)?.name ?: "FM-1" else "FM-1 " + Sources.nextFm1Id(setup)!!.last().uppercaseChar() }
+            info(tr("Nom", "Name"), nm)
+            action(tr("Changer le nom…", "Change the name…")) { askName(nm) { n -> fmName = n; sh?.refresh() } }
+            action(tr("Enregistrer", "Save")) {
+                if (first == null) { setup.byId(Sources.FM1_A)?.let { it.ident = found; it.name = nm } }
+                else Sources.addFm1(setup, nm, found)
+                keepSetup(); watchSources()
+                notify(tr("« $nm » enregistré.", "\"$nm\" saved."))
+                sh?.pop()
+            }
+        }
+        action(tr("Recommencer", "Start again")) { fmFound = null; fmName = ""; sh?.refresh() }
+    }
+
+    private fun askName(cur: String, done: (String) -> Unit) {
+        val field = EditText(this).apply { setText(cur); setSelectAllOnFocus(true); isSingleLine = true }
+        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) }
+        AlertDialog.Builder(this).setTitle(tr("Nom du FM-1", "FM-1 name")).setView(box)
+            .setPositiveButton(tr("OK", "OK")) { _, _ -> done(field.text.toString().trim().take(24).ifEmpty { cur }) }
+            .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+    }
+
+    /** several FM-1s (beta): off by default; off, the app is exactly what it is with one FM-1 (docs/MULTI-SOURCES.md, G1) */
+    private fun multiFm1() = prefs.getBoolean("multiFm1", false)
 
     private fun Sheet.Page.sourcesPage() {
         val sh = sheet
@@ -3279,6 +4238,15 @@ class MainActivity : ComponentActivity() {
         info(tr("Qui prête son panneau", "Who lends its panel"), roleText(setup.panel))
         note(tr("Les rôles se changent là où ils se règlent : Tempo, Sortie, MIDI. Le volume, l'EQ et la balance de chaque source restent dans le Mixeur.",
             "The roles are changed where they are set: Tempo, Output, MIDI. Each source's volume, EQ and balance stay in the Mixer."))
+        group(tr("Plusieurs FM-1", "Several FM-1s"))
+        toggle(tr("Plusieurs FM-1 (bêta)", "Several FM-1s (beta)"),
+            tr("Jusqu'à 4 FM-1 en même temps. En préparation : pour l'instant, cela ne change rien", "Up to 4 FM-1s at once. In preparation: for now, it changes nothing"),
+            multiFm1(), tag = tr("bêta", "beta")) { prefs.edit().putBoolean("multiFm1", it).apply(); syncSecond(); applyTargets(); syncSetup(); sh?.refresh() }
+        if (multiFm1()) nav(tr("Mes FM-1", "My FM-1s"), "${Sources.usbSources(setup).size}", tag = tr("bêta", "beta")) {
+            sh?.push(tr("Mes FM-1", "My FM-1s")) { myFm1Page() } }
+        if (multiFm1() && Sources.usbSources(setup).size > 1) nav(tr("Cibles", "Targets"),
+            tr("son : ", "sound: ") + (setup.byId(outFm1())?.name ?: "") + tr(" · panel : ", " · panel: ") + (setup.byId(panelFm1())?.name ?: ""), tag = tr("bêta", "beta")) {
+            sh?.push(tr("Cibles", "Targets")) { targetsPage() } }
         group(tr("Le set-up", "The set-up"))
         action(tr("Enregistrer le set-up…", "Save the set-up…")) { saveSetupDialog() }
         action(tr("Charger un set-up…", "Load a set-up…")) { sh?.push(tr("Charger un set-up", "Load a set-up")) { loadSetupPage() } }
@@ -3457,8 +4425,9 @@ class MainActivity : ComponentActivity() {
         if (fx.isNotEmpty()) c.add(tr("effets : ", "effects: ") + fx.joinToString(", "))
         if (recorder.recording) c.add(tr("enregistrement", "recording"))
         if (outTarget == AudioIo.OUT_FM1) c.add(tr("sortie sur le FM-1", "output on the FM-1"))
-        else c.add(tr("sortie : ", "output: ") + audio.outputName() + audio.nativeSummary().let { if (it.isEmpty()) " · AudioTrack 44,1 kHz" + audio.nativeError.let { e -> if (e.isEmpty()) "" else " ($e)" } else " · $it" })
+        else c.add(tr("sortie : ", "output: ") + audio.outputName() + audio.nativeSummary().let { if (it.isEmpty()) " · AudioTrack 44,1 kHz (${audio.trackBufferFrames} trames, ${audio.trackUnderruns} " + tr("coupures", "dropouts") + ")" + audio.nativeError.let { e -> if (e.isEmpty()) "" else " ($e)" } else " · $it" })
         c.add(if (lowLatency) tr("latence basse", "low latency") else tr("latence normale", "normal latency"))
+        if (multiFm1() && audio.secondActive) c.add(tr("FM-1 B (bêta) : ", "FM-1 B (beta): ") + secondLine())
         val ql = FloatArray(2); Native.queuesLearned(ql)
         val learn = { v: Float -> if (v > 0f) "%.0f ms".format(v) else tr("en cours", "learning") }
         c.add(tr("files apprises : émulé ${learn(ql[0])}, FM-1 ${learn(ql[1])}", "queues learned: emulated ${learn(ql[0])}, FM-1 ${learn(ql[1])}"))

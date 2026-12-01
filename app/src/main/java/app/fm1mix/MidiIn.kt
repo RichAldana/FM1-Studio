@@ -22,12 +22,42 @@ class MidiIn(ctx: Context) {
     @Volatile var learner: ((MidiProfiles.Heard) -> Unit)? = null
     /** a plugged controller's CC that belongs to a fader of the faders panel: (fader, value) */
     @Volatile var faders: ((Int, Int) -> Unit)? = null
+    /**
+     * Several FM-1s (beta, step 2): whose clock, Start and Stop are heard ([clockFrom] false: taken out of its bytes),
+     * and where the leading FM-1's go ([relay], to the other FM-1s). null (the default): every device as always, the
+     * ports listened to as before. Read when a device is opened: [connect] again after a change.
+     */
+    @Volatile var clockFrom: ((MidiDeviceInfo) -> Boolean)? = null
+    @Volatile var relay: ((Byte, Long) -> Unit)? = null
+    private val rxOf = HashMap<MidiOutputPort, MidiReceiver>()
+
+    /** a device's bytes with its clock taken out (not the leader), or relayed (the leader), then as any device's */
+    private inner class Strip(private val leads: Boolean) : MidiReceiver() {
+        private val tmp = ByteArray(1024)
+        override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
+            var n = 0
+            for (i in offset until offset + minOf(count, tmp.size)) {
+                val b = msg[i]
+                val u = b.toInt() and 0xFF
+                if (u == 0xF8 || u == 0xFA || u == 0xFB || u == 0xFC) {
+                    if (!leads) continue
+                    relay?.invoke(b, timestamp)
+                }
+                tmp[n++] = b
+            }
+            if (n > 0) receiver.send(tmp, 0, n, timestamp)
+        }
+    }
+
     /** the names of the devices plugged now, one list each */
     private val known = mutableListOf<List<String>>()
     fun deviceNames(): List<List<String>> = synchronized(known) { known.toList() }
 
     private val mm = ctx.getSystemService(Context.MIDI_SERVICE) as MidiManager
     private val devices = mutableListOf<MidiDevice>()
+    private val ports = mutableListOf<MidiOutputPort>()
+    /** counts each connect(): a device that opens after a close() (or a newer connect()) is closed, not listened to */
+    @Volatile private var gen = 0
     private var callback: MidiManager.DeviceCallback? = null
 
     private val receiver = object : MidiReceiver() {
@@ -52,9 +82,11 @@ class MidiIn(ctx: Context) {
 
     @Suppress("DEPRECATION")
     fun connect(handler: Handler) {
-        mm.devices.forEach { open(it, handler) }
+        close()   // (never twice: a second listener on the same port doubles every tick of the clock)
+        val g = ++gen
+        mm.devices.forEach { open(it, handler, g) }
         val cb = object : MidiManager.DeviceCallback() {
-            override fun onDeviceAdded(info: MidiDeviceInfo) = open(info, handler)
+            override fun onDeviceAdded(info: MidiDeviceInfo) = open(info, handler, g)
             override fun onDeviceRemoved(info: MidiDeviceInfo) {
                 val n = info.properties.getString(MidiDeviceInfo.PROPERTY_NAME)
                 synchronized(known) { known.removeAll { it.firstOrNull() == n } }
@@ -64,7 +96,7 @@ class MidiIn(ctx: Context) {
         mm.registerDeviceCallback(cb, handler)
     }
 
-    private fun open(info: MidiDeviceInfo, handler: Handler) {
+    private fun open(info: MidiDeviceInfo, handler: Handler, g: Int) {
         if (info.outputPortCount == 0) return   // nothing sends to us
         val pr = info.properties
         val names = listOf(MidiDeviceInfo.PROPERTY_NAME, MidiDeviceInfo.PROPERTY_PRODUCT, MidiDeviceInfo.PROPERTY_MANUFACTURER)
@@ -73,14 +105,27 @@ class MidiIn(ctx: Context) {
         handler.post { onDevice?.invoke(names) }
         mm.openDevice(info, { dev ->
             if (dev != null) {
-                dev.openOutputPort(0)?.connect(receiver)
-                synchronized(devices) { devices += dev }
+                synchronized(devices) {
+                    if (g != gen) { runCatching { dev.close() }; return@openDevice }
+                    // (the same device twice: one listener only)
+                    if (devices.any { it.info.id == dev.info.id }) { runCatching { dev.close() }; return@openDevice }
+                    val cf = clockFrom
+                    val rx = if (cf == null) receiver else Strip(cf(info))
+                    dev.openOutputPort(0)?.let { it.connect(rx); ports += it; if (rx !== receiver) rxOf[it] = rx }
+                    devices += dev
+                }
             }
         }, handler)
     }
 
     fun close() {
+        gen++
         callback?.let { mm.unregisterDeviceCallback(it) }
-        synchronized(devices) { devices.forEach { runCatching { it.close() } }; devices.clear() }
+        callback = null
+        synchronized(devices) {
+            ports.forEach { runCatching { it.disconnect(rxOf[it] ?: receiver) }; runCatching { it.close() } }; ports.clear(); rxOf.clear()
+            devices.forEach { runCatching { it.close() } }; devices.clear()
+        }
+        synchronized(known) { known.clear() }
     }
 }

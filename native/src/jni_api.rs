@@ -256,8 +256,12 @@ pub extern "system" fn Java_app_fm1mix_Native_leds(env: JNIEnv, _c: JClass, out:
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_meters(env: JNIEnv, _c: JClass, out: JFloatArray) {
     // [emulated, real, what plays, what is recorded, the loops]: 2 values (0..1), 4 or 5 (above 1: it would clip)
-    let n = env.get_array_length(&out).unwrap_or(2).clamp(0, 5) as usize;
-    if n >= 5 {
+    let n = env.get_array_length(&out).unwrap_or(2).clamp(0, 6) as usize;
+    if n >= 6 {
+        if let Some(m) = with(|e| e.take_meters6()) {
+            let _ = env.set_float_array_region(&out, 0, &m);
+        }
+    } else if n >= 5 {
         if let Some(m) = with(|e| e.take_meters5()) {
             let _ = env.set_float_array_region(&out, 0, &m);
         }
@@ -373,6 +377,67 @@ pub extern "system" fn Java_app_fm1mix_Native_usbStats(env: JNIEnv, _c: JClass, 
     let _ = env.set_long_array_region(&out, 0, &v);
 }
 
+// ------------------------------------------------------------------ the second plugged FM-1 (beta, multi-sources step 1c)
+// (its own reader, beside USB_IN: the first FM-1's path is not touched)
+
+static USB_IN2: Mutex<Option<crate::usbin::Reader>> = Mutex::new(None);
+
+/// As `usbStart`, for the second FM-1: into its own queue (Engine::push_capture2). "" or an error.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_usbStart2(mut env: JNIEnv, _c: JClass, fd: jint, raw: JByteArray) -> jstring {
+    let msg = (|| -> Result<(), String> {
+        let raw = env.convert_byte_array(&raw).map_err(|e| e.to_string())?;
+        let st = crate::usbin::parse_in_stream(&raw).ok_or("no audio stream towards the phone")?;
+        let mut g = USB_IN2.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(old) = g.take() {
+            old.stop();
+        }
+        let sink: Box<dyn FnMut(&[i16]) + Send> = Box::new(|s: &[i16]| {
+            with(|e| e.push_capture2(s));
+        });
+        *g = Some(crate::usbin::Reader::start(fd, st, sink)?);
+        with(|e| e.set_ext2(true));
+        Ok(())
+    })();
+    jstr(&mut env, &msg.err().unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_usbStop2(_e: JNIEnv, _c: JClass) {
+    with(|e| e.set_ext2(false));
+    let r = USB_IN2.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let Some(r) = r {
+        r.stop();
+    }
+}
+
+/// As `usbStats`, for the second FM-1.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_usbStats2(env: JNIEnv, _c: JClass, out: jni::objects::JLongArray) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let g = USB_IN2.lock().unwrap_or_else(|p| p.into_inner());
+    let v = match g.as_ref() {
+        Some(r) => [r.stats.samples.load(Relaxed) as i64, r.stats.packets.load(Relaxed) as i64,
+                    r.stats.bad_packets.load(Relaxed) as i64, r.stats.error.load(Relaxed) as i64,
+                    r.stats.running.load(Relaxed) as i64],
+        None => [0, 0, 0, 0, 0],
+    };
+    let _ = env.set_long_array_region(&out, 0, &v);
+}
+
+/// The second FM-1's level in the FM-1's strip (0..2).
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_ext2Gain(_e: JNIEnv, _c: JClass, g: jni::sys::jfloat) {
+    with(|e| e.set_ext2_gain(g));
+}
+
+/// out = [dry queues, queue trimmed, queued ms, learned ms] of the second FM-1
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_ext2Info(env: JNIEnv, _c: JClass, out: JFloatArray) {
+    let v = with(|e| e.ext2_stats()).unwrap_or([0.0; 4]).map(|x| x as f32);
+    let _ = env.set_float_array_region(&out, 0, &v);
+}
+
 // ------------------------------------------------------------------ recording (recorder.rs)
 
 /// Record into the files `fds` (MediaStore files opened "rw", detached), one per source in `srcs` (0 the mix, 1 the
@@ -394,7 +459,7 @@ pub extern "system" fn Java_app_fm1mix_Native_recStart(
     }
     // SAFETY: Java detached these descriptors for us: they are ours to own and close (on every path below)
     let files: Vec<(std::fs::File, Source)> = f.iter().zip(s.iter()).map(|(&fd, &sc)| {
-        (unsafe { std::fs::File::from_raw_fd(fd) }, match sc { 1 => Source::Emu, 2 => Source::Ext, 3 => Source::Loops, 4 => Source::Radio, _ => Source::Mix })
+        (unsafe { std::fs::File::from_raw_fd(fd) }, match sc { 1 => Source::Emu, 2 => Source::Ext, 3 => Source::Loops, 4 => Source::Radio, 5 => Source::Mic, _ => Source::Mix })
     }).collect();
     let msg = (|| -> Result<(), String> {
         let q = Quality { bits: bits as u16, rate: rate as u32, channels: channels as u16 };
@@ -413,7 +478,7 @@ pub extern "system" fn Java_app_fm1mix_Native_recStart(
 /// 1 the bar; 2 the mix, 3 the emulated FM-1, 4 the real one, 5 the loops, 6 the radio (their first note).
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_recTrigger(_e: JNIEnv, _c: JClass, mode: jint) {
-    crate::recorder::ARM_TRIGGER.store(mode.clamp(0, 6) as u8, std::sync::atomic::Ordering::Relaxed);
+    crate::recorder::ARM_TRIGGER.store(mode.clamp(0, 7) as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Stop the recording: what is queued is written, the WAV headers completed. Returns "" or an error.
@@ -467,7 +532,7 @@ pub extern "system" fn Java_app_fm1mix_Native_setLimiter(_e: JNIEnv, _c: JClass,
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_setEq(_e: JNIEnv, _c: JClass, source: jint, low: jfloat, mid: jfloat, high: jfloat) {
     use crate::dsp::{set_f, EQ_DB};
-    if (0..8).contains(&source) {
+    if (0..9).contains(&source) {
         let k = 3 * source as usize;
         set_f(&EQ_DB[k], low.clamp(-12.0, 12.0));
         set_f(&EQ_DB[k + 1], mid.clamp(-12.0, 12.0));
@@ -523,7 +588,7 @@ pub extern "system" fn Java_app_fm1mix_Native_fxReturnMode(_e: JNIEnv, _c: JClas
 /// sound lasts, then the emulator's thread in percent, then the emulated sound's queue and the real FM-1's (ms).
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_perfTake(env: JNIEnv, _c: JClass, out: jni::objects::JFloatArray) {
-    let mut v = [0f32; crate::perf::STAGES + 3];
+    let mut v = [0f32; crate::perf::STAGES + 4 + crate::perf::CORES];
     crate::perf::take(&mut v);
     let _ = env.set_float_array_region(&out, 0, &v);
 }
@@ -629,7 +694,7 @@ pub extern "system" fn Java_app_fm1mix_Native_loopSet(
         dir: dir.clamp(0, 4) as u8, once: once != 0, trig: trig.clamp(0, 6) as u8, quant: quant.clamp(1, 64) as u32,
         note: note.clamp(-1, 127), after: after.clamp(0, 3) as usize, level_db: level_db.clamp(-60.0, 0.0),
         stop: stop.clamp(0, 2) as u8, gain: gain.clamp(0.0, 2.0),
-        after_min: after_min.clamp(1, 16) as u32, after_max: after_max.clamp(1, 16) as u32,
+        after_min: after_min.clamp(1, 32) as u32, after_max: after_max.clamp(1, 32) as u32,
         atk_ms: atk_ms.clamp(0.5, 2000.0), dec_ms: dec_ms.clamp(0.0, 2000.0), sus: sus.clamp(0.0, 1.0), rel_ms: rel_ms.clamp(0.5, 4000.0),
         sync: sync.clamp(0, 2) as u8, pan: pan.clamp(-1.0, 1.0),
     });
@@ -857,3 +922,37 @@ pub extern "system" fn Java_app_fm1mix_Native_radioPushAt(env: JNIEnv, _c: JClas
 /// Milliseconds of stream waiting in the strip.
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_radioQueuedMs(_e: JNIEnv, _c: JClass) -> jint { crate::radio::queued_ms() as jint }
+
+/// The microphone, a source of the recorder (mic.rs): what MicIn read, `channels` 1 or 2.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_micPush(env: JNIEnv, _c: JClass, pcm: jni::objects::JShortArray, len: jint, channels: jint) {
+    let n = len.max(0) as usize;
+    let mut buf = vec![0i16; n];
+    if n > 0 && env.get_short_array_region(&pcm, 0, &mut buf).is_ok() {
+        crate::mic::push(&buf, if channels == 1 { 1 } else { 2 });
+    }
+}
+
+/// The recorder takes from the microphone (true) or not.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_micOn(_e: JNIEnv, _c: JClass, on: jni::sys::jboolean) {
+    crate::mic::set_on(on != 0);
+}
+
+/// The microphone's peak since the last call (0..1), for the meter.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_micPeak(_e: JNIEnv, _c: JClass) -> jni::sys::jfloat {
+    crate::mic::peak()
+}
+
+/// The transposition knob (0.55): slot's renders `span` semitones around `semis` made ahead, so each step is instant.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_loopPrerender(_e: JNIEnv, _c: JClass, slot: jint, semis: jdouble, span: jint) {
+    crate::loops::prerender(slot.max(0) as usize, semis, span);
+}
+
+/// When the leading clock goes quiet, the app keeps its tempo (true, the default) or goes back to its own.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_holdTempo(_e: JNIEnv, _c: JClass, on: jni::sys::jboolean) {
+    crate::fx::HOLD_TEMPO.store(on != 0, std::sync::atomic::Ordering::Relaxed);
+}

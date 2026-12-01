@@ -197,6 +197,8 @@ pub enum Source {
     Loops,
     /// the web radio's strip, as it comes (radio.rs)
     Radio,
+    /// the phone's microphone (mic.rs), recorded only
+    Mic,
 }
 
 /// One file: its source, and what turns 44.1 kHz stereo into its quality.
@@ -224,7 +226,7 @@ impl Track {
         })
     }
 
-    fn push(&mut self, emu: &[i16], ext: &[i16], loops: &[f32], radio: &[f32], mix: &[f32]) -> std::io::Result<()> {
+    fn push(&mut self, emu: &[i16], ext: &[i16], loops: &[f32], radio: &[f32], mic: &[i16], mix: &[f32]) -> std::io::Result<()> {
         let n = emu.len().min(ext.len()) & !1;
         self.tmp.clear();
         for i in 0..n {
@@ -234,6 +236,7 @@ impl Track {
                 Source::Ext => ext[i] as f32,
                 Source::Loops => loops.get(i).copied().unwrap_or(0.0),
                 Source::Radio => radio.get(i).copied().unwrap_or(0.0),
+                Source::Mic => mic.get(i).copied().unwrap_or(0) as f32,
             };
             self.tmp.push(v);
         }
@@ -262,6 +265,8 @@ struct Block {
     loops: Vec<f32>,
     /// the web radio's strip (empty when off: silence)
     radio: Vec<f32>,
+    /// the microphone (empty when off: silence)
+    mic: Vec<i16>,
     /// the mix as it is recorded (the mixer's: volumes, balances, EQs), not yet limited
     mix: Vec<f32>,
 }
@@ -298,6 +303,7 @@ pub const TRIG_EMU: u8 = 3;
 pub const TRIG_EXT: u8 = 4;
 pub const TRIG_LOOPS: u8 = 5;
 pub const TRIG_RADIO: u8 = 6;
+pub const TRIG_MIC: u8 = 7;
 /// the trigger the next recording takes (set by the app before it starts one)
 pub static ARM_TRIGGER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -339,7 +345,7 @@ impl Recorder {
                         continue; // drain, then report
                     }
                     for t in tracks.iter_mut() {
-                        if let Err(e) = t.push(&b.emu, &b.ext, &b.loops, &b.radio, &b.mix) {
+                        if let Err(e) = t.push(&b.emu, &b.ext, &b.loops, &b.radio, &b.mic, &b.mix) {
                             err = Some(format!("write: {e}"));
                             break;
                         }
@@ -415,6 +421,8 @@ impl Recorder {
     pub fn feed_gated_l(&self, emu: &[i16], ext: &[i16], mut loops: Vec<f32>, mut radio: Vec<f32>, mut mix: Vec<f32>, (b0, bpf): (f64, f64), moving: bool) {
         let Some(tx) = self.tx.as_ref() else { return };
         let mut n = emu.len().min(ext.len()).min(mix.len()) & !1;
+        // the microphone's share of this block (taken even while waiting: its queue stays in time)
+        let mut mic = crate::mic::take(n);
         // the gate: where in this block the recording starts and ends
         let mut from = 0;
         match self.gate.get() {
@@ -430,6 +438,7 @@ impl Recorder {
                     TRIG_EXT => (0..nf).find(|&k| ext[2 * k].abs() as f32 > t || ext[2 * k + 1].abs() as f32 > t),
                     TRIG_LOOPS => (0..nf).find(|&k| over(&loops, k)),
                     TRIG_RADIO => (0..nf).find(|&k| over(&radio, k)),
+                    TRIG_MIC => (0..nf).find(|&k| mic.get(2 * k).map_or(false, |&x| x.abs() as f32 > t) || mic.get(2 * k + 1).map_or(false, |&x| x.abs() as f32 > t)),
                     _ => if moving && bpf > 0.0 { bar_start(b0, bpf, nf) } else { (0..nf).find(|&k| over(&mix, k)) },
                 };
                 let Some(o) = start else { return };
@@ -466,8 +475,12 @@ impl Recorder {
             loops.drain(..from.min(loops.len()));
             loops.truncate(n - from);
         }
+        if !mic.is_empty() {
+            mic.drain(..from.min(mic.len()));
+            mic.truncate(n - from);
+        }
         let n = n - from;
-        let b = Block { emu: emu.to_vec(), ext: ext.to_vec(), loops, radio, mix };
+        let b = Block { emu: emu.to_vec(), ext: ext.to_vec(), loops, radio, mic, mix };
         match tx.try_send(b) {
             Ok(()) => {
                 self.stats.frames.fetch_add((n / 2) as u64, Ordering::Relaxed);
@@ -857,6 +870,29 @@ mod tests {
         }
         assert_eq!(r.phase(), 0);
         assert_eq!(r.stop().unwrap(), 20 * 4410);
+    }
+
+    #[test]
+    fn the_microphone_is_recorded_alone_and_can_start_an_armed_take() {
+        let _g = crate::mic::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        crate::mic::set_on(true);
+        let p = tmp("mic.wav");
+        let r = Recorder::start(vec![(open_rw(&p), Source::Mic)], Quality::CD).unwrap().arm(true, 0).trigger(TRIG_MIC);
+        let bpf = 2.0 / 44_100.0;
+        // the mix is loud, the microphone silent for 5 blocks, then it speaks (mono, 4410 frames a block)
+        for k in 0..12 {
+            let m = if k >= 5 { vec![9000i16; 4410] } else { vec![0i16; 4410] };
+            crate::mic::push(&m, 1);
+            r.feed_gated_l(&vec![0; 8820], &vec![0; 8820], Vec::new(), Vec::new(), vec![8000.0; 8820], (k as f64 * 4410.0 * bpf, bpf), false);
+            if k < 5 { assert_eq!(r.phase(), 1, "block {k}"); }
+        }
+        assert_eq!(r.stop().unwrap(), 7 * 4410);
+        crate::mic::set_on(false);
+        // what the file holds is the microphone, not the mix
+        let mut b = Vec::new();
+        std::fs::File::open(&p).unwrap().read_to_end(&mut b).unwrap();
+        let first = i16::from_le_bytes([b[44], b[45]]);
+        assert_eq!(first, 9000);
     }
 
     #[test]

@@ -55,6 +55,45 @@ object Sources {
         else -> 1
     }
 
+    // ------------------------------------------------------------------ several plugged FM-1s (beta, step 1b)
+
+    const val MAX_FM1 = 4
+    private val FM1_IDS = listOf("fm1-a", "fm1-b", "fm1-c", "fm1-d")
+
+    fun usbSources(s: Setup) = s.sources.filter { it.kind == KIND_USB }
+
+    /** the same physical device: the same serial number, else the same USB path (the FM-1s have no serial, it seems) */
+    fun sameDevice(a: Ident, b: Ident): Boolean = when {
+        a.vid != b.vid || a.pid != b.pid -> false
+        a.serial.isNotEmpty() && b.serial.isNotEmpty() -> a.serial == b.serial
+        else -> a.port.isNotEmpty() && a.port == b.port
+    }
+
+    /** the source that [d] is, or null */
+    fun known(s: Setup, d: Ident): Source? = usbSources(s).firstOrNull { it.ident?.let { k -> sameDevice(k, d) } == true }
+
+    /** the id a new FM-1 would get ("fm1-b".."fm1-d"), or null when the four are there */
+    fun nextFm1Id(s: Setup): String? = FM1_IDS.firstOrNull { s.byId(it) == null }
+
+    /** a new FM-1 after the others (before the loops); null when there are already four */
+    fun addFm1(s: Setup, name: String, ident: Ident): Source? {
+        val id = nextFm1Id(s) ?: return null
+        val src = Source(id, KIND_USB, name.ifBlank { "FM-1 " + id.last().uppercaseChar() }, ident)
+        val at = s.sources.indexOfLast { it.kind == KIND_USB } + 1
+        s.sources.add(at.coerceIn(0, s.sources.size), src)
+        return src
+    }
+
+    /** forgets a plugged FM-1 other than the first; the roles that pointed to it go back to the first */
+    fun removeFm1(s: Setup, id: String) {
+        if (id == FM1_A) return
+        val src = s.byId(id)?.takeIf { it.kind == KIND_USB } ?: return
+        s.sources.remove(src)
+        if (s.clock == id) s.clock = "auto"
+        if (s.out == id) s.out = FM1_A
+        if (s.panel == id) s.panel = FM1_A
+    }
+
     // ------------------------------------------------------------------ as text (the app's file, the projects)
 
     private fun esc(s: String) = s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")

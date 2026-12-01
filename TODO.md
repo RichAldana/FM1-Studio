@@ -1213,3 +1213,308 @@ Le détail de chaque sujet, regroupé par thème (les mêmes noms que dans le ta
 
 ## 0.54.4 : fait
 - Départ de boucle « En même temps qu'une autre boucle » (TRIG_WITH, chaînes possibles) ; déclencheur d'armement de l'enregistreur choisi (pastille DÉPART). Le texte « Armé : j'attends la mesure ou la première note » de l'enregistreur n'en tient pas encore compte (à adapter).
+
+## Idée (Richard, 30 novembre) : le micro comme source de l'enregistreur
+- Une source de plus à côté de Mix / Émulé / FM-1 / Boucles / Radio : « Micro » (le micro du téléphone, ou un micro USB / casque que le téléphone expose).
+- Déjà là : la permission `RECORD_AUDIO` (demandée pour l'entrée USB du FM-1), `AudioIo` qui sait ouvrir un `AudioRecord`, le moteur d'enregistrement par source (`Source` dans recorder.rs) et le déclencheur d'armement par source (0.54.4).
+- À faire : un 2e `AudioRecord` (source `MIC` ou `UNPROCESSED`, sans AGC ni annulation d'écho, sinon le son est abîmé) qui alimente un tampon du moteur ; `Source::Mic` (fichier, pastille SOURCES, déclencheur « note du micro », jauge) ; choix du micro si plusieurs ; test Rust sur le tampon.
+- Questions : (1) enregistrer seulement le micro, ou aussi l'entendre dans le mix pendant qu'il enregistre (risque de larsen sans casque) ? (2) un volume de micro dans le mixeur ? (3) le micro peut-il tourner en même temps que l'entrée USB du FM-1 ? Selon les téléphones, Android n'ouvre pas toujours deux entrées à la fois : à tester.
+
+## Idée (Richard, 30 novembre) : choisir les effets par deux pastilles et une fenêtre légère
+- Aujourd'hui : l'écran des effets (FxPadView) montre deux bandeaux à faire coulisser pour choisir l'effet de chaque côté.
+- Proposition : deux pastilles (une par effet, avec son nom et un point si actif) ; un appui ouvre une **fenêtre légère par-dessus** (une liste courte par type : delay, reverb, filtre…), l'effet se choisit d'un appui ; la fenêtre se ferme en touchant **hors d'elle**, en choisissant, ou avec Retour. Le pad XY reste visible derrière (assombri), pour entendre l'effet choisi tout de suite.
+- À décider : la fenêtre se ferme-t-elle dès qu'on choisit un effet, ou reste-t-elle pour en essayer plusieurs ? À montrer d'abord en image (comme les pads) avant de coder. Tous les textes via `tr()`.
+
+## LOT À LANCER AU « GO » DE RICHARD (rien n'est codé ; version visée 0.55.0)
+Décisions validées :
+1. **Effets : deux pastilles TYPE et EFFET + fenêtre légère** (image validée : `effets-pastilles.png`). Remplace les deux bandeaux qui coulissent (rangées 0 et 1 de `FxPadView`, `scroll[0..1]`). La fenêtre reste ouverte après le choix d'un effet (on peut en essayer plusieurs) ; elle se ferme en touchant hors d'elle, ou avec Retour. Choisir un type charge son premier effet et montre la liste de ses effets. Pastille ouverte : contour ambre. Le pad gagne la place des deux bandeaux. Pad XY visible derrière, assombri. Textes via `tr()`.
+2. **Micro comme source de l'enregistreur** : `AudioRecord` micro sans traitement (UNPROCESSED, sinon MIC), `Source::Mic`, dans la pastille SOURCES, déclencheur « note du micro » (pastille DÉPART), jauge de niveau, choix du micro s'il y en a plusieurs, test Rust sur le tampon. Choix par défaut (à confirmer par Richard) : micro **enregistré seulement**, pas dans le mix (pas de larsen), pas de volume dans le mixeur ; à tester sur son téléphone : micro en même temps que l'entrée USB du FM-1.
+3. **Texte d'attente de l'enregistreur** : « Armé : j'attends… » doit citer le déclencheur choisi (pastille DÉPART).
+Dans ce lot, à la demande : un seul zip, tests à ajouter à `TESTS-A-FAIRE.md`, `cargo test` et les deux contrôles Kotlin avant l'envoi.
+
+## VALIDÉ par Richard (30 novembre, 9 h 23) et ajouté au lot « au go » : réglages de boucle sur 2 niveaux (image `boucle-menu.png`)
+- Premier niveau, 9 lignes : Nom › · Fichier et passage › · Lecture › (sens + répétition) · Départ › · Arrêt et horloge › · Hauteur et tempo › · Volume (curseur) · Égaliseur › · Vider la case. Chaque ligne à flèche montre son état.
+- 2e niveau « Lecture » : Sens (5 choix) et Répétition (2). « Fichier et passage » : choisir un autre WAV, Passage (ouvre l'écran de l'onde).
+- Rien ne change sur le panneau des boucles : le tap sur la case (choisir un WAV), le bouton vert (`onSettings` → cette feuille), l'appui long sur le numéro (`loopTriggerSheet`, avec « Tous les réglages… ») et l'ouverture directe du passage (`onPassage`, et au-delà de 30 s à l'import) gardent les mêmes appels ; seule la feuille `loopSettings` est réorganisée. « Fichier et passage › » garde les gestes actuels (`sh.close(); chooseLoopFile(i)` / `sh.close(); openPassage(...)`).
+- Lot au go : 1. effets en pastilles ; 2. micro ; 3. texte d'attente de l'enregistreur ; **4. réglages de boucle sur 2 niveaux** (0.55.0).
+
+## Recherche (Richard, 30 novembre) : caler les boucles les unes avec les autres (tempo, longueur logique)
+- **Déjà là** : une boucle peut suivre le tempo (étirée sans changer sa hauteur, facteur 0,5 à 2 ; bon son de 0,75 à 1,5), son tempo d'origine vient de sa longueur et de son nombre de mesures (deviné : le nombre de mesures qui la met le plus près de 120 BPM entre 70 et 180) ou est tapé ; départ calé sur la mesure (quantification) ; horloge suivie au choix. Voir `LoopTempo.kt`.
+- **Manque** : (1) aucune mesure du tempo *dans le son* (le devinage ne regarde que la durée) ; (2) pas de réglage d'ensemble « caler toutes les boucles » ; (3) pas de calage de la longueur sur un nombre entier de mesures ; (4) rien sur la tonalité.
+- **Étapes proposées** : A. réglage de fond « Caler les boucles sur le tempo » (facile : active le suivi sur toutes, devine les mesures, signale celles dont le facteur sort de 0,75 à 1,5 avec une suggestion ×2 / ÷2) ; B. mesure du tempo dans le son (moyen : analyse des attaques au chargement, plusieurs candidats, confirmation « ≈ 92 BPM ? » ; à valider sur de vrais fichiers de Richard, je ne peux pas le garantir sur n'importe quel son) ; C. longueur logique (moyen : le passage se cale sur N mesures à partir de B ; les demi/double tempos et le début de la 1re mesure restent à confirmer à l'oreille) ; D. tonalité (difficile et peu fiable : à laisser).
+## Idée (Richard, 30 novembre) : bouton « transposition » sur chaque boucle
+- Un bouton sur la case ; on appuie et on garde le doigt : un potard (vertical ou horizontal) se joue du doigt ; on lâche : la valeur est gardée et le potard disparaît.
+- Mesuré ici (serveur) : changer la hauteur d'une boucle de 8 s refait un rendu en environ 0,12 s ; sur un téléphone plus lent, compter 0,3 à 0,6 s. Donc pas de glissé instantané : prévoir des crans de demi-tons (−12 à +12), un rendu lancé quand le doigt s'arrête ~150 ms (le moteur sait déjà prendre le plus récent, `generation`), la valeur lue sous le doigt en grand. Pour un vrai glissé en temps réel : un 2e moteur (variation de vitesse, qui change aussi la durée) pendant le geste, puis on revient au rendu qui garde la durée ; plus long à faire.
+- Le réglage existe déjà (demi-tons et cents dans Hauteur et tempo) : le potard serait un raccourci, sur le même `Slot.semi`.
+
+## DÉCISIONS de Richard (30 novembre, 9 h 40)
+- **Transposition par boucle : on part sur les crans instantanés** (pas de vrai glissé). Pastille ♯ sur chaque boucle ; appui gardé = potard à crans de demi-tons (−12 à +12) ; au lâcher la valeur reste et le potard disparaît. Les rendus voisins (±1 à ±3 demi-tons autour de la valeur) sont calculés à l'avance en tâche de fond, le passage de l'un à l'autre est instantané avec un fondu court, la durée et la place dans la mesure sont gardées, l'enregistrement reste propre. Limiter la mémoire (≈1,4 Mo par rendu de 8 s stéréo). Même réglage que `Slot.semi`.
+- **Calage des boucles : les 4 étapes sont sauvegardées pour plus tard (voir « Recherche … caler les boucles » plus haut), on démarre par l'étape A** : réglage de fond « CALER » (activable) qui active le suivi sur toutes les boucles, devine les mesures, signale par un badge (vert : bon, ambre : facteur hors 0,75 à 1,5) et propose ×2 / ÷2 d'un appui sur le badge. B (mesure du tempo dans le son), C (longueur logique), D (tonalité) : plus tard.
+- Interface montrée avant tout code : image `boucles-transpose-calage.png` (en attente de validation).
+
+## Précisions de Richard (30 novembre, 9 h 38) sur la transposition et le calage
+- Bandeau CALER en haut du panneau des boucles : OK.
+- Potard de transposition : **centré au-dessus du doigt** quand il est actif (bille fixe au-dessus du doigt, échelle des demi-tons qui défile dessous, geste relatif : un cran = un demi-ton ; au lâcher la valeur reste et la règle disparaît). Image `boucles-transpose-v2.png`.
+- **Rangée de la boucle : on retire le bouton « répétition » (↻).** La boucle est la norme ; seul « 1× » (une seule fois) se voit, écrit sur le bouton du sens (« → 1× ») quand il est réglé. Le carré libéré sert à la pastille ♯. **Reste à décider : comment on bascule en 1×** (proposition : appui long sur le bouton du sens, et toujours dans Réglages › Lecture › Répétition).
+- Lot « au go » : 5. transposition par crans instantanés (pastille ♯, règle au-dessus du doigt, rendus voisins précalculés) ; 6. calage, étape A (bandeau CALER, badges, feuille ×2 / ÷2).
+
+## Correction (Richard, 30 novembre, 9 h 41) : 1× et potard
+- **Répétition** : un seul bouton comme les autres modes, un appui : ↻ (terne, la norme) ou 1× (allumé, ambre). C'est déjà un seul bouton dans le code (`LoopsView`) : retirer « ↻ » ne libère donc pas de place. Pour loger ♯ : l'état du calage (badge ≈120 ×1,0) passe sur la ligne du nom, à côté de la durée, et ♯ prend la place du badge dans la rangée des boutons.
+- **Transposition** : un **vrai potard rotatif posé à côté du doigt** (à gauche, pas sous la main), qui tourne selon que le doigt monte (vers +) ou descend (vers −), un cran = un demi-ton (retour haptique léger à chaque cran), la valeur au centre. Plus de règle horizontale. Au lâcher : la valeur reste, le potard disparaît. Image `boucles-transpose-v3.png` (remplace v2).
+
+## LOT DU 30 NOVEMBRE : FAIT en 0.55.0 (lancé au « go » de Richard, 10 h 39) ; liste d'origine ci-dessous
+Tout est validé par Richard ; rien n'est codé. À la livraison : un seul zip, tests ajoutés à `TESTS-A-FAIRE.md`, `cargo test` + les deux contrôles Kotlin avant l'envoi.
+1. **Effets en pastilles** TYPE et EFFET + fenêtre légère (image `effets-pastilles.png`) : reste ouverte après un choix, se ferme au toucher dehors ou Retour.
+2. **Micro, source de l'enregistreur** (par défaut : enregistré seul, pas dans le mix ni dans le mixeur ; à tester avec l'entrée USB du FM-1).
+3. **Texte d'attente de l'enregistreur** : cite le déclencheur choisi (pastille DÉPART).
+4. **Réglages de boucle sur deux niveaux** (image `boucle-menu.png`) : 9 lignes au premier niveau, sous-pages Lecture et Fichier et passage.
+5. **Transposition par boucle, crans instantanés** (image `boucles-transpose-v3.png`) : pastille ♯ par boucle, potard rotatif à côté du doigt, crans de demi-tons −12 à +12 avec haptique, rendus voisins (±1 à ±3) précalculés en tâche de fond, fondu court, durée gardée ; au lâcher la valeur reste. Bouton de répétition unique ↻ (terne) / 1× (ambre), badge de calage déplacé sur la ligne du nom.
+6. **Calage des boucles, étape A** : bandeau CALER en haut du panneau, suivi du tempo activé sur toutes les boucles, mesures devinées, badges vert/ambre (zone 0,75 à 1,5), feuille ×2 / ÷2 d'un appui sur le badge ambre. Étapes B, C, D gardées pour plus tard.
+7. **Raccourci vers « Vitesse des potards »** : maintenir 1,5 s sans bouger sur le potard MASTER de l'App (écran du FM-1 émulé) ouvre un potard flottant « Vitesse des potards » (voir la forme décidée ci-dessous ; la feuille `knobSpeedPage`, sous Réglages › … › Vitesse des potards, ne change pas). Cette feuille règle le ralentissement/l'accélération des crans (KNOB 1 à 4, un cran tous les quatre / deux / comme tourné / deux crans par cran, et SELECT/ALGO/PRESET) : le bug de crans persiste et le réglage est loin dans les réglages centraux. Cela n'a rien à voir avec le volume du MASTER.
+   - **Forme décidée (Richard, 30 novembre, 10 h 04) : sur le modèle du potard de transposition des boucles** : une fois les 1,5 s passées, un petit potard rotatif apparaît **à droite du doigt** (pas de place à gauche : le MASTER est au bord gauche), avec la valeur affichée (¼×, ½×, 1×, 2×). Sans lever le doigt : monter ou descendre fait tourner le potard et change de **cran instantané** entre les quatre valeurs de `KNOB_SPEEDS`. On lève le doigt : la valeur est gardée (`fwPut("knobQ")` + `applyKnobSpeed()`, comme la feuille) et le potard disparaît. Pas de feuille à ouvrir pour le cas courant ; la feuille complète (avec « Aussi SELECT, ALGO et PRESET ») reste dans les réglages. Même dessin et même code de rendu que le potard ♯ des boucles (à factoriser : une seule vue de potard flottant, deux usages).
+   - À trancher au moment du lot : où mettre l'accès à « Aussi SELECT, ALGO et PRESET » depuis ce geste (proposé : rien, il reste dans les réglages).
+   - Réalisation prévue : `PanelView` (`press`, `HIT_POT`) arme un délai de 1,5 s (`postDelayed`), annulé si le doigt bouge de plus de ~12 px ou se lève ; au bout, retour haptique long (`LONG_PRESS`), le potard ne bouge plus, et le potard flottant prend le doigt ; `onPotHold` (nouveau) prévient `MainActivity`. Le glissé normal du MASTER n'est pas changé. À ajouter à `TESTS-A-FAIRE.md` : appui bref et glissé inchangés ; appui long fait apparaître le potard à droite du doigt ; monter/descendre change de cran ; lever le doigt garde la valeur ; le volume ne bouge pas pendant l'appui.
+8. **Page « Tempo » et pastille métronome** (images `tempo-options.png`, `tempo-pastille.png`) : la pastille (icône de métronome, orange quand un tempo tourne) prend la place du bouton ■ dans `machineBar` ; elle ouvre une fenêtre légère (Auto / FM-1 / Émulé / App, état de qui mène et qui suit, « ▶ Départ », « ■ Tout arrêter », « Plus de réglages › ») ; la page complète « Tempo » est aussi sous Réglages. Tout est gardé (accord de Richard, 30 novembre, 10 h 17) : « Tout arrêter » (boucles, motifs, tempo de l'App, enregistrement) passe dans la fenêtre ; « Auto » reste le défaut avec repli (l'App garde le tempo si celui qui mène se tait 2 s) ; la boucle garde son choix « Horloge suivie » (note de revue plus tard). Détection par firmware (horloge envoyée / suivie) mémorisée. Reprend les réglages éparpillés (Qui donne le tempo, il suit l'horloge choisie, horloge suivie) sans en retirer.
+
+## DÉBUG (Richard, 30 novembre, 9 h 50) : MASTER du FM-1 branché à l'envers sur l'émulé
+- Symptôme : avec le potard du **vrai FM-1 branché** (PANEL MIDI), le MASTER de l'émulé va à l'envers (on monte, ça descend). Firmware : inconnu.
+- Chaîne relue, aucune inversion trouvée : firmware branché (LOOM-8 : `plat_master()` 0..4095 → ×4 en 14 bits → CC 7 + CC 39, canal 15, sens direct) → profil `remotefm1-panel.json` (MASTER, absolute) → `fm1-map` `Target::Master` (valeur × 1023 / 127, sens direct) → CC 39 ajoute les bits bas (`engine.rs`, `>> 4`, sens direct) → ADC 4 de l'émulé (défaut amont 900 = fort) et `potIn` → arc du potard de l'écran. Le glissé du doigt sur l'écran monte quand on glisse vers le haut ou la droite (`PanelView` `drag`).
+- Hypothèses : (a) le firmware branché envoie le sens inverse (autre firmware que LOOM-8 : voir son `plat_master`) ; (b) le firmware émulé lit le potard à l'envers (câblage du FM-1 d'origine) ; (c) un profil appris avec un codage inversé.
+- Test demandé : sur le FM-1, tourner MASTER vers le haut ; regarder l'arc du potard à l'écran et le son. Arc qui descend = (a) ou (c) ; arc qui monte et son qui baisse = (b).
+- Filet de sécurité possible, à ajouter selon le résultat : option « Inverser le MASTER du FM-1 branché » (Réglages › MIDI), appliquée dans `engine.rs` sur la valeur ADC avant l'émulé et l'écran.
+
+## DÉBUG (Richard, 30 novembre) : le MASTER du FM-1 baisse aussi l'audio d'entrée de l'App (USB AUDIO IN)
+- Voulu : le MASTER du FM-1 ne pilote que le son du FM-1 ; l'audio entrant de l'App (émulé, EQ) reste réglé par l'App. Réglages côté LOOM-8 : USB AUDIO = stereo, USB AUDIO IN = mixed.
+- Constat (firmware LOOM8-Remote, `app/app.c app_frame`) : par conception (MANUAL « mixed… at MASTER's level »), l'audio de l'ordinateur/téléphone est mélangé au niveau de MASTER. Sous PANEL MIDI, le code ne rétablit le niveau « tenu » que par `plat_usb_play_gain(q)` avec `q ≤ 4096` : il sait seulement ATTÉNUER (quand le potard est au-dessus du niveau tenu), jamais remonter quand le potard est en dessous. Donc potard baissé → l'audio entrant baisse.
+- `plat_usb_play_gain` / `plat_usb_audio_full` sont dans le SDK (non lisible ici) : à confirmer si le MASTER est appliqué après le mélange.
+- Pistes : (1) nouveau choix USB AUDIO IN « fixe » (gain 4096 ou réglable, indépendant de `plat_master`) ; (2) sous PANEL MIDI, ne plus compenser et mélanger l'audio entrant après le master si le SDK le permet.
+- Statut : en attente de la décision de Richard (touche au firmware).
+
+## PISTES D'AMÉLIORATION : jouabilité audio
+- **Séparer le MASTER du FM-1 de l'audio entrant de l'App (USB AUDIO IN)** : le MASTER ne doit piloter que le son du FM-1 ; l'audio de l'App reste réglé par l'App (émulé, EQ). Aujourd'hui le MASTER baisse aussi l'audio entrant, car il est mélangé « au niveau de MASTER » et la compensation sous PANEL MIDI ne sait qu'atténuer (`q ≤ 4096`).
+  - Piste 1 : choix « USB AUDIO IN : fixe » (niveau indépendant de `plat_master`), patch firmware LOOM8-Remote.
+  - Piste 2 : mélanger l'audio entrant après le master, si le SDK le permet (`plat_usb_play_gain` / `plat_usb_audio_full` à lire).
+  - Détail et constat : section « DÉBUG : le MASTER du FM-1 baisse aussi l'audio d'entrée » ci-dessus.
+
+## 0.54.5 (fait) : horloge MIDI plus stable (débug de Richard, 30 novembre)
+- Symptôme 1 : 120 BPM envoyés par le FM-1, l'x0x émulé lit 120 à 122 ; au Start, très haut ou très bas pendant quelques secondes, puis jamais fixe.
+  - Cause (`clocksync.rs`) : (a) un Start vidait la tendance, donc les 12 premiers ticks passaient bruts (groupés par Android) ; (b) la marge d'avance (« late ») se recalait par à-coups sur une droite qui bougeait, car l'ordonnée était prise au tick 0 (une petite variation de période la déplaçait de période × numéro du tick) ; (c) fenêtre courte (2 temps).
+  - Corrigé : le Start garde la droite (les ticks suivent la même grille) ; une période connue sert de départ à un nouveau run ; fenêtre de 8 temps ; la marge est l'enveloppe haute de la fenêtre prise au tick courant, qui ne baisse que de 0,01 ms par tick. Mesuré sur le banc (arrivées groupées de 5 à 50 ms) : ticks joués à ±0,27 ms (avant ±0,4 à ±1,5), tempo par temps de 119,5 à 120,2 une fois la marge apprise (avant 118 à 122) ; premiers ticks après un Start à ±0,2 ms (avant ±5).
+  - `engine.rs` : le décalage « entendu / téléphone » (`sync_d`) ne rattrape plus que de 0,2 ms par seconde au maximum une fois stabilisé (6 premières secondes de son : rattrapage rapide) ; avant, un écart de quelques ms se rattrapait en une seconde, soit une erreur de tempo de 1 à 2 % vue par le firmware.
+- Symptôme 2 : après être allé dans une autre application et revenu, l'horloge lue vaut le double.
+  - Cause probable (`MidiIn.kt`) : `close()` fermait les appareils mais ne déconnectait pas l'écouteur des ports, et une ouverture asynchrone arrivant après une fermeture ou un second `connect()` créait un deuxième écouteur sur le même port : chaque tick arrivait deux fois.
+  - Corrigé : `connect()` ferme d'abord ; les ports sont déconnectés puis fermés ; un appareil ouvert après une fermeture est refermé aussitôt (compteur `gen`) ; un même appareil n'est écouté qu'une fois.
+  - À confirmer sur le téléphone ; si le doublement persiste, regarder `ClockOut.kt` (envoi) et `clockOn` (MainActivity ~1010).
+
+## IDÉE (Richard, 30 novembre, 10 h 05) : rationaliser l'horloge maître pour chaque piste (émulé, FM-1, boucles)
+- Constat : selon les firmwares, le FM-1 et l'émulé peuvent chacun être réglés en horloge entrante (clock in) et sortante (clock out) ; parfois l'un ou l'autre n'a pas la fonction. C'est là que l'App peut prendre le relais. Aujourd'hui les réglages sont éparpillés : Réglages › Qui donne le tempo (Auto / App / Émulé / FM-1, avec l'émulé en tempo de l'app ou du firmware), « il suit l'horloge choisie » (envoi au FM-1), « Horloge suivie » dans les réglages de chaque boucle, « Horloge du FM-1 maître » (note), et le tempo TAP. Rien ne dit d'un coup d'œil qui mène, qui suit, et ce que l'App fait pour combler un manque.
+- Existant à réutiliser (`clock.rs`, `clocksync.rs`) : master AUTO/EXT/EMU, EMU_MODE APP/FW, SEND_EXT, horloge suivie par boucle, relais de l'horloge du FM-1 vers l'émulé (`clocksync`).
+- Proposition à montrer en image avant tout code :
+  1. Une seule page « Tempo » : **qui mène** (FM-1, émulé, l'App) en un choix, puis trois lignes **qui suit** : l'émulé, le FM-1, les boucles et effets (chaque ligne : suit le tempo / indépendant), avec pour chacune un état lisible : « reçoit l'horloge », « envoie une horloge », « rien reçu ».
+  2. **Ce que fait l'App pour combler** : en une ligne sous chaque piste (« l'App lui envoie le tempo de l'émulé », « l'App suit le FM-1 et le donne à l'émulé »).
+  3. **Détection par firmware** (mémorisée) : le firmware émulé envoie-t-il une horloge (octets 0xF8 vus sur son USB), en suit-il une (déjà vu : le tempo mesuré bouge avec ce qu'on lui envoie) ; pour le FM-1 branché, l'horloge reçue (déjà comptée par `MidiIn`).
+  4. **Repli automatique** : si celui qui mène se tait (aucune horloge pendant 2 s), l'App garde le tempo (TAP) sans couper la lecture ; il revient quand l'horloge revient.
+- Questions pour Richard avant de dessiner : (a) garder « Auto » comme valeur par défaut avec ce repli ? (b) une boucle peut-elle toujours choisir une autre horloge que le maître (réglage actuel « Horloge suivie ») ? (c) où mettre la page : sous Réglages, ou en raccourci depuis la pastille de tempo ?
+- Statut : idée notée, rien de codé ; hors lot pour l'instant.
+- **Décisions (Richard, 30 novembre, 10 h 09)** : (1) « Auto » reste la valeur par défaut, avec le repli (l'App garde le tempo si celui qui mène se tait 2 s) : oui. (2) Une boucle peut toujours suivre une autre horloge que le maître : oui. **Note à garder pour plus tard** : ce choix par boucle (« Horloge suivie ») sera à revoir quand la page Tempo existera : le montrer dans la ligne « Boucles et effets » (« 2 boucles suivent une autre horloge ») et le retirer des réglages de la boucle seulement si la page Tempo le rend plus clair. (3) Emplacement : trois options montrées (image `tempo-options.png` : A Réglages seulement, B pastille ♩ seulement en fenêtre légère, C pastille + « Plus de réglages › » vers la page, aussi dans Réglages) ; recommandation C ; en attente du choix de Richard.
+- **Emplacement choisi (Richard, 30 novembre, 10 h 13) : option C**, pastille dans le bandeau du haut avec une icône de **métronome miniature**, à la place du bouton ■ « Tout arrêter » (3ᵉ bouton de `machineBar`, même taille 40 dp : rien ne se décale). Image `tempo-pastille.png`.
+  - Orange quand un tempo tourne ; un appui ouvre la fenêtre légère (Auto / FM-1 / Émulé / App, état de qui suit, « ▶ Départ », « ■ Tout arrêter », « Plus de réglages › » vers la page Tempo).
+  - Point signalé à Richard : le ■ du bandeau ne fait pas que doubler le 2ᵉ appui sur ● : `stopEverything()` arrête aussi les boucles (`loopStopAll`), les motifs (`Motion.stopAll`) et le tempo de l'App ; seul l'enregistrement est doublé. D'où « ■ Tout arrêter » gardé dans la fenêtre. Les boucles gardent leur propre ■ (`LoopsView`).
+  - En attente : accord de Richard pour mettre la page Tempo et la pastille dans le lot au « go ».
+
+## DÉBUG (Richard, 30 novembre, 10 h 20) : HTTP 404 à l'installation de LOOM8-Remote depuis l'app : audit
+- Ce que fait l'app (`FirmwareCatalog.kt`, `FirmwareStore.kt`) : lit `api.github.com/repos/RichAldana/LOOM8-Remote/releases/latest` ; sans réponse valable, elle prend le paquet « connu à la fabrication » : `…/releases/download/v0.18.2-pm1/loom-0.18.2-pm1.fwsc`. Un `HTTP 404` s'affiche dès que cette version n'est pas PUBLIQUE sur GitHub. (Skiff-Remote : repli `v2.7.1-pm1`, qui n'existera sans doute jamais : le fork est sur 2.7.2.)
+- Le nom du paquet est le bon : `release.yml` produit `loom-$version.fwsc` (préfixe `loom-` attendu par l'app). Ce n'est donc pas un défaut de nom.
+- La chaîne de publication (`release.yml`) : tag `v0.18.2-pm1` poussé → job `prepare` crée la version en BROUILLON → `firmware` (fabrication + tests) → `verify` (sommes SHA-256 et attestation) → seulement alors « Publish the verified draft » → `pages` (site et installateur web). Un brouillon est invisible pour `releases/latest` et pour le téléchargement : 404 pour tout le monde, l'app comme l'installateur web.
+- Cause la plus probable : aucun tag n'a été poussé (le workflow « Site » d'hier échouait pour cela : `git fetch` de `v0.18.2-pm1`), ou le tag a été poussé mais `firmware` / `verify` n'est pas allé au bout (la version reste en brouillon). Non vérifiable d'ici (le dépôt n'est pas lisible par l'API depuis la session).
+- Vérifications pour Richard : (1) github.com/RichAldana/LOOM8-Remote/tags : `v0.18.2-pm1` existe ? (2) Releases : la version est-elle « Draft » (brouillon) ou publiée, avec `loom-0.18.2-pm1.fwsc` dans ses fichiers ? (3) Actions › « Build and attest firmware » : verte jusqu'à `verify` ?
+- Améliorations possibles côté app (à proposer, rien de codé) : (a) message clair au lieu de « HTTP 404 » : « Cette version n'est pas encore publiée sur GitHub » ; (b) ne pas proposer l'installation du repli tant qu'aucune version publiée n'a été lue (état « pas encore publié ») ; (c) repli Skiff-Remote à passer à 2.7.2-pm1 quand ce tag existera ; (d) un test qui vérifie que le repli de chaque fork a bien le nom de paquet du workflow.
+
+
+## 0.55.0 (fait) : le lot des 8 éléments
+- Codé et vérifié ici (cargo test : 106 tests ; les deux contrôles Kotlin), rien d'essayé sur un téléphone.
+- Écarts et choix faits en codant :
+  - **Boucles, rangée des modes** : comme sur l'image validée `boucles-transpose-v3.png`, le sens est une seule puce qui passe au suivant (→ ← ↔ RND GLT) au lieu de quatre puces ; sinon la puce du départ (« 1 mesure ») ne tenait plus sur un téléphone de 360 dp. À dire si Richard préfère les quatre puces (il faudrait alors retirer autre chose).
+  - **Transposition** : le potard est à gauche du doigt (image v3). Cents gardés tels quels (le potard ne règle que les demi-tons). Cache de 8 rendus par boucle (environ 1,4 Mo par rendu de 8 s), fondu de 12 ms.
+  - **Micro** : AudioRecord UNPROCESSED, sinon MIC, mono 44,1 kHz recopié en stéréo ; ouvert seulement pendant un enregistrement qui le prend.
+  - **0.55.1 (précision de Richard, 11 h 01 : il parlait du micro du téléphone)** : deux choix bien distincts dans SOURCES, un seul à la fois : « Le micro du téléphone » (intégré, `TYPE_BUILTIN_MIC`, pris même si un casque est branché, par `setPreferredDevice`) et « Un micro branché » (casque, USB, Bluetooth ; jamais l'entrée USB du FM-1, exclue par son identifiant). Fichier « nom - micro du téléphone » ou « nom - micro branché » ; jauge « MIC » ou « EXT » ; textes du départ et de l'attente selon le choix ; « aucun micro branché » si on choisit le branché sans rien de branché.
+  - **Repli du tempo** : l'horloge extérieure est tenue pour perdue au bout de 0,5 s (comme avant), pas 2 s : au-delà, la position du temps se figerait. Le tempo, lui, est gardé (réglage « L'App garde le tempo », activé par défaut).
+  - **Pastille métronome** : la fenêtre est une `PopupWindow` (ferme au toucher dehors et au Retour) ; ▶ Départ ne sert que quand l'App mène (sinon un message le dit).
+  - **Détection mémorisée** : « ce firmware émulé a déjà envoyé une horloge » (par firmware) et « le FM-1 branché a déjà envoyé une horloge », montrés sur la page Tempo.
+  - Outil de contrôle : `tools/android_check/stubs/activity.kt` gagne `OnBackPressedCallback` et `onBackPressedDispatcher` (Retour qui ferme la fenêtre des effets).
+- Note gardée pour plus tard (décision 2) : revoir le choix « Horloge suivie » de chaque boucle maintenant que la page Tempo existe.
+
+## Idée (Richard, 30 novembre) : gestionnaire de fichiers audio
+- Une petite icône sous celle du slicer, dans le panneau d'enregistrement, ouvre une liste des fichiers audio de l'App (prises dans Musique/FM1 Mix, sons des boucles) pour pouvoir les **supprimer** (et, plus tard, les écouter, renommer, partager).
+- À prévoir : taille et durée de chaque fichier, tri par date, sélection multiple, confirmation avant suppression, et signaler les fichiers encore utilisés par une boucle. La liste des prises existe déjà (`MainActivity` ~ligne 1685, requête MediaStore).
+- Réponse donnée sur la désinstallation : voir TESTS-A-FAIRE / conversation du 30 novembre (prises et projets restent, sons des boucles non enregistrés dans un projet disparaissent).
+
+## Idée (Richard, 30 novembre) : retrouver ses fichiers après réinstallation (confirmé : non retrouvés)
+- Demande à la **première ouverture** : « Reprendre mes anciens fichiers ? » → sélecteur de dossier (accès par dossier, `OpenDocumentTree`, départ sur Musique/FM1 Mix puis Documents/FM1 Mix) ; l'App garde l'autorisation et lit prises, projets, firmwares et set-ups par ce dossier.
+- Si cela suffit, pas de bouton de sélection séparé (garder un accès dans les réglages au cas où on a dit non).
+- À tester sur le téléphone : l'autorisation survit-elle ; les fichiers de la précédente installation sont-ils lisibles par ce biais.
+- Sauvegarde automatique des boucles dans un projet (Documents/FM1 Mix) avant désinstallation : à décider avec le rappel.
+
+## Idée (Richard, 30 novembre) : mise à jour de l'App depuis l'App
+- Proposition faite, en attente de son choix (voir la conversation) : vérification de la dernière version publiée (API GitHub des releases de RichAldana/FM1-Mix, déjà utilisée pour les firmwares), page « Version de l'App » dans les réglages, message discret au démarrage (au plus 1 fois par jour), téléchargement de `fm1mix.apk` + contrôle SHA-256 (`SHA256SUMS` déjà publié) + installateur système. Même clé de signature = installation par-dessus, réglages gardés.
+
+## Décisions de Richard (30 novembre, 13 h) : pas de code pour l'instant
+- **Gestionnaire de fichiers audio** (suppression) : à faire plus tard, voir l'idée ci-dessus.
+- **Reprise des fichiers à la première ouverture** (sélecteur de dossier) : validée, pas codée ; sans bouton séparé si cela suffit. Rappel avant désinstallation : impossible au moment même (Android ne prévient pas) → rappel dans les réglages + sauvegarde automatique des boucles dans un projet, à décider.
+- **Mise à jour de l'App** : validée dans son principe (page « Version de l'App », message discret au plus 1 fois par jour, téléchargement + SHA-256 + installateur système), dépôt public `RichAldana/FM1-Mix`. **Pas d'architecture avant le passage de la version debug à la version release** : on la fera une fois en release.
+- **Passage debug → release : à anticiper** (à vérifier avec Richard avant) :
+  - la clé de signature change (aujourd'hui `app/debug.keystore`) : Android refuse d'installer une release par-dessus une debug → il faudra **désinstaller puis réinstaller une fois**, donc perdre réglages et sons de boucles non sauvegardés. À faire passer **avant** par un projet sauvegardé, d'où l'intérêt de la reprise des fichiers.
+  - choisir **une clé de release définitive** et la garder en lieu sûr : si on la perd, plus aucune mise à jour par-dessus n'est possible. Ne jamais la mettre dans le dépôt (secret GitHub Actions).
+  - l'identifiant de l'App ne doit plus changer ensuite ; vérifier s'il y a un suffixe « debug » aujourd'hui.
+  - build release : réduction/obfuscation (R8) à régler pour ne pas casser le JNI du moteur Rust ; nom de l'APK produit (`app-release.apk`) à reprendre dans `release-apk.yml` ; à tester sur téléphone.
+
+## 0.56.0 (30 novembre) : fait
+- **Reprise des fichiers** à la première ouverture d'une installation neuve (aucun réglage trouvé) : feuille « Reprendre mes anciens fichiers » en 2 étapes (permission de lecture des fichiers audio ; choix du dossier Documents/FM1 Mix, dont les fichiers sont **déplacés** dans l'App, sans doublon). Aussi dans Réglages › Mes fichiers. Une mise à jour d'une installation existante ne pose pas la question.
+- **Rappel** : Réglages › Mes fichiers dit ce qui est perdu à la désinstallation et si le projet est à jour (bouton « Enregistrer un projet maintenant ») ; message discret au plus tous les 14 jours si le projet n'est pas enregistré ou a changé.
+- **Fichiers audio** : petite icône dossier « Fichiers » sous le Découpeur (panneau enregistrement) et Réglages › Mes fichiers › Fichiers audio : liste (durée, taille, date, boucle qui le joue), sélection, suppression avec confirmation ; pour un fichier d'une ancienne installation, Android pose sa propre question.
+- Manifeste : READ_MEDIA_AUDIO (et READ_EXTERNAL_STORAGE jusqu'à Android 12L).
+- Non fait : sauvegarde automatique des boucles dans un projet ; écoute/renommage/partage dans le gestionnaire ; reprise des dossiers Musique/FM1 Mix par sélecteur (la permission suffit pour l'audio).
+
+## Idées (Richard, 30 novembre, 13 h 10) : Ma session, ordre des panneaux et manière de swiper
+- **Ordre des panneaux** : un menu dans Ma session pour agencer l'ordre des panneaux (FM-1, Effets, Motion, Boucles, Faders… ceux que la session garde) comme l'utilisateur veut. Présentation en **carrousel de miniatures** (aperçu de chaque panneau) à faire glisser pour les réordonner, pour qu'on voie de quoi on parle.
+  - Aujourd'hui l'ordre est fixe dans `MainActivity` (`midAll` / `midShown`, mémorisé par `pageMid2` = indice dans `midAll`) : il faudra mémoriser l'ordre (liste d'identifiants) et migrer `pageMid2` vers un identifiant.
+  - Miniatures : capture réelle de la vue (`View.draw` dans un bitmap réduit) ou dessin simplifié ; à décider.
+- **Manière de passer d'un panneau à l'autre** (Ma session), au choix :
+  - glisser **un doigt** depuis le bord (comme aujourd'hui) ;
+  - glisser **deux doigts** (le geste d'un doigt est alors libre pour jouer) ;
+  - **boutons du bas** (pression sur une pastille de panneau) ;
+  - combinables (cases à cocher) plutôt qu'un choix unique, avec « un doigt + boutons » par défaut pour garder le comportement actuel.
+  - Code concerné : `Zones.kt` (`SwipeZone`) ; vérifier ce que fait déjà la zone de bord, le conflit avec les gestes des panneaux (faders, pads, potards) et la détection à deux doigts.
+- Pas codé : en attente de ton go.
+
+## Décisions de Richard (30 novembre, 14 h) : ordre des panneaux et manière de swiper
+- Toutes les idées validées (ordre des panneaux en carrousel de vraies miniatures avec pastille de nom, sous-menu « Panneaux » de Ma session après les compositions, seulement les panneaux activés par la composition).
+- Réordonner : les deux gestes sont proposés ensemble (boutons ◀ ▶ « Plus tôt / Plus tard » et tenir-glisser), pas de choix à faire.
+- **Pas de rangée de pastilles en bas** : l'interface ne change pas, rien ne chevauche, la place des objets des panneaux ne bouge pas. On ajoute seulement le réglage des doigts/touchers.
+- Piste sans rien changer à l'écran : la petite rangée de points déjà sous chaque panneau (`SwipeZone.dots`, 18 dp, un toucher = panneau suivant aujourd'hui) pourrait faire passer au panneau touché, point par point, sans changer son aspect ni sa taille. À valider avant de coder.
+- Réglage « Passer d'un panneau à l'autre » : glisser un doigt depuis le bord (aujourd'hui) / glisser deux doigts / toucher les points du bas (si validé ci-dessus). Cumulable, au moins un coché, défaut = comportement actuel.
+
+## 0.57.0 (30 novembre) : fait
+- **Ma session › Panneaux** (après les compositions) : « Ordre des panneaux » (carrousel de vraies captures des panneaux, pastille numéro + nom ; glisser le carrousel pour choisir, « Plus tôt / Plus tard », ou tenir la carte et la glisser ; seuls les panneaux de la composition ; « Revenir à l'ordre d'origine » ; pris en compte à la prochaine ouverture) et « Passer d'un panneau à l'autre ».
+- **Passer d'un panneau à l'autre** : trois cases cumulables, au moins une cochée, effet immédiat : un doigt depuis le bord (défaut), deux doigts (mouvement net de côté, défaut éteint), toucher les points du bas (défaut allumé). Les points sont espacés (26 dp au lieu de 14) ; aucun objet des panneaux ne bouge (la rangée garde ses 18 dp).
+- Écart : si le panneau n'a jamais été affiché, sa capture est remplacée par un cadre sombre avec son nom. Le panneau du bas (clavier, pads, mixeur, faders) n'est pas dans l'ordre : seuls les cinq panneaux du milieu.
+- Outil de contrôle : `tools/android_check/stubs` gagne OpenDocumentTree, StartIntentSenderForResult, IntentSenderRequest (0.56.0).
+
+## 0.57.1 (30 novembre) : fait
+- **Ordre des panneaux du bas** (clavier, pads, mixeur et EQ, faders), même carrousel que ceux du haut : Ma session › Panneaux a maintenant « Ordre des panneaux du haut » et « … du bas ». Y figurent ceux que la disposition de l'écran (Piano/Pads/Les deux) et le panneau de faders gardent ; les autres sont listés à part. Le panneau du bas où l'on était est retenu par son nom (`pageBottomId`), plus par sa place.
+- Le carrousel accepte les panneaux larges et bas (proportion 0,2 à 1,6).
+
+## Audit des sorties audio (30 novembre, 22 h) : fait, voir `docs/AUDIT-sorties-audio.md`
+- Déclencheur : la radio sonne très mal vers le FM-1 branché. Pas de cause trouvée côté moteur ; le limiteur n'est pas en cause (mesuré, −37 dB d'écart sur un morceau très fort).
+- 0.57.2 : sortie FM-1 (AudioTrack) : priorité audio, tampon qui grossit à chaque coupure, coupures dans Mesurer.
+- Attend les 5 essais du §5 de l'audit. Pistes non faites : aperçu du Découpeur dans le moteur, « Niveau vers le FM-1 », sortie FM-1 en AAudio, firmware « USB AUDIO IN fixe ».
+
+## 0.57.3 (30 novembre, 23 h) : départ « après une autre boucle » par demi-lectures : fait
+- Les deux curseurs existants (« Après au moins », « Au plus ») vont maintenant par demi-lecture : aucune ligne de plus dans le menu, seulement une note. Une demi-lecture tombe au milieu de la lecture de l'autre boucle (aller-retour : le milieu de l'aller-retour). Réglages anciens repris (×2). Moteur : `after_min/max` en demi-passes, milieu relevé dans `render`.
+- Question laissée : il s'agit de lectures de l'autre **boucle**, pas de mesures ; si tu voulais des demi-**mesures** du tempo (une boucle de 4 mesures : après 1,5 mesure), dis-le : c'est un autre réglage.
+
+## Multi-sources : ce que ça change, et le shuntage par composition (analyse du 1er décembre)
+- Mesuré (ordinateur) : le lecteur à correction de dérive (`DriftReader`) coûte 17 µs par bloc de 256 trames (0,3 % du bloc) ; 2 sources 0,6 % ; 4 sources 1,2 %. Sur téléphone, compter 2 à 3 fois plus : le lecteur n'est pas ce qui pèse (l'émulé et les effets, oui).
+- Latence : chaque source a sa file (marge 6 ms / plancher 8 ms ; 2 / 4 ms en latence basse) plus ce que son USB a appris en 6 s. Le mix est aussi en retard que la source la plus lente **si on les aligne** ; sans alignement, les FM-1 sonnent décalés entre eux (flams) mais chacun garde sa latence propre.
+- Qualité : la correction de dérive est transparente (±0,3 %) ; N sources qui s'additionnent demandent de la marge de tête (le limiteur n'est pas fait pour ça) et le bruit de fond de chaque convertisseur s'ajoute (+6 dB à 4).
+- USB : un FM-1 en entrée = environ 1,5 Mbit/s ; les FM-1 sont en « full speed » (12 Mbit/s) : 4 passent, sur un hub « multi-TT » de préférence ; la sortie vers un FM-1 ajoute autant.
+- Règles à tenir : (0) avec **une** source, rien ne change (même chemin de code, test de non-régression) ; (1) le multi-sources est éteint par défaut ; (2) un lecteur ne démarre que pour une source **active** ; (3) marge de tête automatique selon le nombre de sources actives, réglable ; (4) pas d'alignement tant qu'on ne le demande pas ; (5) l'état se règle **par composition** (Ma session) comme la latence basse : champ « Sources actives » (FM-1 A seulement / toutes / choisies) ; (6) un compteur de coupures par source dans Mesurer.
+- Pas mesuré : latence et qualité à plusieurs vrais FM-1 (matériel : hub alimenté, deux FM-1).
+
+## Conditions de Richard pour lancer le multi-sources (1er décembre, 9 h)
+- **Go seulement si rien ne change pour un seul FM-1 branché**, dans l'état atteint aujourd'hui (son, latence, jouabilité, menus, réglages).
+- **Une pastille « bêta »** partout où la possibilité d'en avoir plusieurs apparaît dans les menus.
+- **Reconnaissance par le MIDI USB** pour différencier les FM-1 et attribuer à l'un chaque **cible** : le FM-1 de la **sortie du son**, du **PANEL MIDI**, du **flashage du firmware** (et l'horloge). L'assistant « Appuie sur une touche du FM-1 A » (voir plus haut) en est le moyen ; le lien MIDI ↔ audio passe par l'appareil USB que le MIDI d'Android indique (`PROPERTY_USB_DEVICE`), à vérifier derrière un hub (les FM-1 ont tous 1209:0001).
+- Garanties prévues : un drapeau « plusieurs FM-1 » éteint par défaut ; avec lui éteint, le chemin audio actuel (`USB_IN`, `ext_reader`) n'est pas touché, les nouveaux lecteurs sont à part ; test de non-régression (sortie du moteur identique à l'échantillon près avec un flux FM-1 simulé, avant et après) ; seul ajout visible, éteint : une ligne « Plusieurs FM-1 » avec sa pastille bêta dans Réglages › Sources et set-up.
+
+## Multi-FM-1 : drapeau « bêta » et raccourci éventail (idée de Richard, pas de code avant son go)
+- Drapeau : une seule ligne « Plusieurs FM-1 (bêta) » dans Réglages › Sources et set-up, désactivée par défaut. Désactivée = rien d'autre ne change dans l'app (un seul FM-1 inchangé).
+- Raccourci : appui long 1,5 s sur le bouton de sortie du bandeau (ModeSwitch, TopBar.kt) → éventail des sources audio externes reconnues autour du bouton ; glisser puis lâcher sur la source = elle devient la cible de sortie et est activée ; ensuite un simple toucher bascule téléphone ↔ cette source. Pastille « bêta » sur l'éventail. N'apparaît que si ≥ 2 sources externes sont reconnues. Composition du bandeau inchangée. Retour haptique à 1,5 s, annulation en lâchant hors éventail.
+
+## Garde-fous du multi-sources : à revoir avant la release (1er décembre)
+Liste complète dans `docs/MULTI-SOURCES.md` § 2 (G1 à G8 : interrupteur éteint par défaut, chemin actuel intact, test de non-régression, pastille bêta, lecteur seulement si source active, marge de tête, compteur de coupures, aucun nom de module). **Avant de passer en release : vérifier leur viabilité et décider lesquels on supprime.** Toutes les décisions multi-sources sont centralisées dans `docs/MULTI-SOURCES.md` (plan en étapes 0 à 5, modèle de données, maquettes).
+
+## 0.58.0 — multi-sources, étape 1a (faite, non testée sur téléphone)
+- Réglages › Sources et set-up › « Plusieurs FM-1 (bêta) » : interrupteur éteint par défaut (pref `multiFm1`). Pour l'instant il ne commande rien : les étapes 1b et suivantes le liront.
+- Test de non-régression `dsp::tests::single_fm1_stream_is_bit_identical` : empreinte figée de la lecture d'un FM-1 simulé (latence normale et basse). 98 tests de la bibliothèque passent. À relancer à chaque étape ; l'empreinte ne se change que volontairement.
+
+## 0.58.1 — multi-sources, étape 1b (faite, non testée sur téléphone)
+- `FmFinder.kt` : écoute MIDI à part (récepteurs propres, 90 s au plus, seulement pendant l'assistant) ; le chemin MIDI normal (`MidiIn`) n'est pas touché. Le port MIDI se relie à l'appareil USB par `PROPERTY_USB_DEVICE` ; un FM-1 se reconnaît par son numéro de série s'il en a un, sinon par sa prise USB (`deviceName`).
+- `Sources.kt` : `sameDevice`, `known`, `addFm1`, `removeFm1`, `nextFm1Id` (fm1-b..d, quatre au plus) ; logique vérifiée hors Android.
+- Réglages › Sources et set-up › (si « Plusieurs FM-1 » allumé) « Mes FM-1 » (bêta) : liste, détail (renommer, oublier), « Ajouter un FM-1… » (appuie sur une touche → nom → enregistrer). Éteint : rien ne change.
+- Limite connue : la prise USB change si on déplace le FM-1 sur une autre prise du hub ; il faut alors refaire la reconnaissance. À voir avec 2 FM-1 si leur numéro de série existe.
+- `watchSources` : avec plusieurs FM-1, un FM-1 déjà connu comme autre n'écrase pas l'identité du premier.
+
+## 0.58.2 — multi-sources, étape 1c (faite, non testée) — détails dans docs/MULTI-SOURCES.md § 7
+- Deuxième lecteur USB pour le FM-1 B (pilote de l'app), dans la tranche FM-1 avec son niveau ; coupures du FM-1 B dans Mesurer et dans sa page. Éteint : rien ne change. À décider après mesures : G6 (marge selon le nombre de sources).
+
+## 0.58.3 — multi-sources, étape 1d (faite, non testée) — détails dans docs/MULTI-SOURCES.md § 7
+- « Cibles » (bêta) : FM-1 de la sortie du son et du PANEL MIDI. Limite : Android n'offre peut-être qu'une seule sortie FM-1 (alors le choix de sortie ne peut rien) → étape 3.
+
+## 0.58.4 / 0.58.5 — multi-sources, étapes 2 et 2b (faites, non testées) — détails dans docs/MULTI-SOURCES.md § 7
+- Horloge : un FM-1 meneur choisi (Cibles), les autres le suivent par relais MIDI ; l'horloge de l'app va à tous.
+- Éventail : appui 1,5 s sur le bouton de sortie (seulement avec ≥ 2 FM-1 connus branchés).
+- À mesurer : retard du relais d'horloge vers les FM-1 suiveurs (quelques ms ?) ; s'il faut le compenser.
+
+## 0.58.6 — EQ de la radio et EQ des boucles (fait, non testé)
+- Boucles : la tranche BOUCLES du panneau « Mixeur et EQ » a ses trois boutons G/M/A, plus petits, à la place de « sans EQ (par boucle) » ; largeur de la tranche, fader et vu-mètre inchangés. C'est un master des boucles : après l'EQ de chaque boucle, avant le volume des boucles. Aussi dans Réglages › Mixeur › Boucles › « EQ des boucles ». Moteur : source EQ 3 (existait déjà, jamais réglée).
+- Radio : nouvel EQ (moteur : source 8, `EQ_RADIO`), dans Réglages › Sources › Radio web › « Égaliseur » et Réglages › Mixeur › Radio web › EQ. L'enregistrement « radio » le garde (comme la tranche des boucles telle qu'elle joue).
+- Gardés : prefs `eq9..eq11` (boucles), `eq12..eq14` (radio), dans les projets ; automatisables par Motion. « Tout remettre à zéro » les remet à plat.
+
+## 0.58.7 — la radio a sa tranche dans « Mixeur et EQ » (faite, non testée)
+- Une tranche RADIO fine (comme BOUCLES) entre les boucles et le MASTER : EQ G/M/A, fader (le volume de la radio, 0 à 150 %), vu-mètre avec son voyant, bouton marche/arrêt (coupe la radio sans l'arrêter). Elle n'existe que si la fonction Radio web est active : sinon le panneau est exactement comme avant. Quand elle est là, les tranches sont un peu plus étroites (même répartition que pour BOUCLES).
+- Moteur : `peak_radio`, `take_meters6` (Native.meters à 6 valeurs).
+- Prefs : `muteRadio` ; le volume est `radioVol` (le même que dans la page Radio web, les deux restent synchronisés).
+
+## Idées de Richard (1er décembre, 10 h 20) — à trancher avant de coder
+- Boutons d'EQ de taille uniforme dans tout le mixeur : aujourd'hui BOUCLES et RADIO ont des boutons à 68 % de la taille des autres (tranches fines). Options : tout à la petite taille / tranches fines plus larges / laisser.
+- Mixeur découpable dans Ma session › Ordre des panneaux du bas : « un seul panneau » (par défaut, comme aujourd'hui) ou « scindé en 2 ou 3 », les tranches (et leurs EQ) étant réparties automatiquement. Technique : `MixerView` reçoit un mode (quelles tranches dessiner), deux ou trois instances partagent les mêmes réglages ; ids de panneau en plus dans `BOTTOM_IDS`. Découpage à choisir (par exemple « sources » / « boucles et radio » / « master »).
+
+## Décision de Richard (1er décembre, 10 h 24) : mixeur scindé en deux pages — à coder plus tard, rien de codé
+- Réglage dans Ma session › Ordre des panneaux du bas : « un seul panneau » (par défaut, comme aujourd'hui) ou « deux pages ».
+- Page **Synthés** : ÉMULÉ, FM-1 et MASTER (avec son EQ). Page **Lecteurs** : BOUCLES, RADIO et MASTER (avec son EQ). Le MASTER est sur les deux pages (même fader, même EQ, même vu-mètre : un seul réglage, deux vues).
+- Chaque page a trois tranches : les boutons d'EQ y sont à pleine taille partout (règle l'uniformité).
+- À prévoir au moment de coder : (1) la page Lecteurs quand la radio est désactivée (BOUCLES + MASTER seulement, ou page masquée ?) ; (2) les deux pages comme deux entrées du carrousel de l'ordre des panneaux, avec miniature et badge ; (3) un point de plus dans la rangée du bas ; (4) maquette à montrer avant le code ; (5) les tranches BOUCLES et RADIO ne sont plus « fines » dans ce mode.
+
+## Tâche secondaire : MHz automatique qui s'adapte au téléphone (idée de Richard, comparaison avec Harbor)
+- Harbor (d'après Richard) baisse le MHz de l'émulé par tranches, avec redémarrage automatique, tant que le processeur ou le son craque, jusqu'à une situation correcte.
+- Chez nous, « Auto » est **statique** : le minimum mesuré pour ce firmware (`minMhz` du catalogue) × 1,25, arrondi à la dizaine, entre 80 et 240 MHz (`clockFor`) ; 240 sans mesure. Aucune mesure sur le téléphone, aucun redémarrage automatique. Garde-fou d'exécution : seulement les effets (`watchLoad` : charge audio > 85 % ou émulé ≥ 98 % pendant 2 s → coupe le dernier effet ajouté), plus l'aide ADPF (optionnelle) et les files qui apprennent leur marge.
+- Idée à étudier : démarrer à Auto, et si coupures ou charge ≥ 98 % durant N secondes, descendre d'une tranche (20 MHz), redémarrer, et retenir la valeur par firmware et par téléphone ; plancher = `minMhz` du firmware (en dessous, le firmware lui-même ne tient plus) ; message clair ; réglage « Auto adaptatif » désactivable.
+
+## Décisions du 1er décembre, 10 h 38 : voir docs/MHZ-ADAPTATIF.md
+- MHz adaptatif : boucle 1 (MHz préconisé + disjoncteur + choix entre stratégie « app » et stratégie « téléphone » par tranches de 20 MHz) → 2 (sauvegarde de l'émulé, relance) → 3 (recommencer).
+- Mixeur en pages : 4 EQ au plus par page, MASTER sur toutes, Synthés d'abord puis Lecteurs, tranches seulement si la source est active, une page de plus quand elle est pleine.
+
+## 0.59.0 — MHz adaptatif (fait, non testé sur téléphone) — détails dans docs/MHZ-ADAPTATIF.md
+- Mixeur en pages (section B du même document) : **mis en attente à la demande de Richard** ; le ressortir, avec ses questions, quand il le demandera.
+- À régler après essais : seuils du disjoncteur (98 %, 3 s, 3 coupures en 10 s), pas de 20 MHz, délai de grâce de 10 s ; et si « Alléger l'app » doit aussi proposer d'autres actions (réduire la latence basse, couper des fonctions).
+
+## Proposition de style inspirée de Harbor (1er décembre, 15 h 45) — maquettes faites (docs/style-panneaux.png, docs/style-kit.png), rien de codé
+- Reprendre l'esprit (pas les fichiers) : petites icônes sur les boutons, barres de LED segmentées, crans autour des potards (et arc de petites LED jusqu'à la valeur), ombres douces et liseré clair sur ce qui est posé, fondus en haut et en bas des panneaux, halo des voyants.
+- Pour tous les panneaux sauf celui du haut (le panneau du FM-1 et le bandeau, déjà dessinés d'après l'appareil) : Effets, Mouvement, Boucles, Enregistreur, Mixeur, Faders, Pads/Piano. Couleurs inchangées (ambre, vert, rouge, bleu de l'app).
+- Les icônes sont dessinées pour FM1 Mix (famille unique, trait de 1,7, bouts ronds) : aucune image de Harbor n'est copiée. En cas de doute de licence ou de ressemblance, demander à un humain.
+- Option envisagée : un réglage dans Ma session, sous « Panneaux » (Style des panneaux : actuel / avec icônes et LED), pas avant d'y être.
+
+## Style « esthétique seulement » (maquette docs/style-face-avant.png) — en attente de validation, aucun code
+- Retenu : Mixeur EQ (déjà montré). Écartés : boucles, FX, enregistreur.
+- À valider : faders (barre LED dans la rainure + graduation + capuchon strié), Motion (relief/halo des états), Pads (reflet + halo voyant), face avant (potards à crans + arc LED, icônes dessinées par nous sur les boutons, clavier en relief).
+- Contrainte : même contenu, même disposition, mêmes couleurs ; barres LED seulement faders et EQ ; icônes = dessins originaux (aucune copie de Harbor). Option « style des panneaux » dans Ma session plus tard.
+- Ajout (maquette docs/style-relief-pads-clavier.png) : OCT−/OCT+ avec petite LED pilotée par le firmware ; pads au relief TR-808 (doigt surélevé, zone voyant en retrait) ; numéros/notes moulés peints en noir. En attente de validation.
+- Pads 808 (docs/style-pads-808-A-B.png) : bords carrés, aplats nets sans fondu, dimensions actuelles inchangées (boutons OCT et pads : seul le remplissage change). A = numéros sur la touche ; B = numéros sur une frise grise sous chaque rangée. Choix de Richard en attente.
+
+## 0.60.0 — style esthétique (fait, non testé sur téléphone)
+- `Look.kt` (crans, colonne de LED, capuchon strié, graduation). Mixeur EQ (potards à crans, faders à barre de LED, vumètres à segments), Faders, Mouvement (halo des cellules vivantes), Pads (style 808 B : bords carrés, aplats, frise grise avec numéros), face avant (icônes dessinées par nous, LED sur tous les boutons dont OCT, relief des touches, notes moulées peintes en noir).
+- **À trancher** : arc de LED sur KNOB1–4 (potards bornés). L'appli ne connaît pas leur valeur (le firmware la garde : on ne suit que l'angle des clics). Il faut une source de valeur (lire le firmware, ou compter les clics avec bornes = risque de dérive). MASTER a déjà son arc. SELECT/PRST/ALGO (infinis) : crans + repère, sans arc.
+- Pads : la frise prend ~15 dp en bas de chaque rangée, la zone de toucher est inchangée, la touche dessinée est un peu moins haute.
+- Arc KNOB1–4, enquête (0.60.0) : le matériel FM-1 n'a que 41 LED (boutons + touches), aucune pour les potards ; la valeur d'un potard n'existe que dans la RAM du firmware et à l'écran, et change selon le firmware et l'écran de menu. Aucune source indépendante du firmware → pas d'arc « valeur » honnête. Piste agnostique proposée : repère lumineux qui suit la rotation (pas une valeur). Décision de Richard en attente.
+- Décision de Richard : KNOB1–4 restent sans arc ni repère lumineux (rien de non fiable). Sujet clos.
+
+## Performance d'un seul cœur (question du 1er décembre, Shrub V1.33)
+- Mesure Pixel 8a (Tensor G3), Shrub à 240 MHz : fil de l'émulateur 99 % ; Shrub tient à 120 MHz → il faudrait environ 2× le cœur du 8a pour 240 MHz.
+- Pistes, rien de codé : (1) essayer l'ADPF (Réglages › Machine, déjà là, désactivé par défaut) ; (2) option expérimentale « épingler le fil de l'émulateur sur le plus gros cœur » (sched_setaffinity, numéros de cœurs lus dans /sys par fréquence max, repli si refusé) ; (3) mesurer la part de temps du cœur 1 émulé dans le rapport de mesure : si Shrub s'en sert beaucoup, étudier l'exécuter sur un 2e fil (gros chantier côté fm1-emu, exactitude cycle par cycle, tiers).
+- Déjà en place : JIT natif actif sur Android arm64 (`jit_on = true`).
+
+## 0.61.0 — mesures du cœur 1 et du cœur du téléphone (fait, non testé sur téléphone)
+- Rapport « Mesurer » : ligne « Cœur 1 du FM-1 émulé : X % du temps de l'émulateur » et « L'émulateur tourne sur : N % cœur i (MHz) ». Méthode : une tranche du cœur 0 sur 16 est chronométrée avec l'écart qui la suit (= le cœur 1), et `sched_getcpu` note le cœur du téléphone au même moment. Coût négligeable, son inchangé (98 tests Rust passent).
+- Limite : la partie `sched_getcpu` n'existe que pour Android et n'a pas pu être compilée dans le bac à sable (pas de cible Android) ; si le build échoue, c'est là.
+- Suite selon les chiffres : épinglage sur le gros cœur (option) ; second fil (chantier fm1-emu) seulement si la part du cœur 1 est forte.

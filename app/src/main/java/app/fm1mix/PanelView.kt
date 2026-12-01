@@ -42,6 +42,31 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
         set(v) { field = v.coerceIn(0, 1023); invalidate() }
     /** MASTER turned on the screen (kept per firmware by the activity) */
     var onPot: ((Int) -> Unit)? = null
+    /**
+     * 0.55: MASTER held 1.5 s without moving: a knob floats on the right of the finger with these steps (the knobs'
+     * speed: ¼× ½× 1× 2×), on [potHoldAt]'s; the finger going up or down picks one, at once ([onPotHoldPick]); it stays on
+     * release. MASTER's level does not move meanwhile. Empty: no such gesture.
+     */
+    var potHoldLabels: List<String> = emptyList()
+    var potHoldAt: () -> Int = { 0 }
+    var potHoldTitle = ""
+    var onPotHoldPick: ((Int) -> Unit)? = null
+    private val holdKnob = FloatKnob(ctx.resources.displayMetrics.density)
+    /** the finger on MASTER: its pointer, where it landed (screen px), whether it moved past the slop, held long enough */
+    private var potId = -1
+    private var potX0 = 0f
+    private var potY0 = 0f
+    private var potMoved = false
+    private var potHeld = false
+    private val potHold = Runnable {
+        if (potId < 0 || potMoved || potHoldLabels.isEmpty()) return@Runnable
+        potHeld = true
+        holdKnob.labels = potHoldLabels; holdKnob.title = potHoldTitle
+        holdKnob.show(potX0, potY0, potHoldAt(), true, width.toFloat(), height.toFloat())
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        parent?.requestDisallowInterceptTouchEvent(true)
+        invalidate()
+    }
     /** an encoder turned on the screen: its id and clicks (the motions record it) */
     var onEnc: ((Int, Int) -> Unit)? = null
     /** OCT- (-1) or OCT+ (+1) pressed on the screen (the activity follows the octave) */
@@ -164,6 +189,7 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
             c.drawRect(-2000f, -4000f, L.REF_W + 2000f, 6000f, fill)
         }
         c.restore()
+        if (potHeld) holdKnob.draw(c)                  // (in the screen's pixels, over the panel)
     }
 
     private fun drawUpper(c: Canvas, l: L.Layout) {
@@ -188,18 +214,56 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
             val sink = if (held(b.id)) 4f else 0f
             round(c, b.x, b.y + 5f, b.w, b.h, 18f, btnEdge)
             round(c, b.x, b.y + sink, b.w, b.h, 18f, if (held(b.id)) 0xFF27292C.toInt() else btnFace)
+            // 0.60.0: a top light edge, and the button's small LED (dark when off, lit when the firmware lights it)
+            fill.shader = null; fill.color = 0x24FFFFFF
+            round(c, b.x + 14f, b.y + sink + 3f, b.w - 28f, 3f, 1.5f, 0x24FFFFFF)
             if (led > 0.05f) {
                 line.color = mix(btnFace, tint, led)
                 line.strokeWidth = 5f
                 r.set(b.x + 2.5f, b.y + sink + 2.5f, b.x + b.w - 2.5f, b.y + sink + b.h - 2.5f)
                 c.drawRoundRect(r, 16f, 16f, line)
-                fill.color = tint
-                c.drawCircle(b.x + b.w / 2f, b.y + sink + 16f, 6f, fill)
+                fill.color = (tint and 0x00FFFFFF) or 0x55000000
+                c.drawCircle(b.x + b.w / 2f, b.y + sink + 16f, 12f, fill)
             }
-            label(c, b.name, b.x + b.w / 2f, b.y + sink + b.h / 2f + 12f, if (b.h < 110f) 30f else 32f,
-                if (led > 0.5f) tint else ink)
+            fill.color = if (led > 0.05f) tint else 0xFF3A2C1C.toInt()
+            c.drawCircle(b.x + b.w / 2f, b.y + sink + 16f, 6f, fill)
+            val icon = b.h >= 110f
+            val ink2 = if (led > 0.5f) tint else ink
+            if (icon) drawIcon(c, b.name, b.x + b.w / 2f, b.y + sink + b.h * 0.40f, 21f, ink2)
+            label(c, b.name, b.x + b.w / 2f, b.y + sink + (if (icon) b.h * 0.84f else b.h / 2f + 12f), if (b.h < 110f) 30f else 28f, ink2)
         }
 
+    }
+
+    /** the little icons on the panel's buttons (our own drawings; [s] is half their size) */
+    private fun drawIcon(c: Canvas, name: String, cx: Float, cy: Float, s: Float, color: Int) {
+        line.color = color; line.strokeWidth = 3.4f; line.style = Paint.Style.STROKE
+        line.strokeJoin = Paint.Join.ROUND
+        fill.shader = null; fill.color = color
+        val pa = Path()
+        when (name) {
+            "FX" -> { pa.moveTo(cx, cy - s); pa.lineTo(cx + s * .87f, cy - s * .5f); pa.lineTo(cx + s * .87f, cy + s * .5f); pa.lineTo(cx, cy + s)
+                      pa.lineTo(cx - s * .87f, cy + s * .5f); pa.lineTo(cx - s * .87f, cy - s * .5f); pa.close()
+                      pa.moveTo(cx, cy); pa.lineTo(cx + s * .87f, cy - s * .5f); pa.moveTo(cx, cy); pa.lineTo(cx, cy + s); pa.moveTo(cx, cy); pa.lineTo(cx - s * .87f, cy - s * .5f) }
+            "SCL" -> { pa.moveTo(cx, cy - s); pa.lineTo(cx + s, cy - s * .45f); pa.lineTo(cx, cy + s * .1f); pa.lineTo(cx - s, cy - s * .45f); pa.close()
+                       pa.moveTo(cx - s, cy + s * .2f); pa.lineTo(cx, cy + s * .75f); pa.lineTo(cx + s, cy + s * .2f) }
+            "ENV" -> { pa.moveTo(cx - s, cy + s * .8f); pa.lineTo(cx - s * .35f, cy - s * .8f); pa.lineTo(cx + s * .15f, cy + s * .1f); pa.lineTo(cx + s * .45f, cy - s * .2f); pa.lineTo(cx + s, cy + s * .8f) }
+            "LFO" -> { pa.moveTo(cx - s, cy); pa.cubicTo(cx - s * .6f, cy - s * 1.5f, cx - s * .2f, cy - s * 1.5f, cx, cy); pa.cubicTo(cx + s * .2f, cy + s * 1.5f, cx + s * .6f, cy + s * 1.5f, cx + s, cy) }
+            "EDIT" -> { pa.moveTo(cx - s * .8f, cy + s * .9f); pa.lineTo(cx - s * .65f, cy + s * .35f); pa.lineTo(cx + s * .55f, cy - s * .85f); pa.lineTo(cx + s * .95f, cy - s * .45f); pa.lineTo(cx - s * .25f, cy + s * .75f); pa.close() }
+            "GLO" -> { c.drawCircle(cx, cy, s * .35f, line)
+                       for (k in 0 until 8) { val a = Math.toRadians(k * 45.0); val ca = Math.cos(a).toFloat(); val sa = Math.sin(a).toFloat()
+                           pa.moveTo(cx + ca * s * .65f, cy + sa * s * .65f); pa.lineTo(cx + ca * s, cy + sa * s) } }
+            "HOME" -> { pa.moveTo(cx - s, cy); pa.lineTo(cx, cy - s * .85f); pa.lineTo(cx + s, cy); pa.moveTo(cx - s * .7f, cy - s * .1f); pa.lineTo(cx - s * .7f, cy + s * .85f); pa.lineTo(cx + s * .7f, cy + s * .85f); pa.lineTo(cx + s * .7f, cy - s * .1f) }
+            "SAVE" -> { pa.moveTo(cx - s * .85f, cy - s * .85f); pa.lineTo(cx + s * .55f, cy - s * .85f); pa.lineTo(cx + s * .85f, cy - s * .55f); pa.lineTo(cx + s * .85f, cy + s * .85f); pa.lineTo(cx - s * .85f, cy + s * .85f); pa.close()
+                        pa.moveTo(cx - s * .5f, cy - s * .85f); pa.lineTo(cx - s * .5f, cy - s * .3f); pa.lineTo(cx + s * .35f, cy - s * .3f); pa.lineTo(cx + s * .35f, cy - s * .85f)
+                        pa.moveTo(cx - s * .5f, cy + s * .85f); pa.lineTo(cx - s * .5f, cy + s * .2f); pa.lineTo(cx + s * .5f, cy + s * .2f); pa.lineTo(cx + s * .5f, cy + s * .85f) }
+            "ARP" -> for (k in 0 until 4) { pa.moveTo(cx - s * .85f + k * s * .57f, cy + s * .85f); pa.lineTo(cx - s * .85f + k * s * .57f, cy + s * .55f - k * s * .45f) }
+            "SEQ" -> for (rr in -1..1) for (cc in -1..1) c.drawCircle(cx + cc * s * .7f, cy + rr * s * .7f, s * .17f, fill)
+            "PLAY" -> { fill.style = Paint.Style.FILL; pa.moveTo(cx - s * .6f, cy - s * .85f); pa.lineTo(cx + s * .85f, cy); pa.lineTo(cx - s * .6f, cy + s * .85f); pa.close(); c.drawPath(pa, fill); pa.reset() }
+            "REC" -> c.drawCircle(cx, cy, s * .7f, fill)
+        }
+        c.drawPath(pa, line)
+        line.strokeJoin = Paint.Join.MITER
     }
 
     private fun drawKeys(c: Canvas, l: L.Layout) {
@@ -216,9 +280,13 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
                 r.set(k.x + gap, k.y, k.x + k.w - gap, k.y + k.h)
                 c.drawRoundRect(r, 14f, 14f, fill)
                 fill.shader = null
+                round(c, k.x + gap + 10f, k.y + 3f, k.w - 2 * gap - 20f, 6f, 3f, 0xB3FFFFFF.toInt())          // 0.60.0: the lit top edge
+                round(c, k.x + k.w - gap - 5f, k.y + 16f, 3f, k.h - 56f, 1.5f, 0x12000000)                  // a faint flank
             } else {
                 round(c, k.x - 3f, k.y, k.w + 6f, k.h + 6f, 14f, 0xFF0E0E0F.toInt())
                 round(c, k.x, k.y, k.w, k.h, 12f, if (held) mix(blackKey, amber, 0.4f) else blackKey)
+                round(c, k.x + 8f, k.y + 5f, k.w - 16f, 6f, 3f, 0x2EFFFFFF)
+                round(c, k.x + 8f, k.y + k.h - 40f, k.w - 16f, 26f, 8f, 0x59000000)
             }
             // the key's light: a bar at its foot
             if (led > 0.05f || held) {
@@ -238,8 +306,12 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
         if (noteNames == NOTES_C && !isC) return
         val nm = if (isC) noteName(n) else NOTE[Math.floorMod(n, 12)]
         if (k.black) label(c, nm, k.x + k.w / 2f, k.y + k.h - 34f, 20f, 0xFF77746E.toInt())
-        else label(c, nm, k.x + k.w / 2f, k.y + k.h - 46f, if (isC) 28f else 24f,
-                   if (isC) 0xFF9A8F80.toInt() else 0xFFB5AA9A.toInt())
+        else {                                       // 0.60.0: moulded in the key and painted black (a light lip under the paint)
+            val y = k.y + k.h - 46f
+            val sz = if (isC) 28f else 24f
+            label(c, nm, k.x + k.w / 2f, y + 2f, sz, 0x8CFFFFFF.toInt())
+            label(c, nm, k.x + k.w / 2f, y, sz, if (isC) 0xFF241A12.toInt() else 0xFF3B3128.toInt())
+        }
     }
 
     private fun drawKnob(c: Canvas, e: L.Enc, degrees: Float, isPot: Boolean) {
@@ -266,8 +338,9 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
         c.drawCircle(e.cx + 2f, e.cy + 6f, e.r + 6f, fill)
         fill.color = knobRim
         c.drawCircle(e.cx, e.cy, e.r + 6f, fill)
-        fill.color = knobFace
+        fill.shader = RadialGradient(e.cx - e.r * 0.3f, e.cy - e.r * 0.35f, e.r * 1.3f, 0xFF2D2F34.toInt(), knobFace, Shader.TileMode.CLAMP)
         c.drawCircle(e.cx, e.cy, e.r - 4f, fill)
+        fill.shader = null
         c.save()
         c.rotate(degrees, e.cx, e.cy)
         line.strokeWidth = 8f
@@ -286,17 +359,51 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = e.actionIndex
                 press(e.getPointerId(i), l.toRefX(e.getX(i)), l.toRefY(e.getY(i)))
+                if (potId < 0 && touches.get(e.getPointerId(i))?.kind == L.HIT_POT) {
+                    // MASTER: held still 1.5 s, the knobs' speed knob (the level does not move until the finger travels)
+                    potId = e.getPointerId(i); potX0 = e.getX(i); potY0 = e.getY(i); potMoved = false; potHeld = false
+                    if (potHoldLabels.isNotEmpty()) postDelayed(potHold, 1500)
+                }
             }
-            MotionEvent.ACTION_MOVE ->
-                for (i in 0 until e.pointerCount) move(e.getPointerId(i), l.toRefX(e.getX(i)), l.toRefY(e.getY(i)))
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> release(e.getPointerId(e.actionIndex))
-            MotionEvent.ACTION_CANCEL -> for (n in touches.size() - 1 downTo 0) release(touches.keyAt(n))
+            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
+                val id = e.getPointerId(i)
+                if (id == potId) {
+                    if (potHeld) {
+                        if (holdKnob.move(e.getY(i))) { performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); onPotHoldPick?.invoke(holdKnob.index); invalidate() }
+                        continue
+                    }
+                    if (!potMoved) {
+                        val slop = 12f * resources.displayMetrics.density
+                        if (Math.hypot((e.getX(i) - potX0).toDouble(), (e.getY(i) - potY0).toDouble()) < slop) {
+                            // (still: the level waits, so a hold does not nudge it)
+                            touches.get(id)?.let { it.lastX = l.toRefX(e.getX(i)); it.lastY = l.toRefY(e.getY(i)) }
+                            continue
+                        }
+                        potMoved = true; removeCallbacks(potHold)
+                    }
+                }
+                move(id, l.toRefX(e.getX(i)), l.toRefY(e.getY(i)))
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val id = e.getPointerId(e.actionIndex)
+                if (id == potId) endPotHold()
+                release(id)
+            }
+            MotionEvent.ACTION_CANCEL -> { endPotHold(); for (n in touches.size() - 1 downTo 0) release(touches.keyAt(n)) }
         }
         return true
     }
 
+    /** the finger leaves MASTER: the speed knob, if shown, goes (its value was taken at each step) */
+    private fun endPotHold() {
+        removeCallbacks(potHold)
+        if (potHeld) { potHeld = false; holdKnob.hide(); invalidate() }
+        potId = -1
+    }
+
     /** Let go of everything held (power off, app in the background). */
     fun releaseAll() {
+        endPotHold()
         for (n in touches.size() - 1 downTo 0) release(touches.keyAt(n))
     }
 

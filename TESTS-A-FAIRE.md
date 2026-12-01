@@ -575,3 +575,164 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 ## 0.53.1 : l'app qui se ferme au démarrage
 - Ouvrir l'app : si elle s'ouvre, tout va bien. Si elle s'était fermée net la fois d'avant, une fenêtre « L'app s'est fermée la dernière fois » donne les étapes du démarrage (appuyer sur Copier et m'envoyer le texte), et l'émulé reste éteint : toucher ⏻ pour le relancer.
 - Fermer l'app normalement, la rouvrir : pas de fenêtre.
+
+## 0.54.5 : horloge MIDI
+- FM-1 branché à 120 BPM, x0x émulé en clock-in : l'horloge lue par l'émulé reste à 120 (écart ≤ 0,3), dès le Start (pas de départ très haut ou très bas) ; vérifier aussi 90 et 140 BPM.
+- Changer le tempo du FM-1 pendant la lecture : l'émulé suit en quelques secondes, sans osciller.
+- Quitter l'application (autre application ou écran d'accueil), puis revenir : l'horloge reste à la valeur envoyée (pas de doublement) ; recommencer 3 fois de suite.
+- Débrancher puis rebrancher le FM-1 après un retour d'application : l'horloge revient sans doublement.
+- Écran de diagnostic de l'horloge : écart des ticks joués (2e valeur) petit, stable.
+
+## 0.55.0 : le lot du 30 novembre
+### 1. Effets en pastilles
+- Page Effets : en bas, l'oscilloscope, les pastilles TYPE et EFFET, puis le tempo (TAP). Le pad est plus grand qu'avant.
+- Appui sur EFFET : la fenêtre s'ouvre au-dessus, le reste assombri ; choisir un effet : il est pris, la fenêtre reste ouverte ; en choisir un autre ; retoucher le même : plus d'effet.
+- Appui sur TYPE : la liste des types ; en choisir un : son premier effet est pris et la fenêtre montre ses effets.
+- Fenêtre ouverte : toucher dehors la ferme ; le bouton Retour du téléphone la ferme (sans quitter l'app) ; toucher l'autre pastille bascule de liste.
+- Beaucoup d'effets : la liste défile au doigt. Changer de piste (ÉMU, FM-1…) ferme la fenêtre.
+- Toujours trois effets au plus : un quatrième est refusé avec le message.
+### 2. Micro dans l'enregistreur
+- SOURCES › « Le micro » : coché, l'autorisation du micro est demandée si besoin.
+- Enregistrer (mix + micro) : deux fichiers « nom - mix » et « nom - micro » ; le micro contient ta voix, le mix ne la contient pas (et rien ne s'entend en direct : pas de larsen).
+- Pendant l'enregistrement : la jauge verte « MIC » à droite de l'onde bouge avec la voix.
+- DÉPART › « Un son du micro » : armer, attendre (rien ne s'enregistre), parler : l'enregistrement part.
+- Avec le FM-1 branché en entrée USB : micro et FM-1 en même temps (selon le téléphone, l'un des deux peut être refusé : noter lequel).
+- Micro branché (casque, USB) : vérifier lequel est pris.
+### 3. Texte d'attente
+- Chaque choix de DÉPART : armer, le texte sous l'onde et le message disent ce qui est attendu (« la prochaine mesure », « une note de l'émulé »…).
+### 4. Réglages de boucle sur deux niveaux
+- Bouton vert d'une boucle : 9 lignes (Nom, Fichier et passage, Lecture, Départ, Arrêt et horloge, Hauteur et tempo, Volume, Égaliseur, Vider la case), chacune avec son état à droite.
+- Lecture › sens et répétition ; Fichier et passage › choisir un autre WAV, Passage (ouvre l'écran de l'onde) : mêmes gestes qu'avant.
+- Rien n'a changé ailleurs : appui sur la case vide, appui long sur le numéro, bouton [ ] du passage.
+### 5. Transposition ♯
+- Rangée d'une boucle : une puce de sens (un appui : → ← ↔ RND GLT), une puce ↻ / 1× (un appui : l'autre ; 1× en ambre), la puce ♯ ±0, la croix, le départ.
+- Garder le doigt sur ♯ : un potard apparaît à gauche du doigt ; monter : +1, +2… (petite vibration à chaque cran), descendre : −1… ; chaque cran s'entend tout de suite, sans « calcul… » pour ±1 à ±3 autour (attendre une seconde après avoir posé le doigt la première fois).
+- Lâcher : la valeur reste (♯ +3 en ambre) ; elle est aussi dans Réglages › Hauteur et tempo ; elle revient après redémarrage.
+- Pendant que la boucle joue : pas de clic au changement de cran ; la boucle garde sa place dans la mesure.
+### 6. CALER
+- En haut des boucles : CALER ; un appui : toutes les boucles suivent le tempo ; badge « ≈120 ×1,0 » vert sur la ligne du nom.
+- Une boucle très lente ou très rapide : badge ambre ; un appui dessus : la feuille ×2 / ÷2 avec le résultat ; choisir : le badge redevient vert si ça sonne bien.
+- CALER recoupé : chaque boucle reprend son réglage d'avant. Charger un son avec CALER allumé : il suit le tempo.
+### 7. Potard flottant de vitesse
+- Poser le doigt sur MASTER sans bouger 1,5 s : vibration longue, un potard « vitesse des potards » à droite du doigt (¼×, ½×, 1×, 2×) ; monter / descendre change de cran ; lâcher : la valeur reste (la même que Réglages › Vitesse des potards).
+- Le volume MASTER ne bouge pas pendant l'appui ; un glissé normal sur MASTER marche comme avant (le tout premier petit mouvement, environ 12 px, ne compte pas).
+### 8. Pastille métronome et page Tempo
+- Bandeau du haut : le métronome à la place de ■ ; orange quand un tempo tourne.
+- Appui : la fenêtre (BPM, qui mène ; Auto / FM-1 / Émulé / App ; les trois lignes de qui suit ; ▶ Départ, ■ Tout arrêter ; Plus de réglages ›). Toucher dehors ou Retour la ferme.
+- ■ Tout arrêter : boucles, motifs, tempo de l'App et enregistrement s'arrêtent, comme l'ancien bouton.
+- Choix App : ▶ Départ lance le tempo de l'App (l'émulé suit) ; choix Émulé : l'émulé redémarre avec son USB, comme avant.
+- Auto avec le FM-1 qui envoie son horloge, puis débrancher le FM-1 (ou Stop sans horloge) : le tempo reste celui du FM-1 (pas de saut vers 120) ; avec « L'App garde le tempo » coupé, il revient au tempo TAP.
+- Plus de réglages : la page Tempo (en ce moment, le master, le FM-1, « Si celui qui mène se tait ») ; la même page sous Réglages › Tempo : qui mène, qui suit.
+
+## 0.55.1 : deux micros distincts
+- SOURCES › groupe Micro : « Le micro du téléphone » et « Un micro branché » ; cocher l'un décoche l'autre.
+- Micro du téléphone avec un casque branché : c'est bien le micro du téléphone qui enregistre (parler près du téléphone, pas du casque).
+- Micro branché : sans rien de branché, le message « aucun micro branché » ; avec un casque à micro, c'est lui qui enregistre ; le FM-1 branché en USB n'est jamais pris comme micro.
+- Noms des fichiers : « … - micro du téléphone » / « … - micro branché » ; jauge MIC / EXT ; DÉPART « micro tél. » / « micro branché ».
+
+## 0.56.0 : fichiers
+- [ ] **Réinstallation** : enregistrer 2 prises, enregistrer un projet, désinstaller, installer la 0.56.0. À l'ouverture, la feuille « Reprendre mes anciens fichiers » apparaît.
+- [ ] Étape 1 : « Autoriser la lecture » → Android demande l'accès aux fichiers audio ; après, Fichiers audio liste les anciennes prises.
+- [ ] Étape 2 : choisir Documents › FM1 Mix → message « N fichiers repris » ; Réglages › Projets › Ouvrir un projet montre le projet ; dans un gestionnaire de fichiers, plus de doublons dans Documents/FM1 Mix.
+- [ ] Mise à jour par-dessus une installation existante : la feuille ne s'ouvre pas.
+- [ ] Icône « Fichiers » sous le Découpeur (masquée pendant l'enregistrement) ouvre le gestionnaire ; sélection, « Tout sélectionner », suppression : confirmation, fichiers disparus.
+- [ ] Supprimer une prise d'une ancienne installation : Android affiche sa propre demande.
+- [ ] Supprimer un fichier joué par une boucle : la boucle est signalée absente.
+- [ ] Réglages › Mes fichiers : état du projet, « Enregistrer un projet maintenant ».
+
+## 0.57.0 : panneaux
+- [ ] Ma session › Panneaux › Ordre des panneaux : le carrousel montre les panneaux de la composition avec leur aspect réel et leur pastille ; faire glisser le carrousel change le panneau choisi.
+- [ ] « Plus tôt » / « Plus tard » déplacent la carte ; tenir la carte puis la glisser la déplace (vibration à chaque place passée) ; fermer, relancer l'App : les panneaux sont dans le nouvel ordre ; « Revenir à l'ordre d'origine ».
+- [ ] Désactiver Motion dans la composition : Motion est absent du carrousel et listé « Pas dans ta composition » ; l'ordre des autres ne bouge pas.
+- [ ] Passer d'un panneau à l'autre : « Deux doigts » activé, glisser deux doigts de côté change de panneau ; jouer à deux doigts sur les faders ne change pas de panneau.
+- [ ] « Un doigt depuis le bord » désactivé : le glissement du bord ne fait plus rien ; impossible de tout décocher (message).
+- [ ] Points du bas : plus espacés, toucher un point ouvre ce panneau ; case décochée : un toucher passe au suivant.
+
+## 0.57.1 : ordre des panneaux du bas
+- [ ] Ma session › Panneaux › Ordre des panneaux du bas : le carrousel montre Clavier, Mixeur et EQ (et Pads / Faders s'ils sont activés), sans déformation ; déplacer le Mixeur avant le Clavier, relancer : le bas s'ouvre dans ce nouvel ordre.
+- [ ] Disposition « Pads » seuls : le Clavier est listé « Pas dans ta composition ».
+
+## 0.57.2 : sortie vers le FM-1
+- [ ] **Essai 1 : la radio sur le téléphone seul** (sortie Téléphone, casque ou haut-parleur) : propre ? Si oui, le défaut est sur le chemin du FM-1.
+- [ ] **Essai 2 : enregistrer la source « Radio »** (Enregistreur › Sources › Radio), écouter le fichier : propre = la radio dans l'App est saine ; mauvais = défaut en amont (flux, décodeur).
+- [ ] **Essai 3 : radio à 50 %, vers le FM-1** : nettement mieux = saturation du mélange (suspect 1) ; alors ajouter un réglage « Niveau vers le FM-1 ».
+- [ ] **Essai 4 : bouger MASTER sur le FM-1 pendant la radio** : si la qualité suit le potard, le firmware règle le niveau (suspect 2, bug (b) : « USB AUDIO IN fixe »).
+- [ ] **Essai 5 : Mesurer pendant la radio, vers le FM-1** : lire la ligne « sortie » ; beaucoup de coupures = le tampon de 0.57.2 doit les réduire ; zéro coupure et mauvais son = défaut dans le FM-1 (suspects 3 ou 4).
+- [ ] Radio vers le FM-1 pendant 10 minutes : Mesurer affiche « AudioTrack 44,1 kHz (N trames, N coupures) » ; le son ne se dégrade pas, la latence ne change pas tant que les coupures restent à 0.
+
+## 0.57.3 : départ « après une autre boucle » par demi-lectures
+- [ ] Boucle 2 : Départ › Après une autre boucle › boucle 1 : les deux curseurs avancent par demi-lecture (0,5 · 1 · 1,5 · 2 · 2,5…). « Après au moins » à 1,5 : la boucle 2 part **au milieu de la deuxième lecture** de la boucle 1 ; à 0,5 : au milieu de la première.
+- [ ] Entre deux valeurs (par exemple 1,5 et 3) : tirage au hasard parmi les demi-lectures.
+- [ ] Une boucle réglée avant la 0.57.3 sur « 2 lectures » est toujours « 2 lectures » ; la pastille de la boucle affiche « APRÈS B1 · 1,5× ».
+- [ ] Sens inverse et aller-retour : le milieu est le milieu du temps de lecture de l'autre boucle.
+
+## 0.58.0 — Plusieurs FM-1 (étape 1a)
+- Réglages › Sources et set-up : une ligne « Plusieurs FM-1 » avec la pastille « bêta » en bas de la page, éteinte. L'allumer et l'éteindre ne change rien d'autre (son, latence, menus) ; elle reste dans l'état choisi après redémarrage.
+
+## 0.58.1 — Mes FM-1 (étape 1b), à faire avec un hub et 2 FM-1
+- Un seul FM-1, « Plusieurs FM-1 » éteint : rien n'a changé (son, panneau MIDI, menus).
+- Allumé : Mes FM-1 liste « FM-1 » ; Ajouter un FM-1…, brancher le second sur le hub, appuyer sur une touche : « Touche reçue » doit afficher l'appareil et sa prise USB.
+- Appuyer sur une touche du premier FM-1 : « Déjà connu comme FM-1 ». Renommer, oublier le second (pas le premier).
+- Le panneau MIDI et le son du premier FM-1 continuent de marcher pendant l'assistant.
+- Relever ce que « Touche reçue » affiche (numéro de série ou non) et nous le dire.
+
+## 0.58.2 — Deux FM-1 lus ensemble (étape 1c), avec un hub alimenté
+- Un seul FM-1, interrupteur éteint puis allumé sans FM-1 B : son, latence et coupures identiques à avant (comparer la ligne de Mesurer).
+- Deux FM-1, FM-1 B reconnu (étape 1b) : Android demande l'accès au FM-1 B une fois ; puis Mes FM-1 › FM-1 B › « Lecture du son » doit dire « capture pilote intégré… ». Jouer sur les deux : on entend les deux dans le téléphone.
+- Régler « Niveau dans la tranche FM-1 » du B : seul le B change.
+- Laisser jouer 5 min : relever les coupures du FM-1 A (Mesurer) et du B (sa page). Débrancher le B : le A continue ; le rebrancher : le B revient (dans les 10 s environ).
+- Vérifier lequel des deux le premier lecteur lit (couper le son du B à la main : le A doit rester).
+
+## 0.58.3 — Cibles (étape 1d), deux FM-1
+- Un seul FM-1 ou interrupteur éteint : la ligne « Cibles » n'apparaît pas ; sortie et PANEL MIDI comme avant.
+- Deux FM-1 reconnus : Réglages › Sources et set-up › Cibles. Lire la note : combien de sorties FM-1 Android offre-t-il ? (nous le dire)
+- Sortie du son : choisir FM-1 B, mettre la sortie du bandeau sur FM-1 : le son du téléphone sort-il du B ? Puis A.
+- PANEL MIDI : choisir B : le panneau du B pilote l'émulé (attendre ~1 s), plus celui du A. Revenir au A.
+- Éteindre « Plusieurs FM-1 » : tout revient comme avec un seul FM-1.
+
+## 0.58.4 — Horloge avec deux FM-1 (étape 2)
+- Un seul FM-1 / interrupteur éteint : tempo, Start/Stop, « Envoyer l'horloge » comme avant.
+- Tempo : « un FM-1 mène ». Cibles › Horloge : FM-1 A. Régler le FM-1 B pour suivre l'horloge MIDI. Lancer le A : le B part avec lui, au même tempo, et s'arrête avec lui. L'émulé suit le A seulement (pas de tempo qui saute).
+- Choisir B comme meneur : l'inverse.
+- Tempo : l'app mène + « Envoyer l'horloge » : les deux FM-1 suivent.
+- Écouter si le suiveur est en retard sur le meneur (dire de combien à l'oreille).
+
+## 0.58.5 — Éventail du bandeau (étape 2b)
+- Un seul FM-1 : un appui long sur le bouton de sortie ne fait rien de plus ; le toucher bascule comme avant.
+- Deux FM-1 branchés et connus : appui 1,5 s → vibration, éventail sous le bouton avec la pastille bêta. Glisser sur FM-1 B, lâcher : « Son : FM-1 B », sortie sur FM-1. Un toucher : téléphone ; un autre : FM-1 B.
+- Lâcher à côté : rien ne change. L'éventail ne cache pas d'autre bouton de façon gênante (nous dire).
+
+## 0.58.6 — EQ radio et EQ boucles
+- Panneau « Mixeur et EQ » : la tranche BOUCLES montre trois petits boutons G/M/A ; rien d'autre n'a bougé (largeurs, faders, vu-mètres). Tourner : le son de toutes les boucles change ; double toucher : retour à 0.
+- L'EQ de chaque boucle (menu de la boucle) marche toujours, et l'EQ des boucles s'ajoute après.
+- Radio web › Égaliseur : grave, médium, aigu changent la radio seule. Un enregistrement « radio » garde l'EQ.
+- Enregistrer le projet, le rouvrir : les deux EQ reviennent.
+
+## 0.58.7 — Tranche RADIO dans le mixeur
+- Radio web activée (Réglages › Fonctions) : le panneau « Mixeur et EQ » montre RADIO entre BOUCLES et MASTER. Radio désactivée : le panneau est comme avant.
+- Lancer une radio : le vu-mètre bouge ; le fader change son volume, et le curseur de la page Radio web suit (et inversement).
+- Toucher le nom RADIO : la radio devient muette sans s'arrêter ; retoucher : elle revient.
+- Les trois boutons G/M/A changent la radio seule ; double toucher : retour à 0.
+- Les tranches restent lisibles et faciles à toucher avec cinq tranches (nous le dire).
+
+## 0.59.0 — MHz adaptatif
+- Réglages › Vitesse de l'émulateur : le groupe « Auto adaptatif » (Demander par défaut), la ligne « Appris pour ce téléphone », l'horloge sur « Auto ».
+- Pour provoquer le cas : choisir un firmware lourd, activer des effets et la latence basse. Si le son craque ou la charge reste au maximum 3 s, une fenêtre « Le téléphone ne suit pas » propose : Baisser à X MHz, Alléger l'app, Ignorer.
+- « Baisser » : le firmware redémarre, son état est gardé (sons, réglages) ; le MHz appris s'affiche. Recommencer jusqu'à trois fois ; au-delà, la fenêtre dit qu'on s'arrête.
+- « Alléger l'app » : coupe le dernier effet ajouté ; sans effet, ouvre les réglages.
+- « Ignorer » : plus de fenêtre pendant 2 minutes.
+- « Décider seule » : même chose sans question, avec un message.
+- Avec un MHz choisi à la main (pas Auto) : rien ne se déclenche.
+- Pendant un enregistrement : rien ne se déclenche.
+- « Réessayer plus haut » : remet l'horloge d'Auto et redémarre.
+- Un téléphone qui tient bien : aucune fenêtre, aucun changement (le plus important).
+
+## 0.60.0 — style
+- Mixeur EQ, Faders, Mouvement, Pads, face avant, clavier : tout se lit comme avant (rien qui change de place), couleurs inchangées.
+- Pads : la frise grise avec numéros, les LED, l'appui (descend de 2 dp), vitesse selon la hauteur du doigt toujours OK.
+- Boutons OCT − / + : la LED s'allume quand le firmware l'envoie. Icônes lisibles sur les 12 boutons.
+- Fluidité (nouvelles ombres/dégradés) : pas de ralentissement sur ton téléphone.
+
+## 0.61.0 — mesures du cœur 1 et du cœur du téléphone
+- [ ] `0.61.0` **[téléphone]** Shrub allumé, Réglages › Machine › Mesurer 10 s, à 240 MHz puis à 120 MHz : copier le rapport. Y lire « Cœur 1 du FM-1 émulé » (la part du second cœur) et « L'émulateur tourne sur » (le ou les cœurs du téléphone, avec leur vitesse). Dire si l'émulateur reste sur le cœur à 2914 MHz.
+- [ ] `0.61.0` **[téléphone]** La mesure ne change rien au son (pas de craquement nouveau).

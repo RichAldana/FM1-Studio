@@ -26,6 +26,21 @@ class ClockOut(private val ctx: Context, private val panel: PanelRemote) {
     private var lastTry = 0L
     private val main = Handler(Looper.getMainLooper())
 
+    /**
+     * Several FM-1s (beta, step 2): the FM-1s that get the clock (all but the leading one, and but the one lending its
+     * panel: that one through [panel], when [panelIsTarget]); the emulated one's when [enabled], the leading FM-1's
+     * through [relay]. null (the default, one FM-1): as always.
+     */
+    @Volatile var targets: ((MidiDeviceInfo) -> Boolean)? = null
+    @Volatile var panelIsTarget = false
+    private val relayQ = java.util.concurrent.ArrayBlockingQueue<Pair<Byte, Long>>(512)
+    private val many = mutableListOf<Pair<MidiDevice, MidiInputPort>>()
+    private val manyIds = HashSet<Int>()
+    private var manyAt = 0L
+
+    /** a byte of the leading FM-1's clock, to the others */
+    fun relay(b: Byte, atNs: Long) { if (targets != null) relayQ.offer(Pair(b, atNs)) }
+
     fun start() {
         if (thread != null) return
         quit = false
@@ -41,6 +56,9 @@ class ClockOut(private val ctx: Context, private val panel: PanelRemote) {
         val buf = LongArray(256)
         val one = ByteArray(1)
         while (!quit) {
+            val t = targets
+            if (t != null) { stepMany(t, buf, one); continue }
+            if (many.isNotEmpty()) closeMany()
             if (!enabled) { close(); Native.extOutTake(buf); nap(50); continue }
             val n = Native.extOutTake(buf)
             if (n == 0) { nap(3); continue }
@@ -54,6 +72,52 @@ class ClockOut(private val ctx: Context, private val panel: PanelRemote) {
             }
         }
         close()
+        closeMany()
+    }
+
+    private fun stepMany(t: (MidiDeviceInfo) -> Boolean, buf: LongArray, one: ByteArray) {
+        if (port != null) close()
+        val now = System.currentTimeMillis()
+        if (now - manyAt > 1000) { manyAt = now; refreshMany(t) }
+        var busy = false
+        val n = Native.extOutTake(buf)
+        if (enabled) for (k in 0 until n) { one[0] = buf[2 * k + 1].toByte(); sendAll(one, buf[2 * k]); busy = true }
+        var r = relayQ.poll()
+        while (r != null) { one[0] = r.first; sendAll(one, r.second); busy = true; r = relayQ.poll() }
+        if (!busy) nap(if (enabled) 3 else 5)
+    }
+
+    private fun sendAll(one: ByteArray, at: Long) {
+        if (panelIsTarget) panel.sendAt(one, at)
+        for ((_, p) in many) runCatching { p.send(one, 0, 1, at) }
+    }
+
+    /** the targets' ports: the new ones opened, the ones gone (or no longer targets) closed */
+    @Suppress("DEPRECATION")
+    private fun refreshMany(t: (MidiDeviceInfo) -> Boolean) {
+        val mm = ctx.getSystemService(Context.MIDI_SERVICE) as MidiManager
+        val want = mm.devices.filter { it.type == MidiDeviceInfo.TYPE_USB && it.inputPortCount > 0 && t(it) }
+        val ids = want.map { it.id }.toSet()
+        val it = many.iterator()
+        while (it.hasNext()) {
+            val (d, p) = it.next()
+            if (d.info.id !in ids) { runCatching { p.close() }; runCatching { d.close() }; manyIds -= d.info.id; it.remove() }
+        }
+        for (info in want) {
+            if (info.id in manyIds) continue
+            val got = java.util.concurrent.LinkedBlockingQueue<Pair<MidiDevice?, Unit>>(1)
+            mm.openDevice(info, { d -> got.offer(Pair(d, Unit)) }, main)
+            val d = got.poll(1000, java.util.concurrent.TimeUnit.MILLISECONDS)?.first ?: continue
+            val p = d.openInputPort(0)
+            if (p == null) { runCatching { d.close() }; continue }
+            many += d to p
+            manyIds += info.id
+        }
+    }
+
+    private fun closeMany() {
+        many.forEach { (d, p) -> runCatching { p.close() }; runCatching { d.close() } }
+        many.clear(); manyIds.clear(); relayQ.clear()
     }
 
     /** the plugged FM-1's MIDI port, opened by this (a second's wait between tries) */

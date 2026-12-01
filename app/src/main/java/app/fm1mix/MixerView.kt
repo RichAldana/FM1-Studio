@@ -13,32 +13,35 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * The mixer on a desk: a strip each for the emulated FM-1, the real one, the loops and the master. Each has its three EQ knobs
+ * The mixer on a desk: a strip each for the emulated FM-1, the real one, the loops, the web radio (only when that function is on) and the master. Each has its three EQ knobs
  * (low, mid, high, ±12 dB: drag up or down, a double tap back to 0), a fader (0 to 150 %, a double tap back to
  * 100 %), and a meter with a clip light (red for a second and a half when it would clip; on the master, the
  * limiter's work). Moves go out at once through [onVol] and [onEq]; the activity keeps them per firmware. The strip's
  * name is its on/off button ([onMute]): off, the strip is silent and drawn dim, its fader and EQ kept.
- * The loops' strip (strip 3, drawn third, before the master) is a slim one: on/off, fader and meter, no EQ (each
- * loop has its volume in its settings).
+ * The loops' strip (strip 3, drawn third, before the master) is a slim one: on/off, fader, meter and (0.58.6) its
+ * own EQ, smaller knobs, a master of the loops after each loop's EQ (each loop has its volume in its settings).
  */
 class MixerView(ctx: Context) : View(ctx) {
     var onVol: ((strip: Int, pct: Int) -> Unit)? = null
     var onEq: ((strip: Int, band: Int, db: Int) -> Unit)? = null
     var onMute: ((strip: Int, off: Boolean) -> Unit)? = null
     /** the strips turned off */
-    val off = BooleanArray(4)
-    val vol = intArrayOf(100, 100, 100, 100)
-    /** [strip * 3 + band], dB */
-    val eq = IntArray(9)
+    val off = BooleanArray(5)
+    val vol = intArrayOf(100, 100, 100, 100, 100)
+    /** [strip * 3 + band], dB (strip 3: the loops) */
+    val eq = IntArray(15)
     /** the limiter's reduction now, dB (≤ 0) */
     var limiterDb = 0f
 
-    private val names = arrayOf(tr("ÉMULÉ", "EMULATED"), "FM-1", "MASTER", tr("BOUCLES", "LOOPS"))
-    private val level = FloatArray(4)
-    private val clipAt = LongArray(4)
-    /** the strips left to right, and their widths (the loops' slim) */
-    private val order = intArrayOf(0, 1, 3, 2)
-    private val weight = floatArrayOf(1f, 1f, 1f, 0.7f)      // by strip
+    private val names = arrayOf(tr("ÉMULÉ", "EMULATED"), "FM-1", "MASTER", tr("BOUCLES", "LOOPS"), tr("RADIO", "RADIO"))
+    private val level = FloatArray(5)
+    private val clipAt = LongArray(5)
+    /** the web radio's strip is there (the function is on): drawn after the loops, slim like them */
+    var radioOn = false
+        set(v) { if (v != field) { field = v; invalidate() } }
+    /** the strips left to right, and their widths (the loops' and the radio's slim) */
+    private val order get() = if (radioOn) intArrayOf(0, 1, 3, 4, 2) else intArrayOf(0, 1, 3, 2)
+    private val weight = floatArrayOf(1f, 1f, 1f, 0.7f, 0.7f)      // by strip
     private val d = ctx.resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = RectF()
@@ -46,13 +49,13 @@ class MixerView(ctx: Context) : View(ctx) {
 
     private class Grab(val strip: Int, val band: Int, var y: Float, val start: Int)   // band -1: the fader
     private val grabs = SparseArray<Grab>()
-    private val lastTap = LongArray(16)
+    private val lastTap = LongArray(32)
 
     /** the peaks since the last refresh (1 = full scale; above, it would clip) */
-    fun levels(emu: Float, ext: Float, out: Float, loops: Float) {
+    fun levels(emu: Float, ext: Float, out: Float, loops: Float, radio: Float = 0f) {
         val now = System.currentTimeMillis()
-        val v = floatArrayOf(emu, ext, out, loops)
-        for (i in 0 until 4) {
+        val v = floatArrayOf(emu, ext, out, loops, radio)
+        for (i in 0 until 5) {
             level[i] = max(v[i], level[i] * 0.86f)
             if (v[i] >= 0.999f) clipAt[i] = now
         }
@@ -60,21 +63,23 @@ class MixerView(ctx: Context) : View(ctx) {
     }
 
     fun set(volumes: IntArray, eqDb: IntArray, muted: BooleanArray) {
-        System.arraycopy(volumes, 0, vol, 0, 4)
-        System.arraycopy(muted, 0, off, 0, 4)
-        System.arraycopy(eqDb, 0, eq, 0, 9)
+        System.arraycopy(volumes, 0, vol, 0, minOf(5, volumes.size))
+        System.arraycopy(muted, 0, off, 0, minOf(5, muted.size))
+        System.arraycopy(eqDb, 0, eq, 0, minOf(15, eqDb.size))
         invalidate()
     }
 
     // geometry, per strip
-    private fun unit() = width / weight.sum()
+    private fun unit() = width / order.sumOf { weight[it].toDouble() }.toFloat()
     private fun sw(s: Int) = unit() * weight[s]
     private fun x0(s: Int): Float { var x = 0f; for (o in order) { if (o == s) return x; x += sw(o) }; return x }
     private fun stripAt(x: Float): Int { var a = 0f; for (o in order) { a += sw(o); if (x < a) return o }; return order.last() }
-    private fun hasEq(s: Int) = s != 3
+    /** the slim strip: the loops (its fader and meter where they were; its EQ knobs smaller) */
+    private fun slim(s: Int) = s == 3 || s == 4
+    private fun hasEq(s: Int) = !slim(s)
     private fun knobY() = 50f * d
-    private fun knobR() = min(sw(0) / 9f, 15f * d)
-    private fun knobX(s: Int, b: Int) = x0(s) + sw(s) * (0.2f + 0.3f * b)
+    private fun knobR(s: Int = 0) = min(sw(0) / 9f, 15f * d) * (if (slim(s)) 0.68f else 1f)
+    private fun knobX(s: Int, b: Int) = x0(s) + sw(s) * (if (slim(s)) 0.19f + 0.31f * b else 0.2f + 0.3f * b)
     private fun faderTop() = knobY() + knobR() + 34f * d
     private fun faderBot() = height - 26f * d
     private fun faderX(s: Int) = x0(s) + sw(s) * if (hasEq(s)) 0.40f else 0.36f
@@ -104,29 +109,29 @@ class MixerView(ctx: Context) : View(ctx) {
             p.style = Paint.Style.FILL
             p.color = if (off[s]) 0xFF6B3236.toInt() else 0xFF62D36E.toInt()
             c.drawCircle(bx + 10f * d, 14f * d, 3.5f * d, p)
-            p.color = if (off[s]) 0xFFE5534B.toInt() else if (s == 2) amber else if (s == 3) 0xFF9FD8A6.toInt() else 0xFFD9D6CE.toInt()
+            p.color = if (off[s]) 0xFFE5534B.toInt() else if (s == 2) amber else if (s == 3) 0xFF9FD8A6.toInt() else if (s == 4) 0xFF9FC4E8.toInt() else 0xFFD9D6CE.toInt()
             c.drawText(names[s], minOf(bx + 17f * d + tw / 2f, bx + bw - 6f * d - tw / 2f), 18.5f * d, p)
-            if (!hasEq(s)) {                                   // the loops: no EQ, a word instead
-                p.typeface = Typeface.DEFAULT; p.textSize = 9.5f * d; p.color = 0xFF8E8C87.toInt()
-                c.drawText(tr("sans EQ", "no EQ"), x0 + sw / 2f, knobY() - 2f * d, p)
-                c.drawText(tr("(par boucle)", "(per loop)"), x0 + sw / 2f, knobY() + 11f * d, p)
-            }
-            // EQ knobs
-            for (b in 0 until (if (hasEq(s)) 3 else 0)) {
+            // EQ knobs (the loops': smaller, in the same room)
+            for (b in 0 until 3) {
                 val cx = knobX(s, b)
                 val cy = knobY()
-                val kr = knobR()
+                val kr = knobR(s)
+                val ring = if (slim(s)) 3f * d else 4f * d
                 val db = eq[s * 3 + b]
-                p.style = Paint.Style.FILL; p.color = 0xFF1A1B1E.toInt()
+                Look.ticks(c, p, cx, cy, kr + ring + 2f * d, kr + ring + 5f * d, 11, if (db != 0) amber else 0xFF6B6D72.toInt(), 1.3f * d)
+                p.style = Paint.Style.FILL; p.color = 0x66000000
+                c.drawCircle(cx + 0.8f * d, cy + 2f * d, kr + 1f * d, p)
+                p.color = 0xFF2C2D31.toInt(); c.drawCircle(cx, cy, kr + 1.5f * d, p)
+                p.color = 0xFF1A1B1E.toInt()
                 c.drawCircle(cx, cy, kr, p)
                 p.style = Paint.Style.STROKE; p.strokeWidth = 3f * d; p.strokeCap = Paint.Cap.ROUND
-                r.set(cx - kr - 4f * d, cy - kr - 4f * d, cx + kr + 4f * d, cy + kr + 4f * d)
+                r.set(cx - kr - ring, cy - kr - ring, cx + kr + ring, cy + kr + ring)
                 p.color = 0xFF3E4045.toInt(); c.drawArc(r, 135f, 270f, false, p)
                 if (db != 0) { p.color = amber; c.drawArc(r, 270f, 135f * db / 12f, false, p) }
                 val a = Math.toRadians(-90.0 + 135.0 * db / 12.0)
                 p.color = 0xFFEDE9E0.toInt()
                 c.drawLine(cx, cy, cx + (kr * 0.8f * Math.cos(a)).toFloat(), cy + (kr * 0.8f * Math.sin(a)).toFloat(), p)
-                p.style = Paint.Style.FILL; p.typeface = Typeface.DEFAULT; p.textSize = 10f * d
+                p.style = Paint.Style.FILL; p.typeface = Typeface.DEFAULT; p.textSize = (if (slim(s)) 9f else 10f) * d
                 p.color = if (db != 0) amber else 0xFF8E8C87.toInt()
                 c.drawText(if (db == 0) tr("GMA", "LMH")[b].toString() else (if (db > 0) "+$db" else "$db"), cx, cy + kr + 16f * d, p)
             }
@@ -136,26 +141,19 @@ class MixerView(ctx: Context) : View(ctx) {
             val fx = faderX(s)
             p.color = 0xFF1A1B1E.toInt()
             r.set(fx - 3f * d, ft, fx + 3f * d, fb); c.drawRoundRect(r, 3f * d, 3f * d, p)
-            p.color = 0xFF55575C.toInt()
             val unity = volY(100)
-            c.drawRect(fx - 12f * d, unity - 0.75f * d, fx - 6f * d, unity + 0.75f * d, p)
             val ty = volY(vol[s])
-            p.color = 0xFF4A4C52.toInt()
-            r.set(fx - 16f * d, ty - 9f * d, fx + 16f * d, ty + 9f * d); c.drawRoundRect(r, 4f * d, 4f * d, p)
-            p.color = if (vol[s] > 100) amber else 0xFFEDE9E0.toInt()
-            c.drawRect(fx - 12f * d, ty - 1f * d, fx + 12f * d, ty + 1f * d, p)
+            Look.ledColumn(c, p, fx, ft + 2f * d, fb - 2f * d, 4.4f * d, 26, (fb - ty) / (fb - ft), if (vol[s] > 100) amber else amber, 0xFF26272B.toInt(), hot = 0xFFE5534B.toInt(), hotFrom = 100f / 150f + 0.12f)
+            Look.graduation(c, p, fx + 8f * d, ft, fb, 10, d)
+            p.color = 0xFF8E8C87.toInt(); p.style = Paint.Style.FILL
+            c.drawRect(fx - 14f * d, unity - 0.75f * d, fx - 8f * d, unity + 0.75f * d, p)
+            Look.cap(c, p, fx, ty, 32f * d, 18f * d, d, if (vol[s] > 100) amber else 0)
             // the meter: -48 .. 0 dBFS, its clip light above it
             val mx = meterX(s)
-            p.color = 0xFF1A1B1E.toInt()
-            r.set(mx - 4f * d, ft, mx + 4f * d, fb); c.drawRoundRect(r, 2f * d, 2f * d, p)
             val lv = level[s]
             val db = if (lv <= 1e-5f) -96f else 20f * log10(lv)
             val f = ((db + 48f) / 48f).coerceIn(0f, 1f)
-            if (f > 0f) {
-                val my = fb - (fb - ft) * f
-                p.color = if (db > -6f) 0xFFE8C547.toInt() else 0xFF62D36E.toInt()
-                c.drawRect(mx - 3f * d, my, mx + 3f * d, fb, p)
-            }
+            Look.ledColumn(c, p, mx, ft, fb, 6f * d, 24, f, 0xFF62D36E.toInt(), 0xFF26272B.toInt(), warm = 0xFFE8C547.toInt(), warmFrom = 42f / 48f)
             val clip = now - clipAt[s] < 1500
             p.color = if (clip) 0xFFE5534B.toInt() else 0xFF3A2224.toInt()
             c.drawCircle(mx, ft - 9f * d, 4f * d, p)
@@ -177,7 +175,7 @@ class MixerView(ctx: Context) : View(ctx) {
     /** what a touch at x, y takes: an EQ knob (strip, band) or the strip's fader (band -1) */
     private fun hit(x: Float, y: Float): Pair<Int, Int> {
         val s = stripAt(x)
-        if (hasEq(s) && y < faderTop() - 14f * d) {
+        if (y < faderTop() - 14f * d) {
             val b = ((x - x0(s)) / sw(s) * 3f).toInt().coerceIn(0, 2)
             return Pair(s, b)
         }

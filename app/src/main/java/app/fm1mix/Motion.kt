@@ -11,7 +11,7 @@ import kotlin.math.floor
  * the moves of one thing over 1, 2, 4 or 8 bars (a bar: 4 beats, 16 steps; kept 6 points a step, 96 a bar, so a
  * gesture stays smooth):
  *  - "x", "y", "down": the finger on the track's pad (its effect);
- *  - "vol0".."vol3": the mixer's faders (emulated, real, master, loops), "eq0".."eq8": its EQ knobs;
+ *  - "vol0".."vol3": the mixer's faders (emulated, real, master, loops), "eq0".."eq14": its EQ knobs (9-11 the loops' strip, 12-14 the web radio);
  *  - "pot": the emulated FM-1's MASTER; "enc0".."enc5": its encoders (turns: played as turns, and turned back at the
  *    end of each pass, so every pass starts where the first did).
  *

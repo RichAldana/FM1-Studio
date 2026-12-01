@@ -390,11 +390,28 @@ fn transport(internal_beat: f64) -> (f64, f64, bool) {
     #[cfg(not(test))]
     if crate::clock::master_emu() {
         return match crate::clock::emu_now() {
-            Some((bpm, beat)) => (bpm, beat, true),
-            None => (f(&BPM_INTERNAL) as f64, internal_beat, false),
+            Some((bpm, beat)) => { LAST_LEAD_BPM.store(bpm.to_bits(), Relaxed); (bpm, beat, true) }
+            None => { hold_tempo(); (f(&BPM_INTERNAL) as f64, internal_beat, false) }
         };
     }
     transport_ext(internal_beat)
+}
+
+/// 0.55: when the clock that leads goes quiet, the app keeps its tempo (the internal one takes the last tempo heard)
+/// instead of jumping back to its own; on by default (the Tempo page)
+pub static HOLD_TEMPO: AtomicBool = AtomicBool::new(true);
+/// the tempo of the clock that led, while it came (f64 bits, 0: none since it went quiet)
+static LAST_LEAD_BPM: AtomicU64 = AtomicU64::new(0);
+
+/// the tempo to keep when the leading clock has gone quiet: the last one heard, once (then the internal tempo is it)
+fn fallback_bpm(last_bits: u64, hold: bool) -> Option<f32> {
+    if !hold || last_bits == 0 { return None; }
+    let b = f64::from_bits(last_bits);
+    if (30.0..=300.0).contains(&b) { Some(b as f32) } else { None }
+}
+
+fn hold_tempo() {
+    if let Some(b) = fallback_bpm(LAST_LEAD_BPM.swap(0, Relaxed), HOLD_TEMPO.load(Relaxed)) { set_bpm(b); }
 }
 
 /// (tempo, beat position, true when it is the MIDI clock's): the plugged FM-1's, else the internal tempo.
@@ -406,8 +423,10 @@ fn transport_ext(internal_beat: f64) -> (f64, f64, bool) {
         let bpm = 60e9 / (p as f64 * 24.0);
         let frac = ((now - last) as f64 / p as f64).min(1.0);
         let beat = (CLOCK_PULSES.load(Relaxed) as f64 + frac) / 24.0;
+        LAST_LEAD_BPM.store(bpm.to_bits(), Relaxed);
         (bpm, beat, true)
     } else {
+        hold_tempo();
         (f(&BPM_INTERNAL) as f64, internal_beat, false)
     }
 }
@@ -1198,6 +1217,14 @@ mod tests {
         choose(1, -1);
         choose(3, -1);
         *ENGINE.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn a_quiet_leading_clock_leaves_its_tempo_to_the_app() {
+        assert_eq!(fallback_bpm(132.5f64.to_bits(), true), Some(132.5));
+        assert_eq!(fallback_bpm(132.5f64.to_bits(), false), None, "the setting off: the app's own tempo");
+        assert_eq!(fallback_bpm(0, true), None, "nothing heard since");
+        assert_eq!(fallback_bpm(900.0f64.to_bits(), true), None, "not a tempo");
     }
 
     #[test]

@@ -86,7 +86,12 @@ impl Machine {
     fn run(&mut self, n: u32) -> Result<(), String> {
         let jit = self.cpu.jit_on;
         let Machine { cpu, cpu1, soc, pending_tick, .. } = self;
-        machine::run_dual(cpu1, soc, n, RAM_SIZE, jit, |soc, k| machine::run_blocks(cpu, soc, k, pending_tick))
+        machine::run_dual(cpu1, soc, n, RAM_SIZE, jit, |soc, k| {
+            let t = crate::perf::slice_begin();
+            let r = machine::run_blocks(cpu, soc, k, pending_tick);
+            crate::perf::slice_end(t);
+            r
+        })
     }
 }
 
@@ -435,6 +440,14 @@ pub struct Shared {
     underruns: AtomicU64,
     ext_underruns: AtomicU64,
     ext_drops: AtomicU64,
+    /// several FM-1s (beta, step 1c): the second plugged FM-1, read on its own clock like the first, in its own
+    /// queue; off (the default) the mix does not look at it at all
+    ext2_on: AtomicBool,
+    ext2: Mutex<VecDeque<i16>>,
+    ext2_reader: Mutex<crate::dsp::DriftReader>,
+    ext2_gain: AtomicU32,
+    ext2_underruns: AtomicU64,
+    ext2_drops: AtomicU64,
     /// peaks since the last `take_meters`, as i16 magnitudes
     peak_emu: AtomicU32,
     peak_ext: AtomicU32,
@@ -462,12 +475,13 @@ pub struct Shared {
     ext_reader: Mutex<crate::dsp::DriftReader>,
     limiter: Mutex<crate::dsp::Limiter>,
     /// the EQs: the emulated FM-1, the real one, the master of what plays, the master of what is recorded, the loops
-    eq: Mutex<[crate::dsp::Eq3; 9]>,
+    eq: Mutex<[crate::dsp::Eq3; 10]>,
     /// peaks of what plays (before the limiter) and of what is recorded, as the other peaks
     peak_out: AtomicU32,
     peak_rec: AtomicU32,
     /// the loop player's strip, as the other peaks
     peak_loop: AtomicU32,
+    peak_radio: AtomicU32,
     /// the firmware's saved state (state.rs) and its generation, published when the flash settles after a change
     saved: Mutex<Option<(u64, Vec<u8>)>>,
     /// the output's dither noise (dsp::to_i16_dithered): xorshift32's state
@@ -492,6 +506,12 @@ impl Shared {
             started: AtomicBool::new(false),
             underruns: AtomicU64::new(0),
             ext_underruns: AtomicU64::new(0),
+            ext2_on: AtomicBool::new(false),
+            ext2: Mutex::new(VecDeque::new()),
+            ext2_reader: Mutex::new(crate::dsp::DriftReader::default()),
+            ext2_gain: AtomicU32::new(1f32.to_bits()),
+            ext2_underruns: AtomicU64::new(0),
+            ext2_drops: AtomicU64::new(0),
             ext_drops: AtomicU64::new(0),
             peak_emu: AtomicU32::new(0),
             peak_ext: AtomicU32::new(0),
@@ -512,10 +532,11 @@ impl Shared {
             ext_relearn: AtomicBool::new(false),
             ext_reader: Mutex::new(crate::dsp::DriftReader::default()),
             limiter: Mutex::new(crate::dsp::Limiter::default()),
-            eq: Mutex::new([crate::dsp::Eq3::default(); 9]),
+            eq: Mutex::new([crate::dsp::Eq3::default(); 10]),
             peak_out: AtomicU32::new(0),
             peak_rec: AtomicU32::new(0),
             peak_loop: AtomicU32::new(0),
+            peak_radio: AtomicU32::new(0),
             saved: Mutex::new(None),
             dither: AtomicU32::new(0x9E37_79B9),
         }
@@ -648,6 +669,40 @@ impl Engine {
         }
     }
 
+    /// Audio of the second plugged FM-1 (beta): as [`push_capture`](Self::push_capture), in its own queue.
+    pub fn push_capture2(&self, samples: &[i16]) {
+        let mut q = self.shared.ext2.lock().unwrap();
+        q.extend(samples.iter().copied());
+        let max = (EXT_CAP_MS * SAMPLES_PER_MS) as usize;
+        if q.len() > max {
+            let extra = (q.len() - max) & !1;
+            q.drain(..extra);
+            self.shared.ext2_drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The second FM-1 heard or not (beta). Off: its queue and its reader are emptied, the mix is as with one FM-1.
+    pub fn set_ext2(&self, on: bool) {
+        let sh = &self.shared;
+        if !on || !sh.ext2_on.load(Ordering::Relaxed) {
+            sh.ext2.lock().unwrap().clear();
+            *sh.ext2_reader.lock().unwrap() = crate::dsp::DriftReader::default();
+        }
+        sh.ext2_on.store(on, Ordering::Relaxed);
+    }
+
+    /// The second FM-1's level in the FM-1's strip (0..2), until it has a strip of its own (step 4).
+    pub fn set_ext2_gain(&self, g: f32) { self.shared.ext2_gain.store(g.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed); }
+
+    /// The second FM-1: [dry queues, queue trimmed, queued ms, learned ms]
+    pub fn ext2_stats(&self) -> [f64; 4] {
+        let sh = &self.shared;
+        let q = sh.ext2.lock().unwrap().len();
+        let r = sh.ext2_reader.lock().unwrap();
+        [sh.ext2_underruns.load(Ordering::Relaxed) as f64, sh.ext2_drops.load(Ordering::Relaxed) as f64,
+         q as f64 / SAMPLES_PER_MS as f64, r.learned / 44.1]
+    }
+
     /// The latency: [low] small queues (less delay, more risk of crackles); [offset_ms] > 0 delays the real FM-1,
     /// < 0 the emulated one, to line the two up.
     pub fn set_latency(&self, low: bool, offset_ms: i32) {
@@ -703,13 +758,28 @@ impl Engine {
             let (margin, floor) = if low { (2.0 * fpm, 4.0 * fpm) } else { (6.0 * fpm, 8.0 * fpm) };
             let mut q = sh.ext.lock().unwrap();
             let mut r = sh.ext_reader.lock().unwrap();
-            if sh.ext_relearn.swap(false, Ordering::Relaxed) { r.relearn(); }
+            let relearn = sh.ext_relearn.swap(false, Ordering::Relaxed);
+            if relearn { r.relearn(); }
             let was = r.underruns;
             r.read_adaptive(&mut q, &mut extf, cap, extra, margin as usize, floor as usize);
             ext_late = r.latency_frames(&q);
             crate::clock::EXT_LATE.store(ext_late.to_bits(), Ordering::Relaxed);
             if r.underruns != was {
                 sh.ext_underruns.fetch_add(1, Ordering::Relaxed);
+            }
+            drop(r);
+            drop(q);
+            // (several FM-1s, beta: the second one, on its own clock, joins the first's strip; off, never looked at)
+            if sh.ext2_on.load(Ordering::Relaxed) {
+                let mut f2 = vec![0f32; extf.len()];
+                let mut q2 = sh.ext2.lock().unwrap();
+                let mut r2 = sh.ext2_reader.lock().unwrap();
+                if relearn { r2.relearn(); }
+                let was2 = r2.underruns;
+                r2.read_adaptive(&mut q2, &mut f2, cap, extra, margin as usize, floor as usize);
+                if r2.underruns != was2 { sh.ext2_underruns.fetch_add(1, Ordering::Relaxed); }
+                let g2 = f32::from_bits(sh.ext2_gain.load(Ordering::Relaxed));
+                for i in 0..extf.len() { extf[i] += f2[i] * g2; }
             }
             for i in 0..extf.len() {
                 ext[i] = clamp16(extf[i]);
@@ -774,7 +844,10 @@ impl Engine {
         eq[4].process(&mut lp);
         let lg = f32::from_bits(crate::loops::GAIN.load(Ordering::Relaxed));
         let gl = lr(lg, get_f(&crate::dsp::BAL_LOOP), gm);
-        let rd = crate::radio::pull(n);                      // the web radio's strip (empty when off)
+        let mut rd = crate::radio::pull(n);                  // the web radio's strip (empty when off)
+        eq[9].set(eq_db(crate::dsp::EQ_RADIO));             // its EQ (off while flat)
+        if !rd.is_empty() { eq[9].process(&mut rd); }
+        let pr = rd.iter().fold(0f32, |m, v| m.max(v.abs())) as u32;
         let mut mix = vec![0f32; n];
         let mut lrec = vec![0f32; n];                       // the loops' strip as it plays: a file of its own for the recorder
         for i in 0..n {
@@ -811,6 +884,7 @@ impl Engine {
         sh.peak_emu.fetch_max(pe, Ordering::Relaxed);
         sh.peak_ext.fetch_max(px, Ordering::Relaxed);
         sh.peak_loop.fetch_max(pl, Ordering::Relaxed);
+        sh.peak_radio.fetch_max(pr, Ordering::Relaxed);
         laps.skip();
         crate::recorder::feed_mix_lr(&emu, &ext, lrec, rd, rec);
         laps.lap(crate::perf::RECORDER);
@@ -877,6 +951,12 @@ impl Engine {
         [m[0], m[1], m[2], m[3], self.shared.peak_loop.swap(0, Ordering::Relaxed) as f32 / 32768.0]
     }
 
+    /// As take_meters5, and the web radio's strip sixth.
+    pub fn take_meters6(&self) -> [f32; 6] {
+        let m = self.take_meters5();
+        [m[0], m[1], m[2], m[3], m[4], self.shared.peak_radio.swap(0, Ordering::Relaxed) as f32 / 32768.0]
+    }
+
     /// The peaks since the last call, 1 = full scale and above it when it would clip: the emulated FM-1, the real
     /// one (each at its volume), what plays (before the limiter), what is recorded.
     pub fn take_meters4(&self) -> [f32; 4] {
@@ -905,6 +985,7 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
     let mut busy = Duration::ZERO;
     // the clock's scheduling (clocksync.rs): the emulated time heard against the phone's clock, smoothed
     let (mut sync_d, mut sync_wall, mut last_sync_info) = (f64::NAN, crate::clocksync::now_ms(), Instant::now());
+    let mut sync_since: Option<Instant> = None;
     // the performance hint (ADPF): how long each window's worth of audio took to make
     let mut hint = crate::hint::Hint::for_this_thread();
     sh.hint.store(hint.is_some(), Ordering::Relaxed);
@@ -1003,7 +1084,16 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
             let d = emu_ms - buffered - wall;
             let dt = wall - sync_wall;
             sync_wall = wall;
-            if sync_d.is_nan() || (d - sync_d).abs() > 80.0 { sync_d = d; } else { sync_d += (d - sync_d) * (dt / 1000.0).min(1.0); }
+            let since = *sync_since.get_or_insert_with(Instant::now);
+            if sync_d.is_nan() || (d - sync_d).abs() > 80.0 { sync_d = d; sync_since = Some(Instant::now()); }
+            else if since.elapsed() < Duration::from_secs(6) {
+                // (the queue still filling: caught up fast)
+                sync_d += (d - sync_d) * (dt / 500.0).min(1.0);
+            } else {
+                // settled: the offset moves slowly and by at most 0.02 % of the time (0.2 ms a second): it is what the
+                // firmware sees as its tempo, a faster catch-up of a few ms made it read 120 as 122 and back
+                sync_d += ((d - sync_d) * (dt / 5000.0).min(1.0)).clamp(-dt * 0.0002, dt * 0.0002);
+            }
             let k = target_ms + SYNC_MARGIN_MS;
             router.sync.due(emu_ms - sync_d - k, |b| m.soc.periph.apply(&Action::Midi { b }));
             if last_sync_info.elapsed() >= Duration::from_millis(500) {

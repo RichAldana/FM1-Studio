@@ -10,6 +10,7 @@ pub mod radio;
 pub mod hint;
 pub mod flac;
 pub mod clocksync;
+pub mod mic;
 pub mod clock;
 pub mod perf;
 pub mod out;

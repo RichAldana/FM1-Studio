@@ -18,6 +18,22 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
         |-- MIDI (horloge) -> MidiManager -> MIDI IN émulé (Chordism)
                                            +-> AudioTrack <- mixage <- sortie de l'émulateur
 
+## 0.58.0
+- Plusieurs FM-1, étape 1a : interrupteur « bêta » éteint (ne change rien), test de non-régression du FM-1 seul. Voir docs/MULTI-SOURCES.md.
+
+## v0.55.0 : le lot du 30 novembre (effets, micro, boucles, tempo)
+
+- **Effets** : deux pastilles TYPE et EFFET à la place des deux bandeaux ; un appui ouvre une fenêtre légère au-dessus
+  du pad (elle reste ouverte pour essayer plusieurs effets, se ferme en touchant dehors ou avec Retour).
+- **Enregistreur** : le micro du téléphone comme source (enregistré seul : ni dans le mix ni dans le mixeur), et comme
+  départ d'un enregistrement armé ; jauge MIC à droite de l'onde ; le texte d'attente cite le départ choisi.
+- **Boucles** : réglages sur deux niveaux (9 lignes) ; une puce par mode (sens, répétition ↻ / 1×) ; **♯ tenu** : un
+  potard à côté du doigt, un cran = un demi-ton, entendu tout de suite (crans voisins calculés d'avance, fondu court) ;
+  **CALER** en haut : toutes les boucles suivent le tempo, badge vert ou ambre sur la ligne du nom (ambre : ×2 / ÷2).
+- **MASTER tenu 1,5 s** sans bouger : un potard « vitesse des potards » à droite du doigt (¼×, ½×, 1×, 2×).
+- **Pastille métronome** à la place de ■ dans le bandeau : qui mène (Auto, FM-1, Émulé, App), qui suit, Départ, Tout
+  arrêter, Plus de réglages (page Tempo) ; quand celui qui mène se tait, l'App garde son tempo (réglable).
+
 ## v0.50.1 : les firmwares apportés restent sur le téléphone
 
 - Un firmware `.fwsc` apporté de l'extérieur (pour l'émulé **ou pour flasher**) est gardé sur le téléphone avec ceux du
@@ -1018,3 +1034,23 @@ téléphone (autoriser les sources inconnues). Non testé : si le build échoue,
 ## v0.52.2 — Shrub (Xfer Records) : profils de faders
 - Trois profils de faders d'après l'annexe C du guide de SHRUB (shrub.audio/guide, Steve Duda, Xfer Inc.) : « Shrub - filtre et enveloppes », « Shrub - oscillateurs », « Shrub - macros et effets ». Canal 1 supposé (le guide donne OMNI ou 1 à 16) ; les retours à l'origine sont à 0.
 - Rappel : Shrub est un firmware propriétaire (copyright 2026 Xfer Inc., sans source ni conditions de redistribution publiées) : il n'est pas dans le catalogue de l'app ; seuls ses numéros de CC (des faits publiés dans son guide) sont repris.
+
+## v0.56.0
+
+Reprise des fichiers d'une ancienne installation à la première ouverture, rappel avant désinstallation (Réglages › Mes fichiers) et gestionnaire de fichiers audio (icône « Fichiers » sous le Découpeur).
+
+## v0.57.0
+
+Ordre des panneaux en carrousel et choix de la manière de changer de panneau (Ma session › Panneaux).
+
+## v0.57.1
+
+Ordre aussi pour les panneaux du bas (clavier, pads, mixeur, faders).
+
+## v0.57.2
+
+Sortie vers le FM-1 : priorité audio, tampon adaptatif, coupures dans Mesurer ; audit des sorties audio (docs/AUDIT-sorties-audio.md).
+
+## v0.57.3
+
+Départ « après une autre boucle » : demi-lectures (1,5 ; 2,5…) avec les mêmes deux curseurs.

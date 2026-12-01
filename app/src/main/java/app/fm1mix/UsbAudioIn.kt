@@ -18,12 +18,18 @@ import androidx.core.content.ContextCompat
  * (the one sending to the phone) is claimed from Android's driver, its streaming setting selected, and the native
  * reader (native/src/usbin.rs) takes the packets. The MIDI interface and the stream from the phone are left alone.
  */
-class UsbAudioIn(private val ctx: Context) {
+class UsbAudioIn(private val ctx: Context, private val second: Boolean = false) {
     companion object {
         const val ACTION = "app.fm1mix.USB_PERMISSION"
     }
 
     private val um = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
+    /**
+     * Several FM-1s (beta, step 1c): which plugged FM-1 this reader may take; null (the default, one FM-1): the first
+     * one found, as always. [second]: the reader of the second FM-1, into its own queue (Native.usbStart2).
+     */
+    @Volatile var pick: ((UsbDevice) -> Boolean)? = null
+    private val action get() = if (second) "$ACTION.2" else ACTION
     private var conn: UsbDeviceConnection? = null
     private var claimed: UsbInterface? = null
     private var idle: UsbInterface? = null
@@ -40,6 +46,7 @@ class UsbAudioIn(private val ctx: Context) {
         val midi = (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_AUDIO && d.getInterface(it).interfaceSubclass == 3 }
         // an FM-1 only: a USB headset's microphone is never claimed
         Fm1Id.looksLikeFm1(d.vendorId, d.productId, runCatching { d.productName ?: "" }.getOrDefault(""), midi) &&
+        pick.let { it == null || it(d) } &&
         (0 until d.interfaceCount).any { i ->
             val f = d.getInterface(i)
             f.interfaceClass == UsbConstants.USB_CLASS_AUDIO && f.interfaceSubclass == 2 &&
@@ -74,9 +81,9 @@ class UsbAudioIn(private val ctx: Context) {
                 else state = tr("accès au FM-1 refusé (rebranche-le pour redemander)", "access to the FM-1 refused (plug it again to ask again)")
             }
         }
-        ContextCompat.registerReceiver(ctx, rcv, IntentFilter(ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(ctx, rcv, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED)
         // mutable: Android adds the device and the answer to it; explicit (our package): required for a mutable one
-        val pi = PendingIntent.getBroadcast(ctx, 0, Intent(ACTION).setPackage(ctx.packageName), PendingIntent.FLAG_MUTABLE)
+        val pi = PendingIntent.getBroadcast(ctx, if (second) 1 else 0, Intent(action).setPackage(ctx.packageName), PendingIntent.FLAG_MUTABLE)
         um.requestPermission(d, pi)
     }
 
@@ -108,7 +115,7 @@ class UsbAudioIn(private val ctx: Context) {
             val b = byteArrayOf(rate.toByte(), (rate shr 8).toByte(), (rate shr 16).toByte())
             c.controlTransfer(0x22, 0x01, 0x0100, ep, b, 3, 200)
         }
-        val err = Native.usbStart(c.fileDescriptor, raw)
+        val err = if (second) Native.usbStart2(c.fileDescriptor, raw) else Native.usbStart(c.fileDescriptor, raw)
         if (err.isNotEmpty()) {
             c.releaseInterface(intf)
             return fail(c, tr("lecture : $err", "read: $err"))
@@ -124,14 +131,14 @@ class UsbAudioIn(private val ctx: Context) {
     /** Stereo samples (2 a frame) taken since the start. */
     fun samples(): Long {
         if (!active) return 0
-        Native.usbStats(stats)
+        if (second) Native.usbStats2(stats) else Native.usbStats(stats)
         return stats[0]
     }
 
     /** What the reader is doing; a reader that stopped on its own (the FM-1 unplugged) is cleaned up here. */
     fun status(): String {
         if (!active) return state
-        Native.usbStats(stats)
+        if (second) Native.usbStats2(stats) else Native.usbStats(stats)
         if (stats[4] == 0L) {
             val e = stats[3]
             stop()
@@ -145,7 +152,7 @@ class UsbAudioIn(private val ctx: Context) {
     @Synchronized
     fun stop() {
         if (!active && conn == null) return
-        Native.usbStop()
+        if (second) Native.usbStop2() else Native.usbStop()
         val c = conn
         if (c != null) {
             idle?.let { runCatching { c.setInterface(it) } }   // the stream stopped at the device

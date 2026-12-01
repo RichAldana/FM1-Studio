@@ -145,9 +145,11 @@ object FxState {
  *    pattern playing (green);
  *  - under the pad, its motions (Motion.kt): REC, the length of the next recording, the patterns A B C D (a tap: it
  *    plays from the next bar; an empty one: REC writes there; a long press: its menu), HOLD;
- *  - then, side by side: on the left the scope (the pad's curve drawing itself as it plays: Y amber, X faint; green
- *    when a pattern plays it; a tap: draw a curve, CurveDrawView.kt), on the right the two rows: the effect's type
- *    (row 1) and its name (row 2); the tempo (the MIDI clock's, else TAP's).
+ *  - then one row: on the left the scope (the pad's curve drawing itself as it plays: Y amber, X faint; green when a
+ *    pattern plays it; a tap: draw a curve, CurveDrawView.kt), two pastilles TYPE and EFFET (0.55: a tap opens a light
+ *    window over the pad, above the pastille: the types, or the type's effects; it stays open to try several, and
+ *    shuts on a touch outside it or Back; a type chosen plays its first effect and shows its effects), and the tempo
+ *    (the MIDI clock's, else TAP's: a tap taps).
  * CHAÎNE (in the strip) writes a chain of patterns (Motion.kt): the patterns touched then are its steps, written on
  * the pad's top as they come, each with its times and its way; nothing plays until LANCER. A chain playing is shown
  * there too, its step lit.
@@ -216,15 +218,142 @@ class FxPadView(ctx: Context) : View(ctx) {
         return x + w + 6f * d
     }
 
-    // the layout, top to bottom: the tracks, the pad, the motions, the types, the effects
+    // the layout, top to bottom: the tracks, the pad, the motions, then one row: the scope, TYPE, EFFET, the tempo
     private fun trackTop() = 4f * d
     private fun trackH() = 32f * d
-    private fun rowH() = 40f * d
+    private fun selH() = 56f * d
     private fun stripH() = 52f * d
-    private fun effectsTop() = height - rowH() - 2f * d
-    private fun typesTop() = effectsTop() - rowH()
-    private fun stripTop() = typesTop() - stripH() - 4f * d
-    private fun scopeW() = 96f * d
+    private fun selTop() = height - selH() - 4f * d
+    private fun stripTop() = selTop() - stripH() - 6f * d
+    private fun scopeW() = 80f * d
+
+    /** the two pastilles (TYPE, EFFET) and the tempo's button: their places, set when drawn */
+    private val typeRect = RectF()
+    private val fxRect = RectF()
+    private val tapRect = RectF()
+    /** the light window: 0 shut, 1 the types, 2 the effects of the track's type */
+    private var menu = 0
+    private val menuBox = RectF()
+    private val menuItems = ArrayList<Pair<RectF, () -> Unit>>()
+    private var menuScroll = 0f
+    private var menuMax = 0f
+    private var menuY = 0f
+    private var menuDrag = false
+    /** Back shuts the light window (registered while it is open) */
+    private val back = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() { shut() }
+    }
+    private var backAdded = false
+
+    private fun open(m: Int) {
+        menu = m; menuScroll = 0f
+        if (!backAdded) (context as? androidx.activity.ComponentActivity)?.let { it.onBackPressedDispatcher.addCallback(back); backAdded = true }
+        back.isEnabled = true
+        performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+        invalidate()
+    }
+
+    private fun shut() { menu = 0; back.isEnabled = false; invalidate() }
+
+    /** a pastille: its title small, its value large, ▾ at the right; amber edge when its window is open */
+    private fun pastille(c: Canvas, rr: RectF, title: String, value: String, open: Boolean, dim: Boolean) {
+        p.style = Paint.Style.FILL; p.color = if (dim) 0xFF2A2B2F.toInt() else 0xFF34363B.toInt()
+        c.drawRoundRect(rr, 12f * d, 12f * d, p)
+        if (open) { p.style = Paint.Style.STROKE; p.strokeWidth = 2f * d; p.color = amber; c.drawRoundRect(rr, 12f * d, 12f * d, p); p.style = Paint.Style.FILL }
+        p.typeface = Typeface.DEFAULT_BOLD; p.textAlign = Paint.Align.LEFT
+        p.textSize = 9f * d; p.color = 0xFF9A9892.toInt(); p.letterSpacing = 0.1f
+        c.drawText(title, rr.left + 12f * d, rr.top + 17f * d, p)
+        p.letterSpacing = 0f
+        p.textSize = 15f * d; p.color = if (value.isEmpty()) 0xFF6E6F74.toInt() else 0xFFF3E9DA.toInt()
+        val room = rr.width() - 34f * d
+        var v = value.ifEmpty { "—" }
+        if (p.measureText(v) > room) { while (v.length > 1 && p.measureText("$v…") > room) v = v.dropLast(1); v = "$v…" }
+        c.drawText(v, rr.left + 12f * d, rr.bottom - 13f * d, p)
+        p.textSize = 11f * d; p.color = 0xFF9A9892.toInt(); p.textAlign = Paint.Align.RIGHT
+        c.drawText("▾", rr.right - 10f * d, rr.bottom - 14f * d, p)
+    }
+
+    /** the light window over the pad, above its pastille: the types, or the effects of the track's type */
+    private fun drawMenu(c: Canvas, w: Float, t: Int) {
+        val cat = FxState.catalog ?: return
+        val s = FxState
+        menuItems.clear()
+        // the rest dimmed, the open pastille lit again
+        p.style = Paint.Style.FILL; p.color = 0xB3101113.toInt()
+        c.drawRect(0f, 0f, w, height.toFloat(), p)
+        val anchor = if (menu == 1) typeRect else fxRect
+        val cur = cat.all.getOrNull(s.selected[t])
+        if (menu == 1) pastille(c, typeRect, tr("TYPE", "TYPE"), cat.shown(s.type[t]), true, false)
+        else pastille(c, fxRect, tr("EFFET", "EFFECT"), cur?.let { cat.shown(it.label) } ?: "", true, false)
+        val items: List<Triple<String, Boolean, () -> Unit>> = if (menu == 1) cat.types.map { ty ->
+            Triple(cat.shown(ty), ty == s.type[t], {
+                // a type: its first effect plays, and the window shows its effects
+                if (s.type[t] != ty) { s.type[t] = ty; cat.ofType(ty).firstOrNull()?.let { s.pick(t, it.index) } }
+                s.onChange?.invoke(); open(2)
+            })
+        } else cat.ofType(s.type[t]).map { e ->
+            Triple(cat.shown(e.label), e.index == s.selected[t], { s.pick(t, if (s.selected[t] == e.index) -1 else e.index); Unit })  // (a second tap: no effect)
+        }
+        p.typeface = Typeface.DEFAULT; p.textSize = 15f * d
+        val widest = items.maxOfOrNull { p.measureText(it.first) } ?: 0f
+        val bw = (widest + 60f * d).coerceIn(170f * d, w - 24f * d)
+        val itemH = 40f * d
+        val headH = 30f * d
+        val bottom = selTop() - 10f * d
+        val topLimit = trackTop() + trackH() + 8f * d
+        val full = headH + items.size * itemH + 8f * d
+        val bh = minOf(full, bottom - topLimit)
+        menuMax = maxOf(0f, full - bh)
+        menuScroll = menuScroll.coerceIn(0f, menuMax)
+        val left = (anchor.centerX() - bw / 2f).coerceIn(12f * d, w - 12f * d - bw)
+        menuBox.set(left, bottom - bh, left + bw, bottom)
+        p.color = 0xFF2A2B2F.toInt(); c.drawRoundRect(menuBox, 14f * d, 14f * d, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = 0xFF4A4C52.toInt(); c.drawRoundRect(menuBox, 14f * d, 14f * d, p)
+        p.style = Paint.Style.FILL
+        // its point toward the pastille
+        val tx = anchor.centerX().coerceIn(menuBox.left + 18f * d, menuBox.right - 18f * d)
+        val path = android.graphics.Path().apply { moveTo(tx - 9f * d, bottom - 1f); lineTo(tx + 9f * d, bottom - 1f); lineTo(tx, bottom + 8f * d); close() }
+        p.color = 0xFF2A2B2F.toInt(); c.drawPath(path, p)
+        // the title
+        p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 10f * d; p.color = 0xFF9A9892.toInt(); p.textAlign = Paint.Align.LEFT; p.letterSpacing = 0.1f
+        c.drawText(if (menu == 1) tr("TYPE", "TYPE") else tr("EFFET · ", "EFFECT · ") + cat.shown(s.type[t]), menuBox.left + 14f * d, menuBox.top + 20f * d, p)
+        p.letterSpacing = 0f
+        // the items (they scroll when they are many)
+        c.save(); c.clipRect(menuBox.left, menuBox.top + headH, menuBox.right, menuBox.bottom - 4f * d)
+        var y = menuBox.top + headH - menuScroll
+        for ((name, on, act) in items) {
+            val rr = RectF(menuBox.left + 6f * d, y, menuBox.right - 6f * d, y + itemH - 2f * d)
+            if (on) { p.color = 0xFF4A3620.toInt(); c.drawRoundRect(rr, 9f * d, 9f * d, p) }
+            p.typeface = Typeface.DEFAULT; p.textSize = 15f * d; p.textAlign = Paint.Align.LEFT
+            p.color = if (on) 0xFFF7C489.toInt() else 0xFFF3E9DA.toInt()
+            c.drawText(name, rr.left + 12f * d, rr.centerY() + 5f * d, p)
+            if (on) { p.color = amber; c.drawCircle(rr.right - 14f * d, rr.centerY(), 3f * d, p) }
+            if (rr.bottom > menuBox.top + headH && rr.top < menuBox.bottom) menuItems.add(Pair(rr, act))
+            y += itemH
+        }
+        c.restore()
+    }
+
+    /** a touch while the light window is open: an item, the other pastille, or outside (shut) */
+    private fun menuTouch(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { menuY = e.y; menuDrag = false }
+            MotionEvent.ACTION_MOVE -> {
+                val dy = e.y - menuY
+                if (kotlin.math.abs(dy) > 8f * d) menuDrag = true
+                if (menuDrag) { menuScroll = (menuScroll - dy).coerceIn(0f, menuMax); menuY = e.y; invalidate() }
+            }
+            MotionEvent.ACTION_UP -> if (!menuDrag) {
+                when {
+                    menuBox.contains(e.x, e.y) -> menuItems.firstOrNull { it.first.contains(e.x, e.y) }?.let { it.second(); invalidate() }
+                    menu == 1 && fxRect.contains(e.x, e.y) -> open(2)
+                    menu == 2 && typeRect.contains(e.x, e.y) -> open(1)
+                    else -> shut()
+                }
+            }
+        }
+        return true
+    }
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
@@ -266,7 +395,7 @@ class FxPadView(ctx: Context) : View(ctx) {
             c.drawText((cat?.shown(cur.label) ?: cur.label) + " · " + s.name(t), pad.left + 14f * d, pad.top + 22f * d, p)
         } else {
             p.textAlign = Paint.Align.CENTER; p.textSize = 13f * d
-            c.drawText(tr("${s.name(t)} : choisis un effet en dessous", "${s.name(t)}: pick an effect below"), pad.centerX(), pad.centerY(), p)
+            c.drawText(tr("${s.name(t)} : choisis un effet (EFFET, en bas)", "${s.name(t)}: pick an effect (EFFECT, below)"), pad.centerX(), pad.centerY(), p)
         }
         // the pattern's finger (green), then the hand's (amber)
         val mt = Motion.tracks[t]
@@ -298,39 +427,30 @@ class FxPadView(ctx: Context) : View(ctx) {
         drawStrip(c, w, t)
         // ---- the scope, left of the two rows
         drawScope(c, t, cur != null)
-        // ---- the types and the effects (TAP pinned at the right of the types)
-        val rh = rowH()
-        val ch = minOf(rh - 8f * d, 32f * d)
+        // ---- TYPE and EFFET, two pastilles (a tap: the light window), then the tempo (TAP)
         Native.fxInfo(info)
-        p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 12f * d
-        val tapW = p.measureText("TAP") + 24f * d
-        val tempoW = 54f * d
-        val y1 = typesTop() + (rh - ch) / 2f
-        chip(c, w - 12f * d - tapW, y1, ch, "TAP", false, info[2] < 0.5f) { Native.fxTap(); invalidate() }
-        p.typeface = Typeface.DEFAULT; p.textSize = 11f * d; p.textAlign = Paint.Align.RIGHT
-        p.color = if (info[2] > 0.5f) amber else 0xFFB8B5AE.toInt()
-        c.drawText("%.0f BPM".format(info[0]), w - 18f * d - tapW, y1 + ch / 2f - 1f * d, p)
-        p.color = 0xFF8E8C87.toInt(); p.textSize = 9.5f * d
-        c.drawText(if (info[2] > 0.5f) tr("horloge MIDI", "MIDI clock") else tr("interne", "internal"), w - 18f * d - tapW, y1 + ch / 2f + 11f * d, p)
+        val top = selTop()
+        tapRect.set(w - 12f * d - 56f * d, top, w - 12f * d, top + selH())
+        p.style = Paint.Style.FILL; p.color = 0xFF34363B.toInt(); c.drawRoundRect(tapRect, 12f * d, 12f * d, p)
+        p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 14f * d
+        p.color = if (info[2] > 0.5f) amber else 0xFFF3E9DA.toInt()
+        c.drawText("%.0f".format(info[0]), tapRect.centerX(), tapRect.top + 22f * d, p)
+        p.typeface = Typeface.DEFAULT; p.textSize = 9f * d; p.color = 0xFF9A9892.toInt()
+        c.drawText(if (info[2] > 0.5f) tr("MIDI", "MIDI") else "TAP", tapRect.centerX(), tapRect.top + 36f * d, p)
+        p.textSize = 8f * d
+        c.drawText("BPM", tapRect.centerX(), tapRect.top + 48f * d, p)
+        if (info[2] < 0.5f) chips.add(Pair(RectF(tapRect), { Native.fxTap(); invalidate() }))
+        val x0 = scope.right + 8f * d
+        val pw = (tapRect.left - 8f * d - x0 - 6f * d) / 2f
+        typeRect.set(x0, top, x0 + pw, top + selH())
+        fxRect.set(typeRect.right + 6f * d, top, typeRect.right + 6f * d + pw, top + selH())
         if (cat != null) {
-            rowRect[0].set(scope.right + 4f * d, typesTop(), w - tapW - tempoW - 20f * d, typesTop() + rh)
-            c.save(); c.clipRect(rowRect[0])
-            x = scope.right + 8f * d - scroll[0]
-            for (ty in cat.types) x = chip(c, x, y1, ch, cat.shown(ty).uppercase(), ty == s.type[t], true) {
-                s.type[t] = ty
-                scroll[1] = 0f
-                s.onChange?.invoke(); invalidate()
-            }
-            c.restore()
-            rowRect[1].set(scope.right + 4f * d, effectsTop(), w, effectsTop() + rh)
-            c.save(); c.clipRect(rowRect[1])
-            x = scope.right + 8f * d - scroll[1]
-            val y2 = effectsTop() + (rh - ch) / 2f
-            for (e in cat.ofType(s.type[t])) x = chip(c, x, y2, ch, cat.shown(e.label), e.index == s.selected[t], true) {
-                s.pick(t, if (s.selected[t] == e.index) -1 else e.index)    // (a second tap: no effect)
-            }
-            c.restore()
+            pastille(c, typeRect, tr("TYPE", "TYPE"), cat.shown(s.type[t]), false, false)
+            pastille(c, fxRect, tr("EFFET", "EFFECT"), cur?.let { cat.shown(it.label) } ?: "", false, false)
+            chips.add(Pair(RectF(typeRect), { open(1) }))
+            chips.add(Pair(RectF(fxRect), { open(2) }))
         }
+        if (menu != 0) drawMenu(c, w, t)
         val busy = Motion.recState(t) != Motion.EMPTY || Motion.isPlaying(t) || s.hold[t]
         postInvalidateDelayed(if (down || busy) 33 else 250)
     }
@@ -340,7 +460,7 @@ class FxPadView(ctx: Context) : View(ctx) {
      * comes: Y in amber, X faint; a pattern's in green. A tap opens the drawing of a curve (CurveDrawView).
      */
     private fun drawScope(c: Canvas, t: Int, hasFx: Boolean) {
-        scope.set(12f * d, typesTop() + 4f * d, 12f * d + scopeW(), effectsTop() + rowH() - 6f * d)
+        scope.set(12f * d, selTop(), 12f * d + scopeW(), selTop() + selH())
         // (sample now: the hand, else a pattern playing, else nothing)
         if (hTrack != t) { hN = 0; hTrack = t }
         val mt = Motion.tracks[t]
@@ -589,6 +709,7 @@ class FxPadView(ctx: Context) : View(ctx) {
         // (the finger leaves the track it was on)
         if (down) { Native.fxTouch(FxState.track, fx, fy, false); FxState.onPad?.invoke(FxState.track, fx, fy, false); down = false; finger = -1 }
         FxState.track = k
+        if (menu != 0) shut()
         chainSel = if (Motion.chainEditing(k)) Motion.chainShown(k).first.size - 1 else -1
         val cat = FxState.catalog
         if (FxState.type[k].isEmpty() && cat != null)
@@ -642,6 +763,7 @@ class FxPadView(ctx: Context) : View(ctx) {
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (menu != 0) return menuTouch(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 // the pad (its very edges are the zone's swipe), a pattern (a long press: its menu), else the rows

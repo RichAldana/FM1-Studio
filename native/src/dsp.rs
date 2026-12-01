@@ -37,7 +37,9 @@ pub const EQ_MASTER: usize = 2;
 pub const EQ_LOOP: usize = 3;
 /// each loop slot's own EQ: sources EQ_SLOT0 .. EQ_SLOT0 + 3 (before the slots are summed into the loops' strip)
 pub const EQ_SLOT0: usize = 4;
-pub static EQ_DB: [AtomicU32; 24] = [const { AtomicU32::new(0) }; 24];
+/// the web radio's strip (radio.rs)
+pub const EQ_RADIO: usize = 8;
+pub static EQ_DB: [AtomicU32; 27] = [const { AtomicU32::new(0) }; 27];
 /// the bands: a low shelf, a bell, a high shelf (Hz), and the bell's Q
 pub const EQ_FREQ: [f32; 3] = [150.0, 1000.0, 6000.0];
 const EQ_Q: f32 = 0.7;
@@ -565,6 +567,41 @@ mod tests {
             all.extend_from_slice(&out);
         }
         (d, all, q, sum / cnt as f64)
+    }
+
+    /// Non-regression of the single plugged FM-1 (multi-sources, step 1a): a simulated FM-1 stream (bursts of an uneven
+    /// size, a slightly fast clock) read the way the engine reads `ext_reader` (read_adaptive, normal and low latency).
+    /// The output's fingerprint is pinned: whatever multi-sources adds, with one FM-1 these bits must not change.
+    /// (If this fails on purpose, because the single-FM-1 path was changed on purpose, say so and re-pin.)
+    #[test]
+    fn single_fm1_stream_is_bit_identical() {
+        fn fingerprint(low: bool) -> u64 {
+            let mut q: VecDeque<i16> = VecDeque::new();
+            let mut d = DriftReader::default();
+            let (cap, extra) = (2646usize, 0usize);
+            let (margin, floor) = if low { (88usize, 176usize) } else { (264, 352) };
+            let mut h: u64 = 0xcbf29ce484222325;
+            let mut phase = 0u64;
+            let mut produced = 0.0f64;
+            for b in 0..1500 {
+                produced += 256.0 * (1.0 + 120e-6);
+                let burst = 88 + (b % 3) * 44;
+                while produced >= burst as f64 {
+                    for _ in 0..burst {
+                        let v = ((phase as f64 * 2.0 * std::f64::consts::PI * 440.0 / 44100.0).sin() * 10000.0).round() as i16;
+                        q.push_back(v); q.push_back(v.wrapping_neg() / 2); phase += 1;
+                    }
+                    produced -= burst as f64;
+                }
+                let mut out = vec![0f32; 512];
+                d.read_adaptive(&mut q, &mut out, cap, extra, margin, floor);
+                for v in out { h = (h ^ v.to_bits() as u64).wrapping_mul(0x100000001b3); }
+            }
+            h ^ d.underruns as u64
+        }
+        eprintln!("fingerprints: {:#x} {:#x}", fingerprint(false), fingerprint(true));
+        assert_eq!(fingerprint(false), 0x800b5210c692cdd7, "normal latency");
+        assert_eq!(fingerprint(true), 0xf61b27ca79ebfed, "low latency");
     }
 
     #[test]

@@ -20,6 +20,7 @@ object BarIcons {
     const val OPEN = 7        // a folder: open a project
     const val EXPORT = 8      // an arrow out of a tray: export, send
     const val STOP = 9        // a square: stop everything that plays
+    const val METRONOME = 10  // 0.55: the tempo (who leads, who follows), in place of STOP
 
     private val path = Path()
     private val r = RectF()
@@ -102,6 +103,17 @@ object BarIcons {
                 path.lineTo(X(0.80f), Y(0.82f)); path.close()
                 c.drawPath(path, p)
             }
+            METRONOME -> {                            // a body narrowing upward, its arm leaning, its weight
+                p.style = Paint.Style.STROKE; p.strokeWidth = s * 0.08f
+                path.reset()
+                path.moveTo(X(0.26f), Y(0.86f)); path.lineTo(X(0.40f), Y(0.14f)); path.lineTo(X(0.60f), Y(0.14f))
+                path.lineTo(X(0.74f), Y(0.86f)); path.close()
+                c.drawPath(path, p)
+                c.drawLine(X(0.50f), Y(0.70f), X(0.72f), Y(0.30f), p)
+                c.drawLine(X(0.32f), Y(0.62f), X(0.68f), Y(0.62f), p)
+                p.style = Paint.Style.FILL
+                c.drawCircle(X(0.735f), Y(0.275f), s * 0.07f, p)
+            }
             STOP -> {
                 p.style = Paint.Style.FILL
                 r.set(X(0.24f), Y(0.24f), X(0.76f), Y(0.76f)); c.drawRoundRect(r, s * 0.08f, s * 0.08f, p)
@@ -153,6 +165,44 @@ class ModeSwitch(ctx: Context, private val what: Int, desc: String) : View(ctx) 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = RectF()
     private val d = ctx.resources.displayMetrics.density
+
+    /**
+     * Several FM-1s (beta, step 2b): held [holdMs], the finger opens a fan of sources and picks one by sliding
+     * ([onHoldStart], [onHoldMove], [onHoldEnd] with the screen's coordinates). 0 (the default): a plain switch, as always.
+     */
+    var holdMs = 0L
+    var onHoldStart: (() -> Unit)? = null
+    var onHoldMove: ((Float, Float) -> Unit)? = null
+    var onHoldEnd: ((Float, Float) -> Unit)? = null
+    private var holding = false
+    private var downX = 0f
+    private var downY = 0f
+    private var gone = false
+    private val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+    private val hold = Runnable {
+        if (!gone) { holding = true; performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); onHoldStart?.invoke() }
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (holdMs <= 0L && !holding) return super.onTouchEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.rawX; downY = e.rawY; gone = false; holding = false
+                parent?.requestDisallowInterceptTouchEvent(true)
+                postDelayed(hold, holdMs)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (holding) onHoldMove?.invoke(e.rawX, e.rawY)
+                else if (Math.abs(e.rawX - downX) > slop || Math.abs(e.rawY - downY) > slop) { gone = true; removeCallbacks(hold) }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(hold)
+                if (holding) { holding = false; onHoldEnd?.invoke(if (e.actionMasked == MotionEvent.ACTION_UP) e.rawX else -1f, e.rawY) }
+                else if (!gone && e.actionMasked == MotionEvent.ACTION_UP) performClick()
+            }
+        }
+        return true
+    }
 
     init { contentDescription = desc }
 

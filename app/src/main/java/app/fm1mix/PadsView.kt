@@ -127,13 +127,17 @@ class PadsView(ctx: Context) : View(ctx) {
         c.drawColor(0xFF2A2B2F.toInt())
         val w = width.toFloat(); val h = height.toFloat()
         val rail = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF3A3C41.toInt() }
-        // a rail under the band of black keys and under each row of white keys
+        // a rail under the band of black keys; under each row of white keys, the grey strip with its numbers (0.60.0)
         val b0 = rect(WHITE, w, h, d); val b1 = rect(COUNT - 1, w, h, d)
-        r.set(b0[0], b0[3] + 1f * d, b1[2], b0[3] + 4f * d); c.drawRoundRect(r, 2f * d, 2f * d, rail)
+        r.set(b0[0], b0[3] + 1f * d, b1[2], b0[3] + 4f * d); c.drawRect(r, rail)
+        val stripH = 15f * d
+        val stripPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         for (row in 0..1) {
             val q0 = rect(row * PER_ROW, w, h, d); val q1 = rect(row * PER_ROW + PER_ROW - 1, w, h, d)
-            r.set(q0[0], q0[3] - 5f * d, q1[2], q0[3] - 2f * d)
-            c.drawRoundRect(r, 2f * d, 2f * d, rail)
+            val sy = q0[3] - stripH
+            stripPaint.color = if (powered) 0xFF6B6E70.toInt() else 0xFF3A3C3E.toInt(); c.drawRect(q0[0] - 4f * d, sy, q1[2] + 4f * d, q0[3] - 1f * d, stripPaint)
+            stripPaint.color = 0xFF8C8F91.toInt(); c.drawRect(q0[0] - 4f * d, sy, q1[2] + 4f * d, sy + 1.2f * d, stripPaint)
+            stripPaint.color = 0xFF4C4E50.toInt(); c.drawRect(q0[0] - 4f * d, q0[3] - 2.2f * d, q1[2] + 4f * d, q0[3] - 1f * d, stripPaint)
         }
         for (i in 0 until COUNT) {
             val q = rect(i, w, h, d)
@@ -144,27 +148,30 @@ class PadsView(ctx: Context) : View(ctx) {
             val color = if (!powered) shade(col, 0.35f) else col
             val dy = if (pressed) 2f * d else 0f                  // the key goes down a little when pressed
             val top = q[1] + dy
-            val bottom = (if (black) q[3] else q[3] - 7f * d) + dy
-            r.set(q[0], top, q[2], bottom)
-            fill.style = Paint.Style.FILL
-            if (!pressed) { fill.shader = null; fill.color = 0xFF0B0B0C.toInt(); c.drawRoundRect(r.left, r.top + 3f * d, r.right, r.bottom + 3f * d, 3f * d, 3f * d, fill) }   // its edge, under it
-            fill.shader = android.graphics.LinearGradient(0f, top, 0f, bottom, shade(color, if (on) 1.18f else 1.08f), shade(color, 0.82f), android.graphics.Shader.TileMode.CLAMP)
-            c.drawRoundRect(r, 3f * d, 3f * d, fill)
-            fill.shader = null
-            val cx = r.centerX(); val cy = r.top + (if (black) 5.5f else 7f) * d        // the LED
-            val rl = (if (black) 2.5f else 3.5f) * d
+            val bottom = (if (black) q[3] else q[3] - stripH - 3f * d) + dy
+            // 808 style: square edges, flat colours, the LED's zone set back, the finger's zone raised
+            fill.style = Paint.Style.FILL; fill.shader = null
+            fill.color = 0xFF0A0A0B.toInt(); c.drawRect(q[0] - 1f * d, top - 1f * d, q[2] + 1f * d, bottom + 1.5f * d, fill)
+            if (!pressed) { fill.color = 0x99000000.toInt(); c.drawRect(q[0] + 1f * d, top + 2.5f * d, q[2] + 1f * d, bottom + 3f * d, fill) }
+            val ledH = (bottom - top) * (if (black) 0.40f else 0.26f)
+            fill.color = shade(color, 0.70f); c.drawRect(q[0], top, q[2], bottom, fill)                       // the set-back body
+            val fy = top + ledH
+            fill.color = color; c.drawRect(q[0], fy, q[2], bottom, fill)                                      // the raised finger zone
+            fill.color = shade(color, 1.45f); c.drawRect(q[0], fy, q[2], fy + 1.6f * d, fill)                // the lit step edge
+            fill.color = shade(color, 0.65f); c.drawRect(q[0], fy + 1.6f * d, q[2], fy + 2.4f * d, fill)
+            fill.color = shade(color, 0.60f); c.drawRect(q[0], bottom - 1.6f * d, q[2], bottom, fill)        // the bottom edge
+            fill.color = shade(color, 1.18f); c.drawRect(q[0], fy, q[0] + 1.4f * d, bottom, fill)            // left flank
+            fill.color = shade(color, 0.80f); c.drawRect(q[2] - 1.4f * d, fy, q[2], bottom, fill)            // right flank
+            val cx = (q[0] + q[2]) / 2f; val cy = top + ledH / 2f                                              // the LED
+            val rl = (if (black) 2.2f else 3.2f) * d
             if (on) { fill.color = 0x55FF4A3A; c.drawCircle(cx, cy, rl * 2f, fill) }
-            fill.color = if (on) 0xFFFF4A3A.toInt() else 0xFF3A1614.toInt()
+            fill.color = if (on) 0xFFFF4A3A.toInt() else 0xFF2B0F0D.toInt()
             c.drawCircle(cx, cy, rl, fill)
-            // the number (white keys) or the note (black keys), written on the key under its LED
-            if (!black) {                                          // (the black keys carry no text)
-                txt.textSize = minOf(q[2] - q[0], 24f * d) * 0.55f
-                txt.color = when {
-                    !powered -> 0xFF6A6863.toInt()
-                    i / GROUP >= 2 -> 0xFF2A1A10.toInt()           // dark on yellow and cream
-                    else -> 0xFFF3E9DA.toInt()
-                }
-                c.drawText((i + 1).toString(), (q[0] + q[2]) / 2f, bottom - 7f * d, txt)
+            // the number, on the grey strip under the row (white keys; the black keys carry no text)
+            if (!black) {
+                txt.textSize = 12f * d
+                txt.color = if (powered) 0xFF16130F.toInt() else 0xFF2A2C2E.toInt()
+                c.drawText((i + 1).toString(), cx, q[3] - 4.2f * d, txt)
             }
         }
     }

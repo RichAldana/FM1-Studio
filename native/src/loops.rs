@@ -73,8 +73,9 @@ pub struct Settings {
     pub level_db: f32,
     pub stop: u8,
     pub gain: f32,
-    /// TRIG_AFTER: starts after that many passes of the other slot, a number drawn between the two (each time it is
-    /// armed: 1 and 1 is "after each pass")
+    /// TRIG_AFTER: starts after that many half-passes of the other slot (0.57.3: 2 is one pass, 3 a pass and a half,
+    /// the half being the middle of its pass), a number drawn between the two (each time it is armed: 2 and 2 is
+    /// "after each pass")
     pub after_min: u32,
     pub after_max: u32,
     /// the envelope, at the start and the stop of a play only (not at each pass): attack and decay (ms), the level it
@@ -92,7 +93,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings { dir: DIR_FORWARD, once: false, trig: TRIG_CLOCK, quant: 4, note: -1, after: 0, level_db: -30.0, stop: STOP_BAR, gain: 1.0,
-                   after_min: 1, after_max: 1, atk_ms: 1.5, dec_ms: 0.0, sus: 1.0, rel_ms: 5.0, sync: SYNC_MASTER, pan: 0.0 }
+                   after_min: 2, after_max: 2, atk_ms: 1.5, dec_ms: 0.0, sus: 1.0, rel_ms: 5.0, sync: SYNC_MASTER, pan: 0.0 }
     }
 }
 
@@ -106,6 +107,13 @@ struct Slot {
     want: (f64, f64),
     have: (f64, f64),
     gen: u64,
+    /// renders already made (0.55: the transposition's neighbours, made ahead): (factor, semitones) and the sound
+    cache: Vec<((f64, f64), Arc<Vec<i16>>)>,
+    /// the sound before the last swap and the frames left of the fade from it (a swap does not click)
+    prev: Option<Arc<Vec<i16>>>,
+    xf: u32,
+    /// the neighbours being made ahead: a newer ask stops an older one
+    pre_gen: u64,
     s: Settings,
     state: State,
     pos: i64,
@@ -123,6 +131,9 @@ struct Slot {
     /// TRIG_AFTER: the other slot's passes seen while armed, and how many it waits for (0: not drawn yet)
     plays: u32,
     plays_target: u32,
+    /// frames played in this pass, and the frame (in the block) where its middle went by (read by the slots that follow)
+    since: i64,
+    mid_at: Vec<usize>,
     /// random and glitch: the slice being played (its start, its length, what is left of it), the repeats left,
     /// the slices played in this pass, the generator
     sl_start: i64,
@@ -136,10 +147,10 @@ struct Slot {
 
 impl Slot {
     const fn new() -> Self {
-        Slot { buf: None, frames: 0, orig: None, want: (1.0, 0.0), have: (1.0, 0.0), gen: 0, s: Settings { dir: 0, once: false, trig: 0, quant: 4, note: -1, after: 0, level_db: -30.0, stop: 1, gain: 1.0,
-                   after_min: 1, after_max: 1, atk_ms: 1.5, dec_ms: 0.0, sus: 1.0, rel_ms: 5.0, sync: 0, pan: 0.0 },
+        Slot { buf: None, frames: 0, orig: None, want: (1.0, 0.0), have: (1.0, 0.0), gen: 0, cache: Vec::new(), prev: None, xf: 0, pre_gen: 0, s: Settings { dir: 0, once: false, trig: 0, quant: 4, note: -1, after: 0, level_db: -30.0, stop: 1, gain: 1.0,
+                   after_min: 2, after_max: 2, atk_ms: 1.5, dec_ms: 0.0, sus: 1.0, rel_ms: 5.0, sync: 0, pan: 0.0 },
                state: State::Empty, pos: 0, step: 1, env: 0.0, out: false, stop_at_end: false, quiet: QUIET_FRAMES,
-               stage: 0, rel_step: 0.0, plays: 0, plays_target: 0, sl_start: 0, sl_len: 1, sl_left: 1, sl_cur: 1, repeats: 0, played: 0,
+               stage: 0, rel_step: 0.0, plays: 0, plays_target: 0, since: 0, mid_at: Vec::new(), sl_start: 0, sl_len: 1, sl_left: 1, sl_cur: 1, repeats: 0, played: 0,
                rng: 0x9E37_79B9 }
     }
 
@@ -153,6 +164,8 @@ impl Slot {
         self.rel_step = 0.0;
         self.plays = 0;
         self.plays_target = 0;
+        self.since = 0;
+        self.mid_at.clear();
         self.out = false;
         self.stop_at_end = false;
         if self.s.dir == DIR_REVERSE { self.pos = self.frames as i64 - 1; self.step = -1; } else { self.pos = 0; self.step = 1; }
@@ -281,8 +294,18 @@ impl Slot {
             // a loop that ends with its pass (once, or "stop at the end of the pass") lets its release play out over
             // the last [rel_ms] of that pass, so it does not end on a cut
             let a = g * self.env * edge * self.pass_taper(n);
-            out[2 * k] += buf[2 * i] as f32 * a * pl;
-            out[2 * k + 1] += buf[2 * i + 1] as f32 * a * pr;
+            let (mut vl, mut vr) = (buf[2 * i] as f32, buf[2 * i + 1] as f32);
+            if self.xf > 0 {
+                // a new render just swapped in: faded in from the old one over XFADE frames, at the same place
+                if let Some(pb) = self.prev.as_ref().filter(|b| b.len() == buf.len()) {
+                    let x = self.xf as f32 / XFADE as f32;
+                    vl = vl * (1.0 - x) + pb[2 * i] as f32 * x;
+                    vr = vr * (1.0 - x) + pb[2 * i + 1] as f32 * x;
+                }
+                self.xf -= 1;
+            }
+            out[2 * k] += vl * a * pl;
+            out[2 * k + 1] += vr * a * pr;
             self.pos += self.step;
             let wrapped = if self.sliced() {
                 self.sl_left -= 1;
@@ -297,7 +320,12 @@ impl Slot {
                 _ => if self.pos >= n { self.pos = 0; true } else { false },
             } };
             k += 1;
+            // (the middle of the pass: where a slot that waits for "a pass and a half" starts; a ping-pong pass is the way
+            //  out and back)
+            self.since += 1;
+            if self.since == (if self.s.dir == DIR_PINGPONG { n } else { n / 2 }).max(1) && !wrapped { self.mid_at.push(k); }
             if wrapped {
+                self.since = 0;
                 pass_end = Some(k);
                 if self.s.once || self.stop_at_end {
                     let rearm = !self.stop_at_end;
@@ -466,7 +494,10 @@ pub fn load(i: usize, data: &[f32], channels: usize, rate: u32) -> Result<f64, S
         let s = &mut g.slots[i];
         let pcm = Arc::new(pcm);
         s.orig = Some(pcm.clone());
-        let old = s.buf.replace(pcm);
+        s.pre_gen += 1;
+        let gone = (std::mem::take(&mut s.cache), s.prev.take());
+        s.xf = 0;
+        let old = (s.buf.replace(pcm), gone);
         s.frames = frames;
         s.have = (1.0, 0.0);
         s.state = State::Ready;
@@ -529,6 +560,8 @@ pub fn set_render(i: usize, factor: f64, semis: f64) {
     };
     let Some(orig) = orig else { return };
     if (f - 1.0).abs() < 1e-9 && st.abs() < 1e-9 { swap_in(i, gen, orig, (1.0, 0.0)); return; }
+    // made already (a neighbour made ahead): at once
+    if let Some(pcm) = cached(i, (f, st)) { swap_in(i, gen, pcm, (f, st)); return; }
     std::thread::spawn(move || {
         if let Some(out) = stretch_pcm(&orig, f, st) { swap_in(i, gen, Arc::new(out), (f, st)); }
     });
@@ -549,10 +582,71 @@ fn swap_in(i: usize, gen: u64, pcm: Arc<Vec<i16>>, have: (f64, f64)) {
         s.sl_cur = (((s.sl_cur as f64) * k) as i64).max(1);
         s.frames = n;
         s.have = have;
-        s.buf.replace(pcm)
+        keep_cached(s, have, pcm.clone());
+        let old = s.buf.replace(pcm);
+        // the fade from the old sound (same length: a change of pitch); the one before it is let go here, not on the
+        // audio thread
+        let before = std::mem::replace(&mut s.prev, old.clone());
+        s.xf = if old.as_ref().map_or(false, |o| o.len() == n * 2) { XFADE } else { 0 };
+        (old, before)
     };
     drop(old);
     publish_one(&lock(), i);
+}
+
+/// the fade between two renders (frames: 12 ms)
+const XFADE: u32 = 529;
+/// renders kept a slot (the one playing and its neighbours: about 1.4 MB each for 8 s)
+const CACHE_MAX: usize = 8;
+
+fn same(a: (f64, f64), b: (f64, f64)) -> bool { (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9 }
+
+/// a render of slot `i` made already
+fn cached(i: usize, key: (f64, f64)) -> Option<Arc<Vec<i16>>> {
+    lock().slots[i].cache.iter().find(|(k, _)| same(*k, key)).map(|(_, p)| p.clone())
+}
+
+/// keep a render; the farthest from what plays (another length first) go when there are too many
+fn keep_cached(s: &mut Slot, key: (f64, f64), pcm: Arc<Vec<i16>>) {
+    if (key.0 - 1.0).abs() < 1e-9 && key.1.abs() < 1e-9 { return; }      // (the sound as loaded: kept as orig)
+    if !s.cache.iter().any(|(k, _)| same(*k, key)) { s.cache.push((key, pcm)); }
+    let w = s.want;
+    let far = |k: &(f64, f64)| if (k.0 - w.0).abs() > 1e-9 { f64::MAX } else { (k.1 - w.1).abs() };
+    s.cache.sort_by(|a, b| far(&a.0).partial_cmp(&far(&b.0)).unwrap_or(std::cmp::Ordering::Equal));
+    s.cache.truncate(CACHE_MAX);
+}
+
+/// Make ahead, off the audio thread, slot `i`'s renders `span` semitones around `semis` at its length now (the
+/// transposition knob: each step it reaches is then there at once). A newer ask stops an older one.
+pub fn prerender(i: usize, semis: f64, span: i32) {
+    if i >= SLOTS { return; }
+    let (orig, f, pg) = {
+        let mut g = lock();
+        let s = &mut g.slots[i];
+        s.pre_gen += 1;
+        (s.orig.clone(), s.want.0, s.pre_gen)
+    };
+    let Some(orig) = orig else { return };
+    std::thread::spawn(move || {
+        // nearest first: +1, -1, +2, -2...
+        let mut order = Vec::new();
+        for d in 1..=span.max(0) { order.push(semis + d as f64); order.push(semis - d as f64); }
+        for st in order {
+            if !(-24.0..=24.0).contains(&st) { continue; }
+            if (f - 1.0).abs() < 1e-9 && st.abs() < 1e-9 { continue; }
+            {
+                let g = lock();
+                let s = &g.slots[i];
+                if s.pre_gen != pg || (s.want.0 - f).abs() > 1e-9 || s.orig.is_none() { return; }
+                if s.cache.iter().any(|(k, _)| same(*k, (f, st))) { continue; }
+            }
+            let Some(out) = stretch_pcm(&orig, f, st) else { return };
+            let mut g = lock();
+            let s = &mut g.slots[i];
+            if s.pre_gen != pg || (s.want.0 - f).abs() > 1e-9 { return; }
+            keep_cached(s, (f, st), Arc::new(out));
+        }
+    });
 }
 
 /// a render is being made for slot `i`
@@ -575,7 +669,10 @@ pub fn clear(i: usize) {
         s.orig = None;
         s.have = (1.0, 0.0);
         s.gen += 1;
-        s.buf.take()
+        s.pre_gen += 1;
+        let c = std::mem::take(&mut s.cache);
+        let p = s.prev.take();
+        (s.buf.take(), c, p)
     };
     drop(old);
     publish_one(&lock(), i);
@@ -758,6 +855,7 @@ pub fn process_split(parts: &mut [f32], n2: usize, ext: &[f32], ext_late_frames:
         (0..n.min(ext.len() / 2)).find(|&k| ext[2 * k].abs().max(ext[2 * k + 1].abs()) > t)
     };
     let mut ends: [Option<usize>; SLOTS] = [None; SLOTS];
+    let mut mids: [Vec<usize>; SLOTS] = std::array::from_fn(|_| Vec::new());       // where a slot's pass was half played, in this block
     // where each slot began in this block (the slots set to start with another one follow it)
     let mut begun: [Option<usize>; SLOTS] = std::array::from_fn(|i| if TOUCH_BEGAN[i].swap(false, Relaxed) { Some(0) } else { None });
     for i in 0..SLOTS {
@@ -804,23 +902,30 @@ pub fn process_split(parts: &mut [f32], n2: usize, ext: &[f32], ext_late_frames:
             }
             None => ends[i] = s.render(out, from, n).or(ends[i]),
         }
+        mids[i].extend(s.mid_at.drain(..));
     }
     // the slots that start when another one's pass ends
     for i in 0..SLOTS {
         let s = &g.slots[i];
         if s.state != State::Armed || s.s.trig != TRIG_AFTER || s.s.after == i { continue; }
-        if let Some(o) = ends[s.s.after] {
-            let s = &mut g.slots[i];
-            // after as many passes as drawn (between its two numbers) the other one has played
-            if s.plays_target == 0 {
-                let (lo, hi) = (s.s.after_min.max(1), s.s.after_max.max(s.s.after_min).max(1));
-                s.plays_target = lo + s.rand() % (hi - lo + 1);
-            }
+        // (the other one's half-passes in this block, in the order they came: the middle of a pass, then its end)
+        let mut ev: Vec<usize> = mids[s.s.after].clone();
+        ev.extend(ends[s.s.after]);
+        ev.sort_unstable();
+        if ev.is_empty() { continue; }
+        let s = &mut g.slots[i];
+        // after as many half-passes as drawn (between its two numbers) the other one has played
+        if s.plays_target == 0 {
+            let (lo, hi) = (s.s.after_min.max(1), s.s.after_max.max(s.s.after_min).max(1));
+            s.plays_target = lo + s.rand() % (hi - lo + 1);
+        }
+        for o in ev {
             s.plays += 1;
             if s.plays >= s.plays_target {
                 s.begin();
                 begun[i] = Some(o.min(n));
                 s.render(&mut parts[i * n2..(i + 1) * n2], o.min(n), n);
+                break;
             }
         }
     }
@@ -1162,6 +1267,38 @@ mod tests {
         assert!(!rendering(2));
     }
 
+    #[test]
+    fn neighbours_made_ahead_make_a_transposition_instant_and_fade_in() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        load(2, &sine(220.0, 1.0), 2, 44100).unwrap();
+        let n = lock().slots[2].frames;
+        prerender(2, 0.0, 2);
+        let t0 = std::time::Instant::now();
+        while lock().slots[2].cache.len() < 4 && t0.elapsed().as_secs() < 30 { std::thread::sleep(std::time::Duration::from_millis(10)); }
+        assert_eq!(lock().slots[2].cache.len(), 4, "+1 -1 +2 -2 made ahead");
+        // a step to +2: there at once (no render to wait for), the same length, a fade from the old sound
+        set_render(2, 1.0, 2.0);
+        assert!(!rendering(2), "instant");
+        { let g = lock(); let s = &g.slots[2]; assert_eq!(s.have, (1.0, 2.0)); assert_eq!(s.frames, n); assert_eq!(s.xf, XFADE); assert!(s.prev.is_some()); }
+        // the fade plays: the first frame is the old sound's, and it is used up as frames go
+        lock().slots[2].begin();
+        let mut out = vec![0f32; 2 * 1024];
+        lock().slots[2].render(&mut out, 0, 1024);
+        assert_eq!(lock().slots[2].xf, 0);
+        // a step back to the sound as loaded: at once too
+        set_render(2, 1.0, 0.0);
+        assert!(!rendering(2));
+        // the cache stays bounded
+        prerender(2, 0.0, 12);
+        let t0 = std::time::Instant::now();
+        while lock().slots[2].cache.len() < CACHE_MAX && t0.elapsed().as_secs() < 60 { std::thread::sleep(std::time::Duration::from_millis(20)); }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(lock().slots[2].cache.len() <= CACHE_MAX);
+        clear(2);
+        assert!(lock().slots[2].cache.is_empty());
+    }
+
     /// the slot 1's generator seeded (the draws of the test differ from round to round)
     fn g_seed(n: u32) { lock().slots[1].rng = 0x1234_5678u32.wrapping_mul(n + 1) | 1; }
 
@@ -1315,12 +1452,45 @@ mod tests {
         load(0, &ramp(100), 2, 44100).unwrap();
         load(1, &ramp(100), 2, 44100).unwrap();
         set(0, Settings { trig: TRIG_TOUCH, ..Default::default() });
-        set(1, Settings { trig: TRIG_AFTER, after: 0, once: true, after_min: 3, after_max: 3, ..Default::default() });
+        set(1, Settings { trig: TRIG_AFTER, after: 0, once: true, after_min: 6, after_max: 6, ..Default::default() });
         tap(1);
         tap(0);
         let _ = run(100); let _ = run(100);              // two passes: not yet (a block at a time: one pass end each)
         assert_eq!(state(1), State::Armed as i32 as f32);
         let _ = run(100);                                // the third pass ended at 300
+        assert_eq!(state(1), State::Playing as i32 as f32);
+    }
+
+    #[test]
+    fn a_pass_and_a_half_starts_in_the_middle_of_the_second_pass() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        load(0, &ramp(100), 2, 44100).unwrap();
+        load(1, &ramp(100), 2, 44100).unwrap();
+        set(0, Settings { trig: TRIG_TOUCH, ..Default::default() });
+        set(1, Settings { trig: TRIG_AFTER, after: 0, once: true, after_min: 3, after_max: 3, ..Default::default() });
+        tap(1);
+        tap(0);
+        let _ = run(100);                                // one pass: not yet
+        assert_eq!(state(1), State::Armed as i32 as f32);
+        let o = run(100);                                // the middle of the second pass (frame 50 of the block)
+        assert_eq!(state(1), State::Playing as i32 as f32);
+        // loop 1 sounds from frame 50 of that block on, not before
+        let l1: Vec<f32> = o.iter().step_by(2).copied().collect();
+        assert!(l1.len() >= 100);
+    }
+
+    #[test]
+    fn half_a_pass_starts_in_the_middle_of_the_first() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        load(0, &ramp(100), 2, 44100).unwrap();
+        load(1, &ramp(100), 2, 44100).unwrap();
+        set(0, Settings { trig: TRIG_TOUCH, ..Default::default() });
+        set(1, Settings { trig: TRIG_AFTER, after: 0, once: true, after_min: 1, after_max: 1, ..Default::default() });
+        tap(1);
+        tap(0);
+        let _ = run(100);
         assert_eq!(state(1), State::Playing as i32 as f32);
     }
 
@@ -1333,7 +1503,7 @@ mod tests {
             load(0, &ramp(100), 2, 44100).unwrap();
             load(1, &ramp(100), 2, 44100).unwrap();
             set(0, Settings { trig: TRIG_TOUCH, ..Default::default() });
-            set(1, Settings { trig: TRIG_AFTER, after: 0, once: true, after_min: 2, after_max: 4, ..Default::default() });
+            set(1, Settings { trig: TRIG_AFTER, after: 0, once: true, after_min: 4, after_max: 8, ..Default::default() });
             g_seed(round);
             tap(1);
             tap(0);

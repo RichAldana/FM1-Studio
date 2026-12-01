@@ -22,6 +22,36 @@ static EMU_WALL: AtomicU64 = AtomicU64::new(0);
 pub static EMU_QUEUE_US: AtomicU64 = AtomicU64::new(0);
 pub static EXT_QUEUE_US: AtomicU64 = AtomicU64::new(0);
 
+/// 0.61.0: the emulator's two cores, and where it runs on the phone. One slice of core 0 in 16 is timed, with the gap after
+/// it (what core 1 took); the host core the thread is on is noted at the same moments.
+pub const CORES: usize = 16;
+static C0_NS: AtomicU64 = AtomicU64::new(0);
+static C1_NS: AtomicU64 = AtomicU64::new(0);
+static HOST: [AtomicU64; CORES] = [const { AtomicU64::new(0) }; CORES];
+thread_local! {
+    static TICK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static LAST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+/// before a slice of core 0: returns the start to give `slice_end` when this slice is the timed one
+pub fn slice_begin() -> Option<std::time::Instant> {
+    let n = TICK.with(|t| { let v = t.get().wrapping_add(1); t.set(v); v });
+    let now_ = if n % 16 == 0 || LAST.with(|l| l.get().is_some()) { Some(std::time::Instant::now()) } else { None };
+    if let (Some(now), Some(prev)) = (now_, LAST.with(|l| l.take())) { C1_NS.fetch_add((now - prev).as_nanos() as u64, Relaxed); }
+    if n % 16 == 0 {
+        #[cfg(target_os = "android")]
+        { let c = unsafe { libc::sched_getcpu() }; if c >= 0 { HOST[(c as usize).min(CORES - 1)].fetch_add(1, Relaxed); } }
+        now_
+    } else { None }
+}
+/// after the timed slice of core 0
+pub fn slice_end(start: Option<std::time::Instant>) {
+    if let Some(t0) = start {
+        let now = std::time::Instant::now();
+        C0_NS.fetch_add((now - t0).as_nanos() as u64, Relaxed);
+        LAST.with(|l| l.set(Some(now)));
+    }
+}
+
 pub fn add(stage: usize, ns: u64) { if stage < STAGES { NS[stage].fetch_add(ns, Relaxed); } }
 pub fn frames(n: u64) { FRAMES.fetch_add(n, Relaxed); }
 pub fn emu(busy_ns: u64, wall_ns: u64) { EMU_BUSY.fetch_add(busy_ns, Relaxed); EMU_WALL.fetch_add(wall_ns, Relaxed); }
@@ -42,6 +72,11 @@ pub fn take(out: &mut [f32]) {
     if out.len() > STAGES { out[STAGES] = if w > 0 { (b as f64 / w as f64 * 100.0) as f32 } else { 0.0 }; }
     if out.len() > STAGES + 1 { out[STAGES + 1] = EMU_QUEUE_US.load(Relaxed) as f32 / 1000.0; }
     if out.len() > STAGES + 2 { out[STAGES + 2] = EXT_QUEUE_US.load(Relaxed) as f32 / 1000.0; }
+    let (c0, c1) = (C0_NS.swap(0, Relaxed), C1_NS.swap(0, Relaxed));
+    if out.len() > STAGES + 3 { out[STAGES + 3] = if c0 + c1 > 0 { (c1 as f64 / (c0 + c1) as f64 * 100.0) as f32 } else { 0.0 }; }
+    let host: Vec<u64> = (0..CORES).map(|k| HOST[k].swap(0, Relaxed)).collect();
+    let all: u64 = host.iter().sum();
+    for k in 0..CORES { if out.len() > STAGES + 4 + k { out[STAGES + 4 + k] = if all > 0 { (host[k] as f64 / all as f64 * 100.0) as f32 } else { 0.0 }; } }
 }
 
 /// A stopwatch for the stages: `lap(stage)` adds the time since the last lap to that stage.

@@ -40,7 +40,7 @@ class RadioPlayer(private val appVersion: String, private val onChange: () -> Un
         val me = ++run
         station = name
         set(CONNECTING, "")
-        Native.radioSet(true, volumePct)
+        Native.radioSet(true, if (mute) 0 else volumePct)
         thread = Thread({ loop(me, url) }, "radio").also { it.isDaemon = true; it.start() }
     }
 
@@ -52,7 +52,9 @@ class RadioPlayer(private val appVersion: String, private val onChange: () -> Un
         if (state != STOPPED) set(STOPPED, "")
     }
 
-    fun volume(pct: Int) { if (state != STOPPED) Native.radioSet(true, pct) }
+    /** the mixer's strip turned off: the radio plays on, silent */
+    @Volatile var mute = false
+    fun volume(pct: Int) { if (state != STOPPED) Native.radioSet(true, if (mute) 0 else pct) }
 
     private fun set(s: Int, m: String) { state = s; message = m; onChange() }
 

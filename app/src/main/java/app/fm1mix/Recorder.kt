@@ -24,12 +24,18 @@ class Recorder(private val ctx: Context) {
         const val SRC_EXT = 4
         const val SRC_LOOPS = 8
         const val SRC_RADIO = 16
-        /** in file order; the number is what the engine takes (Native.recStart: 0 mix, 1 emulated, 2 real, 3 loops, 4 radio) */
-        val SOURCES = intArrayOf(SRC_MIX, SRC_EMU, SRC_EXT, SRC_LOOPS, SRC_RADIO)
-        fun engineCode(src: Int) = when (src) { SRC_EMU -> 1; SRC_EXT -> 2; SRC_LOOPS -> 3; SRC_RADIO -> 4; else -> 0 }
+        /** the phone's microphone (0.55, MicIn.kt): recorded only, not in the mix */
+        const val SRC_MIC = 32
+        /** in file order; the number is what the engine takes (Native.recStart: 0 mix, 1 emulated, 2 real, 3 loops, 4 radio, 5 microphone) */
+        val SOURCES = intArrayOf(SRC_MIX, SRC_EMU, SRC_EXT, SRC_LOOPS, SRC_RADIO, SRC_MIC)
+        fun engineCode(src: Int) = when (src) { SRC_EMU -> 1; SRC_EXT -> 2; SRC_LOOPS -> 3; SRC_RADIO -> 4; SRC_MIC -> 5; else -> 0 }
         fun sourceName(src: Int) = when (src) {
-            SRC_MIX -> tr("mix", "mix"); SRC_EMU -> tr("émulé", "emulated"); SRC_EXT -> "FM-1"; SRC_RADIO -> tr("radio", "radio"); else -> tr("boucles", "loops")
+            SRC_MIX -> tr("mix", "mix"); SRC_EMU -> tr("émulé", "emulated"); SRC_EXT -> "FM-1"; SRC_RADIO -> tr("radio", "radio")
+            SRC_MIC -> micName; else -> tr("boucles", "loops")
         }
+        /** the microphone's name in the files and on the screen: which one is set (the activity keeps it) */
+        var micName = tr("micro du téléphone", "phone mic")
+
         /** the sources [bits] holds, in file order; the mix alone when it holds none */
         fun listOf(bits: Int): List<Int> = SOURCES.filter { bits and it != 0 }.ifEmpty { kotlin.collections.listOf(SRC_MIX) }
         val BITS = intArrayOf(16, 24, 32)
@@ -50,6 +56,16 @@ class Recorder(private val ctx: Context) {
     /** the bars to record (0: no limit: it goes on until stopped), and whether the start waits for the bar or the first note */
     var bars = 0
     var armed = true
+    /** the microphone, read while a recording that takes it (a source, or the armed start's trigger) is on */
+    val mic = MicIn()
+    /** the armed start waits for the microphone (set by the activity from the trigger chosen) */
+    var micTrigger = false
+    /** which microphone: the phone's own (false) or a plugged one (true); the FM-1's USB input, never taken as one */
+    var micExternal = false
+    var fm1InputId: () -> Int? = { null }
+    /** what the microphone said when it would not start ("" when fine) */
+    var micError = ""
+        private set
 
     /** A file of the recording in progress: its entry, and the end of its name ("" for the mix). */
     private class Part(val uri: Uri, val suffix: String)
@@ -95,8 +111,10 @@ class Recorder(private val ctx: Context) {
             made.forEach { runCatching { cr.delete(it.uri, null, null) } }
             return e.message ?: tr("erreur", "error")
         }
+        micError = if (sources and SRC_MIC != 0 || (armed && micTrigger)) mic.start(ctx, micExternal, fm1InputId()) else ""
         val err = Native.recStart(fds.toIntArray(), srcs.map { engineCode(it) }.toIntArray(), bits, rate, channels, if (armed) 1 else 0, bars)
         if (err.isNotEmpty()) {
+            mic.stop()
             made.forEach { runCatching { cr.delete(it.uri, null, null) } }
             return err
         }
@@ -133,7 +151,9 @@ class Recorder(private val ctx: Context) {
     fun stop(): String {
         if (!recording) return ""
         recording = false
-        return Native.recStop()
+        val r = Native.recStop()
+        mic.stop()
+        return r
     }
 
     /** The files of the last recording kept (the mix, or the two tracks). */

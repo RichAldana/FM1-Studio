@@ -21,6 +21,8 @@ class RecorderView(ctx: Context) : View(ctx) {
     var onSlice: (() -> Unit)? = null
     /** open the slicer with its list of recordings (always on the page since 0.41: the top bar no longer has it) */
     var onSlicer: (() -> Unit)? = null
+    /** open the audio files' manager (0.56: under the slicer) */
+    var onFiles: (() -> Unit)? = null
     /** under the wave: what is recorded and how (Le mix · 24 bits · 44,1 kHz) */
     var info = ""
         set(v) { field = v; invalidate() }
@@ -28,6 +30,12 @@ class RecorderView(ctx: Context) : View(ctx) {
         private set
     /** armed: waiting for the bar (something moves) or the first note */
     var armed = false
+    /** what an armed recording waits for, in words (set by the activity from the chosen trigger) */
+    var waitText = ""
+    /** the microphone's level (0..1) while it is read for the recording, else -1: a thin meter at the wave's right */
+    var micLevel = -1f
+    /** over the meter: MIC (the phone's) or EXT (a plugged one) */
+    var micTag = "MIC"
         set(v) { field = v; invalidate() }
     /** the bars to record (0: until stopped), and the chip tapped */
     var bars = 0
@@ -56,6 +64,7 @@ class RecorderView(ctx: Context) : View(ctx) {
     private val r = RectF()
     private var slice = RectF()
     private var slicer = RectF()
+    private var files = RectF()
     private var btn = RectF()
 
     fun setRecording(on: Boolean) {
@@ -124,6 +133,20 @@ class RecorderView(ctx: Context) : View(ctx) {
         c.drawRoundRect(r, 12f * d, 12f * d, p)
         p.color = 0xFF3A3C41.toInt()
         c.drawLine(r.left + 8f * d, mid, r.right - 8f * d, mid, p)
+        if (micLevel >= 0f) {
+            // the microphone: a meter on the right (dB from -60), green, red near full scale
+            val mx = r.right - 12f * d
+            val top0 = r.top + 16f * d
+            val bot0 = r.bottom - 8f * d
+            p.color = 0xFF16171A.toInt(); c.drawRoundRect(mx - 3f * d, top0, mx + 3f * d, bot0, 3f * d, 3f * d, p)
+            val db = if (micLevel > 0f) 20f * kotlin.math.log10(micLevel) else -60f
+            val f = ((db + 60f) / 60f).coerceIn(0f, 1f)
+            p.color = if (micLevel > 0.9f) 0xFFE5534B.toInt() else 0xFF5FCF80.toInt()
+            c.drawRoundRect(mx - 3f * d, bot0 - (bot0 - top0) * f, mx + 3f * d, bot0, 3f * d, 3f * d, p)
+            p.textSize = 8f * d; p.typeface = Typeface.DEFAULT_BOLD; p.color = 0xFF8E8C87.toInt(); p.textAlign = Paint.Align.CENTER
+            c.drawText(micTag, mx, r.top + 11f * d, p)
+            r.set(16f * d, top, w - 16f * d, bot)
+        }
         if (n > 0) {
             val x0 = r.left + 8f * d
             val ww = r.width() - 16f * d
@@ -141,7 +164,7 @@ class RecorderView(ctx: Context) : View(ctx) {
             }
         } else {
             p.textSize = 13f * d; p.typeface = Typeface.DEFAULT; p.color = 0xFF6E6F74.toInt()
-            c.drawText(if (recording) "…" else if (armed) tr("Armé : j'attends la mesure ou la première note", "Armed: waiting for the bar or the first note")
+            c.drawText(if (recording) "…" else if (armed) waitText.ifEmpty { tr("Armé : j'attends la mesure ou la première note", "Armed: waiting for the bar or the first note") }
                 else tr("Touche ● pour armer l'enregistrement", "Tap ● to arm the recording"), w / 2f, mid + 4f * d, p)
         }
         // the length: a number of bars, or until stopped
@@ -198,6 +221,20 @@ class RecorderView(ctx: Context) : View(ctx) {
             c.drawText("✂ " + tr("Découpeur", "Slicer"), tx, cy + 5f * d, p)
             slicer.set(tx - 12f * d, cy - 24f * d, tx + p.measureText("✂ " + tr("Découpeur", "Slicer")) + 12f * d, cy + 24f * d)
         } else slicer.setEmpty()
+        // the audio files' manager, under the slicer: a small folder
+        if (!recording) {
+            val tx = 20f * d
+            val fy = minOf(cy + 36f * d, h - 14f * d)
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1.6f * d; p.color = 0xFFB9B6AE.toInt(); p.strokeJoin = Paint.Join.ROUND
+            val fp = android.graphics.Path()
+            fp.moveTo(tx, fy - 7f * d); fp.lineTo(tx + 7f * d, fy - 7f * d); fp.lineTo(tx + 10f * d, fy - 4f * d)
+            fp.lineTo(tx + 22f * d, fy - 4f * d); fp.lineTo(tx + 22f * d, fy + 9f * d); fp.lineTo(tx, fy + 9f * d); fp.close()
+            c.drawPath(fp, p)
+            p.style = Paint.Style.FILL; p.textAlign = Paint.Align.LEFT; p.textSize = 13f * d
+            val label = tr("Fichiers", "Files")
+            c.drawText(label, tx + 30f * d, fy + 5f * d, p)
+            files.set(tx - 12f * d, fy - 18f * d, tx + 30f * d + p.measureText(label) + 12f * d, fy + 20f * d)
+        } else files.setEmpty()
         if (recording) postInvalidateDelayed(100)
     }
 
@@ -212,6 +249,7 @@ class RecorderView(ctx: Context) : View(ctx) {
                 onPastille?.invoke(pRects.first { it.first.contains(e.x, e.y) }.second)
             } else if (slice.contains(e.x, e.y)) onSlice?.invoke()
             else if (slicer.contains(e.x, e.y)) onSlicer?.invoke()
+            else if (files.contains(e.x, e.y)) onFiles?.invoke()
             else chips.firstOrNull { it.first.contains(e.x, e.y) }?.let {
                 if (!recording && !armed) { performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); onBars?.invoke(it.second) }
             }

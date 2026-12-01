@@ -39,6 +39,8 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
     private var thread: Thread? = null
     /** the FM-1 talked to now (its MIDI port is the app's while it is): what else goes to it goes through it */
     @Volatile private var current: Target? = null
+    /** an FM-1 lends its panel now (its MIDI port is the app's) */
+    val linked get() = current != null
 
     /** [b] to the FM-1 talked to, delivered at [atNs] (System.nanoTime); false: none, or it failed */
     fun sendAt(b: ByteArray, atNs: Long): Boolean = current?.raw(b, atNs) ?: false
@@ -157,10 +159,13 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
     /** the USB MIDI ports asked HELLO that did not answer (asked again once unplugged and back) */
     private val quiet = HashSet<Int>()
 
+    /** several FM-1s (beta, step 1d): which USB MIDI device may lend its panel; null (the default): any, as always */
+    @Volatile var pick: ((MidiDeviceInfo) -> Boolean)? = null
+
     @Suppress("DEPRECATION")
     private fun find(): Target? {
         val mm = ctx.getSystemService(Context.MIDI_SERVICE) as MidiManager
-        val devs = mm.devices.filter { it.type == MidiDeviceInfo.TYPE_USB }
+        val devs = mm.devices.filter { it.type == MidiDeviceInfo.TYPE_USB && pick.let { p -> p == null || p(it) } }
         quiet.retainAll(devs.map { it.id }.toSet())
         for (info in devs) {
             val n = SampleTargets.nameOf(info)

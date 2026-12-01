@@ -12,7 +12,9 @@ object Perf {
     const val EMU = STAGES
     const val EMU_Q = STAGES + 1
     const val EXT_Q = STAGES + 2
-    const val SIZE = STAGES + 3
+    const val CORE1 = STAGES + 3             // core 1's share of the emulator's time (percent)
+    const val HOST = STAGES + 4              // then, per phone core number (16), the share of the thread's time spent on it
+    const val SIZE = STAGES + 4 + 16
     const val BLOCK = 11
 
     /** each stage's name, as perf.rs orders them */
@@ -33,6 +35,11 @@ object Perf {
         runCatching { File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() / 1000 }.getOrNull()
     }
 
+    /** each core's top speed by its number (MHz), when the phone tells */
+    fun freqById(): Map<Int, Long> = (0 until Runtime.getRuntime().availableProcessors()).mapNotNull { i ->
+        runCatching { i to File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() / 1000 }.getOrNull()
+    }.toMap()
+
     /** the phone's cores: how many at each top speed (MHz), fastest first ("4 × 2400 MHz, 4 × 1800 MHz") */
     fun cores(): String {
         val n = Runtime.getRuntime().availableProcessors()
@@ -50,6 +57,13 @@ object Perf {
         append(tr("Pendant la mesure : ", "During the measure: ")).append(context.joinToString(", ").ifEmpty { "—" }).append("\n\n")
         append(tr("Processeur (part d'un cœur)\n", "CPU (share of one core)\n"))
         append("  ").append(tr("Émulateur (son fil)", "Emulator (its thread)")).append(" : ").append(pct(v[EMU])).append('\n')
+        if (v.size > HOST) {
+            append("  ").append(tr("Cœur 1 du FM-1 émulé", "Emulated FM-1's core 1")).append(" : ").append(pct(v[CORE1])).append(tr(" du temps de l'émulateur\n", " of the emulator's time\n"))
+            val f = freqById()
+            val where = (0 until 16).filter { v[HOST + it] >= 0.5f }.sortedByDescending { v[HOST + it] }
+            if (where.isNotEmpty()) append("  ").append(tr("L'émulateur tourne sur", "The emulator runs on")).append(" : ")
+                .append(where.joinToString(", ") { "${pct(v[HOST + it])} " + tr("cœur $it", "core $it") + (f[it]?.let { m -> " ($m MHz)" } ?: "") }).append('\n')
+        }
         append("  ").append(stageName(BLOCK)).append(" : ").append(pct(v[BLOCK])).append('\n')
         for (k in 0 until BLOCK) if (k == 0 || v[k] >= 0.05f) append("    ").append(stageName(k)).append(" : ").append(pct(v[k])).append('\n')
         append('\n').append(tr("Latence\n", "Latency\n"))

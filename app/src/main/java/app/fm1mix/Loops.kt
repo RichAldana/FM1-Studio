@@ -16,6 +16,9 @@ import java.util.concurrent.Executors
  * WAV only for now (what the app records, and most others: WavStream). A slot holds 30 s at most: a passage of its
  * file ([Slot.from] to [Slot.to], chosen on the passage screen for a longer file).
  */
+/** a number of half-passes as it is said: 2 -> "1", 3 -> "1,5", 1 -> "0,5" */
+fun halves(h: Int): String = if (h % 2 == 0) "${h / 2}" else "${h / 2},5"
+
 class LoopBank(private val ctx: Context) {
     class Slot {
         var uri: String? = null
@@ -30,9 +33,10 @@ class LoopBank(private val ctx: Context) {
         var levelDb = -30
         var stop = 1           // 0 at once, 1 at the clock's next step, 2 at the end of the pass
         var volPct = 100
-        /** trig 4: starts after this many passes of the loop [after], drawn between the two each time it is armed */
-        var afterMin = 1
-        var afterMax = 1
+        /** trig 4: starts after this many half-passes of the loop [after] (2 = one pass, 3 = a pass and a half: 0.57.3),
+         *  drawn between the two each time it is armed */
+        var afterMin = 2
+        var afterMax = 2
         /** the envelope, at the start and the stop of a play: attack, decay (ms), the level held (%), release (ms) */
         var atkMs = 2
         var decMs = 0
@@ -93,7 +97,7 @@ class LoopBank(private val ctx: Context) {
             s.levelDb = prefs.getInt(k("lvl"), -30)
             s.stop = prefs.getInt(k("stop"), 1)
             s.volPct = prefs.getInt(k("vol"), 100)
-            s.afterMin = prefs.getInt(k("aMin"), 1); s.afterMax = prefs.getInt(k("aMax"), 1)
+            s.afterMin = prefs.getInt(k("aMin2"), 2 * prefs.getInt(k("aMin"), 1)); s.afterMax = prefs.getInt(k("aMax2"), 2 * prefs.getInt(k("aMax"), 1))
             s.atkMs = prefs.getInt(k("atk"), 2); s.decMs = prefs.getInt(k("dec"), 0)
             s.susPct = prefs.getInt(k("sus"), 100); s.relMs = prefs.getInt(k("rel"), 5)
             s.sync = prefs.getInt(k("sync"), 0); s.panPct = prefs.getInt(k("pan"), 0)
@@ -126,7 +130,7 @@ class LoopBank(private val ctx: Context) {
             .putInt(k("dir"), s.dir).putBoolean(k("once"), s.once).putInt(k("trig"), s.trig).putInt(k("quant"), s.quant)
             .putInt(k("note"), s.note).putInt(k("after"), s.after).putInt(k("lvl"), s.levelDb).putInt(k("stop"), s.stop)
             .putString(k("label"), s.label).putFloat(k("from"), s.from).putFloat(k("to"), s.to).putFloat(k("file"), s.fileSec)
-            .putInt(k("vol"), s.volPct).putInt(k("aMin"), s.afterMin).putInt(k("aMax"), s.afterMax)
+            .putInt(k("vol"), s.volPct).putInt(k("aMin2"), s.afterMin).putInt(k("aMax2"), s.afterMax)
             .putInt(k("atk"), s.atkMs).putInt(k("dec"), s.decMs).putInt(k("sus"), s.susPct).putInt(k("rel"), s.relMs)
             .putInt(k("sync"), s.sync).putInt(k("pan"), s.panPct)
             .putInt(k("semi"), s.semi).putInt(k("cents"), s.cents).putBoolean(k("follow"), s.follow)
@@ -185,6 +189,33 @@ class LoopBank(private val ctx: Context) {
         }
     }
 
+    /** CALER (0.55): every loop follows the tempo; set by the activity (Réglages: the loops panel's header) */
+    var caler = false
+
+    /**
+     * CALER on: every loaded loop follows the tempo; what each one did before is given back as a bit mask (to turn
+     * CALER off with). Off: [before]'s loops follow again, the others no more.
+     */
+    fun setCaler(on: Boolean, before: Int): Int {
+        caler = on
+        var was = 0
+        for (i in slots.indices) {
+            val s = slots[i]
+            if (s.follow) was = was or (1 shl i)
+            val f = if (on) true else (before shr i) and 1 == 1
+            if (s.follow != f) { s.follow = f; if (s.uri != null) apply(i) else save(i) }
+        }
+        return was
+    }
+
+    /** its fit to the tempo, when it follows it: ("≈64 ×1,9", sounds fine) */
+    fun badge(i: Int): Pair<String, Boolean>? {
+        val s = slots[i]
+        if (!s.follow || tempo <= 0f || s.uri == null) return null
+        val f = factor(i)
+        return Pair("≈%.0f".format(java.util.Locale.ROOT, origin(i)) + " ×" + "%.1f".format(java.util.Locale.ROOT, f).replace('.', ','), LoopTempo.good(f))
+    }
+
     /** the row's tag: "+3 · ≈128", "calcul…" while it is being made */
     fun tag(i: Int): String = if (Native.loopRendering(i)) tr("calcul…", "working…") else slots[i].let { LoopTempo.tag(it.semi, it.cents, it.follow, tempo) }
 
@@ -219,6 +250,7 @@ class LoopBank(private val ctx: Context) {
                 ui.post {
                     s.uri = uri.toString(); s.name = name; s.seconds = sec; s.wave = wave; s.missing = false
                     s.from = from.toFloat() / w.rate; s.to = s.from + sec; s.fileSec = w.seconds.toFloat()
+                    if (caler && !quiet) s.follow = true          // (CALER: a new sound follows the tempo too)
                     apply(i)
                 }
                 if (!quiet && w.seconds - fromSec > 30.05 && toSec <= fromSec) tr("coupé à 30 s", "cut at 30 s") else ""
@@ -248,6 +280,7 @@ class LoopBank(private val ctx: Context) {
                 if (sec >= 0f) {
                     s.uri = uri.toString(); s.name = name; s.seconds = sec; s.wave = wave; s.missing = false
                     s.from = a.toFloat() / rate; s.to = b.toFloat() / rate; s.fileSec = fileSec
+                    if (caler) s.follow = true
                     apply(i)
                     done("")
                 } else { onChange?.invoke(); done(tr("Boucle ${i + 1} : passage refusé", "Loop ${i + 1}: passage refused")) }
@@ -260,7 +293,7 @@ class LoopBank(private val ctx: Context) {
         val s = slots[i]
         return org.json.JSONObject().put("name", s.name).put("label", s.label).put("seconds", s.seconds.toDouble())
             .put("dir", s.dir).put("once", s.once).put("quant", s.quant).put("stop", s.stop).put("vol", s.volPct)
-            .put("trig", s.trig).put("note", s.note).put("lvl", s.levelDb).put("after", s.after).put("aMin", s.afterMin).put("aMax", s.afterMax)
+            .put("trig", s.trig).put("note", s.note).put("lvl", s.levelDb).put("after", s.after).put("aMin2", s.afterMin).put("aMax2", s.afterMax)
             .put("atk", s.atkMs).put("dec", s.decMs).put("sus", s.susPct).put("rel", s.relMs)
             .put("sync", s.sync).put("pan", s.panPct)
             .put("semi", s.semi).put("cents", s.cents).put("follow", s.follow).put("oBars", s.originBars).put("oBpm", s.originBpm.toDouble())
@@ -276,7 +309,7 @@ class LoopBank(private val ctx: Context) {
         s.stop = o.optInt("stop", 1); s.volPct = o.optInt("vol", 100); s.label = o.optString("label", "")
         s.trig = o.optInt("trig", 0).coerceIn(0, 6); s.after = o.optInt("after", (i + 3) % 4)
         s.note = o.optInt("note", -1); s.levelDb = o.optInt("lvl", -30)
-        s.afterMin = o.optInt("aMin", 1); s.afterMax = o.optInt("aMax", 1)
+        s.afterMin = o.optInt("aMin2", 2 * o.optInt("aMin", 1)); s.afterMax = o.optInt("aMax2", 2 * o.optInt("aMax", 1))
         s.atkMs = o.optInt("atk", 2); s.decMs = o.optInt("dec", 0); s.susPct = o.optInt("sus", 100); s.relMs = o.optInt("rel", 5)
         s.sync = o.optInt("sync", 0).coerceIn(0, 2); s.panPct = o.optInt("pan", 0).coerceIn(-100, 100)
         s.semi = o.optInt("semi", 0).coerceIn(-12, 12); s.cents = o.optInt("cents", 0).coerceIn(-50, 50)
@@ -353,7 +386,7 @@ class LoopBank(private val ctx: Context) {
             1 -> tr("TOUCHER", "TOUCH")
             2 -> "NOTE " + if (s.note < 0) tr("TOUTES", "ANY") else PanelView.noteName(s.note)
             3 -> "START FM-1"
-            4 -> tr("APRÈS B", "AFTER L") + (s.after + 1) + if (s.afterMax > 1 || s.afterMin > 1) " · " + (if (s.afterMin == s.afterMax) "${s.afterMin}×" else "${s.afterMin}-${s.afterMax}×") else ""
+            4 -> tr("APRÈS B", "AFTER L") + (s.after + 1) + if (s.afterMax > 2 || s.afterMin > 2 || s.afterMin % 2 == 1) " · " + (if (s.afterMin == s.afterMax) "${halves(s.afterMin)}×" else "${halves(s.afterMin)}-${halves(s.afterMax)}×") else ""
             6 -> tr("AVEC B", "WITH L") + (s.after + 1)
             else -> tr("SEUIL ", "LEVEL ") + s.levelDb + " dB"
         }

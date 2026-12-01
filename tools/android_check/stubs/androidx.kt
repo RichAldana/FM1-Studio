@@ -7,3 +7,8 @@ package androidx.activity.result
 
 fun interface ActivityResultCallback<O> { fun onActivityResult(result: O) }
 abstract class ActivityResultLauncher<I> { abstract fun launch(input: I) }
+
+class ActivityResult(val resultCode: Int, val data: android.content.Intent?)
+class IntentSenderRequest private constructor() {
+    class Builder(sender: android.content.IntentSender) { fun build(): IntentSenderRequest = IntentSenderRequest() }
+}

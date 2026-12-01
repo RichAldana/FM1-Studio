@@ -13,6 +13,8 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import kotlin.math.abs
 
+/** the dots under a page, apart (dp): a finger can pick one */
+private const val DOT_GAP = 26f
 private val AMBER = 0xFFF29B38.toInt()
 private val INK = 0xFFD9D6CE.toInt()
 private val DIM = 0xFF8E8C87.toInt()
@@ -69,11 +71,16 @@ class SwipeZone(ctx: Context, private val pages: List<View>, private val names: 
     private var drag = 0f
     private var anim: ValueAnimator? = null
     private var nameShownAt = 0L
+    /** how a page is changed (0.56, Ma session › Panneaux): a finger from the edge (as always), two fingers anywhere, a touch on a dot */
+    var oneFinger = true
+    var twoFingers = false
+    var dotsTap = true
+    private var two = false
     private val dots = object : View(ctx) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(c: Canvas) {
             val n = pages.size
-            val gap = 14f * d
+            val gap = DOT_GAP * d
             val x = width / 2f - (n - 1) * gap / 2f
             for (i in 0 until n) {
                 p.color = if (i == index) AMBER else 0xFF5A5C62.toInt()
@@ -85,7 +92,19 @@ class SwipeZone(ctx: Context, private val pages: List<View>, private val names: 
                 postInvalidateDelayed(300)
             }
         }
-    }.apply { setOnClickListener { show((index + 1) % pages.size, true) } }
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) return true
+            if (e.actionMasked != MotionEvent.ACTION_UP) return true
+            val n = pages.size
+            if (!dotsTap) { show((index + 1) % n, true); return true }
+            // (the dot touched: the nearest one, when the finger is within half a gap of it)
+            val gap = DOT_GAP * d
+            val x0 = width / 2f - (n - 1) * gap / 2f
+            val k = Math.round((e.x - x0) / gap)
+            if (k in 0 until n && Math.abs(e.x - (x0 + k * gap)) <= gap * 0.6f) show(k, k > index)
+            return true
+        }
+    }
 
     init {
         pages.forEach { addView(it) }
@@ -145,15 +164,28 @@ class SwipeZone(ctx: Context, private val pages: List<View>, private val names: 
         dots.layout(0, h - stripH, w, h)
     }
 
+    /** the middle of the fingers on the screen, sideways */
+    private fun fx(e: MotionEvent): Float { var s = 0f; for (i in 0 until e.pointerCount) s += e.getX(i); return s / e.pointerCount }
+    private fun fy(e: MotionEvent): Float { var s = 0f; for (i in 0 until e.pointerCount) s += e.getY(i); return s / e.pointerCount }
+
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                x0 = e.x; y0 = e.y; dragging = false
-                fromEdge = e.y < height - stripH && (e.x < edge || e.x > width - edge)
+                x0 = e.x; y0 = e.y; dragging = false; two = false
+                fromEdge = oneFinger && e.y < height - stripH && (e.x < edge || e.x > width - edge)
             }
-            MotionEvent.ACTION_MOVE -> if (fromEdge && !dragging && e.pointerCount == 1) {
-                val dx = e.x - x0
-                if (abs(dx) > slop * 1.5f && abs(dx) > 1.5f * abs(e.y - y0)) { dragging = true; return true }
+            MotionEvent.ACTION_POINTER_DOWN -> if (twoFingers && !dragging && e.pointerCount == 2 && e.y < height - stripH) {
+                two = true; fromEdge = false; x0 = fx(e); y0 = fy(e)
+            } else if (!dragging) two = false
+            MotionEvent.ACTION_MOVE -> {
+                if (fromEdge && !dragging && e.pointerCount == 1) {
+                    val dx = e.x - x0
+                    if (abs(dx) > slop * 1.5f && abs(dx) > 1.5f * abs(e.y - y0)) { dragging = true; return true }
+                } else if (two && !dragging && e.pointerCount == 2) {
+                    // (two fingers going the same way sideways: not two fingers playing)
+                    val dx = fx(e) - x0
+                    if (abs(dx) > slop * 2f && abs(dx) > 2f * abs(fy(e) - y0)) { dragging = true; return true }
+                }
             }
         }
         return false
@@ -162,7 +194,12 @@ class SwipeZone(ctx: Context, private val pages: List<View>, private val names: 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!dragging) {
             // (no page took the touch: it comes here straight, not through onInterceptTouchEvent)
-            if (e.actionMasked != MotionEvent.ACTION_MOVE || !fromEdge) return fromEdge
+            if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && twoFingers && e.pointerCount == 2 && e.y < height - stripH) { two = true; fromEdge = false; x0 = fx(e); y0 = fy(e); return true }
+            if (e.actionMasked == MotionEvent.ACTION_MOVE && two && e.pointerCount == 2) {
+                val dx = fx(e) - x0
+                if (abs(dx) > slop * 2f && abs(dx) > 2f * abs(fy(e) - y0)) dragging = true else return true
+            } else
+            if (e.actionMasked != MotionEvent.ACTION_MOVE || !fromEdge) return fromEdge || two
             val dx = e.x - x0
             if (abs(dx) > slop * 1.5f && abs(dx) > 1.5f * abs(e.y - y0)) dragging = true else return true
         }
@@ -171,7 +208,7 @@ class SwipeZone(ctx: Context, private val pages: List<View>, private val names: 
         val prev = (index - 1 + pages.size) % pages.size
         when (e.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
-                drag = e.x - x0
+                drag = if (two) fx(e) - x0 else e.x - x0
                 // a swipe to the right brings the page on the left in; to the left, the one on the right
                 val other = if (drag > 0) prev else next
                 for ((k, v) in pages.withIndex()) if (k != index && k != other) v.visibility = View.INVISIBLE
@@ -179,9 +216,10 @@ class SwipeZone(ctx: Context, private val pages: List<View>, private val names: 
                 pages[other].visibility = View.VISIBLE
                 pages[other].translationX = if (drag > 0) drag - w else drag + w
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                dragging = false
-                if (abs(drag) > w * 0.22f && e.actionMasked == MotionEvent.ACTION_UP) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
+                if (e.actionMasked == MotionEvent.ACTION_POINTER_UP && !two) return true   // (a finger of a two-finger slide leaving ends it)
+                dragging = false; two = false
+                if (abs(drag) > w * 0.22f && e.actionMasked != MotionEvent.ACTION_CANCEL) {
                     val other = if (drag > 0) prev else next
                     val fromRight = drag < 0
                     val old = index

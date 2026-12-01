@@ -103,7 +103,15 @@ class MotionView(ctx: Context) : View(ctx) {
                     Motion.READY -> Triple(0xFF1A1F1B.toInt(), 0xFF3E7A46.toInt(), 0xFF9FD8A6.toInt())
                     else -> Triple(0xFF0E0F11.toInt(), if (Motion.tracks[t].target == k) 0xFF8E8C87.toInt() else 0xFF34363B.toInt(), dim)
                 }
-                p.style = Paint.Style.FILL; p.color = fill; c.drawRoundRect(cell, 7f * d, 7f * d, p)
+                p.style = Paint.Style.FILL
+                if (st == Motion.PLAYING || st == Motion.RECORDING || st == Motion.NEXT || st == Motion.ARMED) {   // 0.60.0: a halo round a live cell
+                    p.color = (edge and 0x00FFFFFF) or 0x33000000
+                    r.set(cell.left - 2.5f * d, cell.top - 2.5f * d, cell.right + 2.5f * d, cell.bottom + 2.5f * d)
+                    c.drawRoundRect(r, 9f * d, 9f * d, p)
+                }
+                p.color = fill; c.drawRoundRect(cell, 7f * d, 7f * d, p)
+                p.color = if (st == Motion.PLAYING || st == Motion.RECORDING) 0x59FFFFFF else 0x14FFFFFF      // the light on its top edge
+                c.drawRoundRect(RectF(cell.left + 3f * d, cell.top + 1.5f * d, cell.right - 3f * d, cell.top + 2.7f * d), 1f * d, 1f * d, p)
                 p.style = Paint.Style.STROKE; p.strokeWidth = 1.4f * d; p.color = edge; c.drawRoundRect(cell, 7f * d, 7f * d, p)
                 // its gesture, small
                 val cv = Motion.curve(t, k, 16)

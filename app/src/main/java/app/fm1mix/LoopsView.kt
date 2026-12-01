@@ -14,11 +14,15 @@ import android.view.View
  *  - its button, by colour: black empty (a tap: choose a file), dark with a green edge loaded and stopped, red armed
  *    (waiting for its start), green playing; a tap plays, arms, disarms or stops it;
  *  - its name and length, its wave with where it plays;
- *  - how it plays: → forward, ← backward, ↔ ping-pong, ✦ random slices / glitch (a tap each: the next); ↻ over and over (a loop) or 1× once: a tap each;
+ *  - how it plays (0.55, one chip each): its direction (→ forward, ← backward, ↔ ping-pong, RND random slices, GLT
+ *    glitch: a tap, the next), its repeat (↻ over and over, dim; 1× once, amber: a tap, the other), its transposition
+ *    ♯ (held: a knob floats beside the finger, a step a semitone, each step at once; the value stays on release);
  *  - its button shows its number, or the name given it in its settings (an option);
  *  - its clock step (it starts on the next beat, bar, 2 or 4 bars): a tap, the next one;
  *  - a tap on its name or wave: its settings.
- * Above: the tempo (the FM-1's MIDI clock, else TAP's: a tap is a TAP) and STOP (everything, at once).
+ * Above: the tempo (the FM-1's MIDI clock, else TAP's: a tap is a TAP), CALER (0.55: every loop follows the tempo,
+ * each one's fit shown by a badge on its name line: green fine, amber stretched too far: a tap on it, ×2 / ÷2) and
+ * STOP (everything, at once).
  */
 class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
     /** a tap on an empty slot's button or name: choose a file */
@@ -31,6 +35,16 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
     var appClock = false
     var onTransport: (() -> Unit)? = null
     private var appRunning = false
+    /** CALER (the loops fitted to the tempo): on, and a tap on it; a tap on a slot's amber badge (×2 / ÷2) */
+    var caler = false
+    var onCaler: (() -> Unit)? = null
+    var onBadge: ((Int) -> Unit)? = null
+    /** the transposition knob: the slot held (-1 none) */
+    private var knobSlot = -1
+    private val knob = FloatKnob(ctx.resources.displayMetrics.density).apply {
+        labels = (-12..12).map { if (it > 0) "+$it" else if (it < 0) "−${-it}" else "±0" }
+        title = tr("demi-tons", "semitones")
+    }
 
     private val info = FloatArray(16)
     private val tempo = FloatArray(3)
@@ -40,7 +54,7 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
     private val cond = Typeface.create("sans-serif-condensed", Typeface.BOLD)
     private val dash = DashPathEffect(floatArrayOf(6f * d, 4f * d), 0f)
     /** what a touch takes: its place, whether it acts as the finger lands (the slots' buttons: on time) or lifts */
-    private class Hit(val rect: RectF, val onDown: Boolean, val onLong: (() -> Unit)?, val f: () -> Unit)
+    private class Hit(val rect: RectF, val onDown: Boolean, val onLong: (() -> Unit)?, val knob: Int, val f: () -> Unit)
     private val hits = mutableListOf<Hit>()
     private var downAt: Hit? = null
 
@@ -61,7 +75,7 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
         invalidate()
     }
 
-    private fun hit(rect: RectF, onDown: Boolean = false, onLong: (() -> Unit)? = null, f: () -> Unit) { hits.add(Hit(RectF(rect), onDown, onLong, f)) }
+    private fun hit(rect: RectF, onDown: Boolean = false, onLong: (() -> Unit)? = null, knob: Int = -1, f: () -> Unit) { hits.add(Hit(RectF(rect), onDown, onLong, knob, f)) }
 
     /** a long press on a loop's number (0.41): its start: the trigger sheet */
     var onTrigger: ((Int) -> Unit)? = null
@@ -87,9 +101,17 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
         p.style = Paint.Style.FILL; p.color = 0xFFF3A39E.toInt()
         c.drawText("STOP", r.centerX(), r.centerY() + 4.5f * d, p)
         hit(r) { Native.loopStopAll(); update() }
+        // CALER: amber edge when on (filled), a tap turns it on or off
+        val calW = p.measureText(tr("CALER", "FIT")) + 22f * d
+        r.set(r.left - 8f * d - calW, r.top, r.left - 8f * d, r.bottom)
+        p.style = if (caler) Paint.Style.FILL else Paint.Style.STROKE; p.strokeWidth = 1.5f * d; p.color = amber
+        c.drawRoundRect(r, 8f * d, 8f * d, p)
+        p.style = Paint.Style.FILL; p.color = if (caler) 0xFF1E1F22.toInt() else 0xFFF7C489.toInt()
+        c.drawText(tr("CALER", "FIT"), r.centerX(), r.centerY() + 4.5f * d, p)
+        hit(r) { onCaler?.invoke(); invalidate() }
         val midi = tempo[2] > 0.5f
         val who = when { tempo[2] > 1.5f -> tr("ÉMULÉ", "EMULATED"); midi -> "FM-1"; else -> "TAP" }
-        val tTxt = "%.0f BPM · %s".format(tempo[0], who)
+        val tTxt = if (w < 380f * d) "%.0f · %s".format(tempo[0], who) else "%.0f BPM · %s".format(tempo[0], who)
         val tW = p.measureText(tTxt) + 30f * d
         r.set(r.left - 8f * d - tW, r.top, r.left - 8f * d, r.bottom)
         p.color = 0xFF1B1C1F.toInt(); c.drawRoundRect(r, 8f * d, 8f * d, p)
@@ -123,6 +145,11 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
         val gap = 7f * d
         val lh = (h - top - pad - 3 * gap) / 4f
         for (i in 0 until 4) drawLane(c, i, pad, top + i * (lh + gap), w - pad, lh)
+        // the transposition knob, over everything, beside the finger
+        if (knobSlot >= 0) {
+            p.color = 0x99101113.toInt(); c.drawRect(0f, 0f, w, h, p)
+            knob.draw(c)
+        }
     }
 
     private fun drawLane(c: Canvas, i: Int, x0: Float, y0: Float, x1: Float, lh: Float) {
@@ -178,7 +205,7 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
             else -> s.name
         }
         p.textSize = 11f * d; p.typeface = Typeface.DEFAULT
-        val len = if (!empty && s.seconds > 0f) ("%.1f s".format(s.seconds) + bank.tag(i).let { if (it.isEmpty()) "" else " · $it" }) else ""
+        val len = if (!empty && s.seconds > 0f) "%.1f s".format(s.seconds) + (if (Native.loopRendering(i)) tr(" · calcul…", " · working…") else "") else ""
         // the passage button: [ ] at the right of the name row, for a slot that has a file
         var lenRight = rx
         if (!empty && s.uri != null && !s.busy) {
@@ -197,6 +224,19 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
             hit(RectF(pb.left - 4f * d, pb.top - 4f * d, pb.right + 2f * d, pb.bottom + 4f * d)) { onPassage?.invoke(i) }
             lenRight = pb.left - 6f * d
         }
+        // its fit to the tempo (it follows it): ≈120 ×1,0, green when it sounds fine, amber stretched too far (a tap: ×2 / ÷2)
+        val badge = if (!empty) bank.badge(i) else null
+        if (badge != null) {
+            p.textSize = 11f * d; p.typeface = Typeface.DEFAULT_BOLD
+            val bw2 = p.measureText(badge.first) + 12f * d
+            val br = RectF(lenRight - bw2, nameY - 13f * d, lenRight, nameY + 4f * d)
+            p.color = if (badge.second) 0xFF1D3321.toInt() else 0xFF3B2A14.toInt(); c.drawRoundRect(br, 6f * d, 6f * d, p)
+            p.color = if (badge.second) green else amber; p.textAlign = Paint.Align.CENTER
+            c.drawText(badge.first, br.centerX(), nameY, p)
+            if (!badge.second) hit(RectF(br.left - 4f * d, br.top - 6f * d, br.right + 4f * d, br.bottom + 6f * d)) { onBadge?.invoke(i) }
+            lenRight = br.left - 5f * d
+            p.typeface = Typeface.DEFAULT
+        }
         val lenW = p.measureText(len) + (rx - lenRight)
         p.color = dim; p.textAlign = Paint.Align.RIGHT; c.drawText(len, lenRight, nameY, p)
         p.textAlign = Paint.Align.LEFT; p.textSize = 15f * d; p.typeface = cond
@@ -206,19 +246,33 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
         val ch = 22f * d
         val cy = y0 + lh - inset - ch
         var x = lx
-        val special = when (s.dir) { 3 -> "RND"; 4 -> "GLT"; else -> "✦" }       // random slices, glitch: a tap, the next
-        val modes = listOf("→" to (s.dir == 0), "←" to (s.dir == 1), "↔" to (s.dir == 2), special to (s.dir >= 3), "↻" to !s.once, "1×" to s.once)
+        // its direction (a tap: the next), its repeat (a tap: the other), its transposition (held: the knob)
         p.textSize = 12.5f * d; p.typeface = Typeface.DEFAULT_BOLD; p.textAlign = Paint.Align.CENTER
-        for ((k, m) in modes.withIndex()) {
-            val mw = maxOf(28f * d, p.measureText(m.first) + 14f * d)
+        fun chip(label: String, on: Boolean, dashed: Boolean = false): RectF {
+            val mw = maxOf(30f * d, p.measureText(label) + 16f * d)
             r.set(x, cy, x + mw, cy + ch)
-            p.color = if (m.second && !empty) amber else 0xFF2A2B30.toInt()
-            c.drawRoundRect(r, 6f * d, 6f * d, p)
-            p.color = if (m.second && !empty) 0xFF1E1F22.toInt() else 0xFFB8B5AE.toInt()
-            c.drawText(m.first, r.centerX(), r.centerY() + 4.5f * d, p)
-            if (!empty) hit(RectF(r.left, r.top - 6f * d, r.right, r.bottom + 4f * d)) { mode(i, k) }
-            x += mw + if (k == 3) 9f * d else 4f * d       // (a gap between the direction and the repeat)
+            if (dashed && !on) {
+                p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.pathEffect = dash; p.color = 0xFF5A5C62.toInt()
+                c.drawRoundRect(r, 6f * d, 6f * d, p); p.pathEffect = null; p.style = Paint.Style.FILL
+            } else {
+                p.color = if (on && !empty) 0xFF4A3620.toInt() else 0xFF2A2B30.toInt()
+                c.drawRoundRect(r, 6f * d, 6f * d, p)
+                if (on && !empty) { p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = amber; c.drawRoundRect(r, 6f * d, 6f * d, p); p.style = Paint.Style.FILL }
+            }
+            p.color = if (on && !empty) 0xFFF7C489.toInt() else 0xFFB8B5AE.toInt()
+            c.drawText(label, r.centerX(), r.centerY() + 4.5f * d, p)
+            val got = RectF(r)
+            x = r.right + 5f * d
+            return got
         }
+        val dirTxt = when (s.dir) { 1 -> "←"; 2 -> "↔"; 3 -> "RND"; 4 -> "GLT"; else -> "→" }
+        val dr = chip(dirTxt, false)
+        if (!empty) hit(RectF(dr.left, dr.top - 6f * d, dr.right, dr.bottom + 4f * d)) { mode(i, 0) }
+        val rr = chip(if (s.once) "1×" else "↻", s.once)
+        if (!empty) hit(RectF(rr.left, rr.top - 6f * d, rr.right, rr.bottom + 4f * d)) { mode(i, 1) }
+        val semTxt = "♯ " + when { s.semi > 0 -> "+${s.semi}"; s.semi < 0 -> "−${-s.semi}"; else -> "±0" }
+        val tr2 = chip(semTxt, s.semi != 0, dashed = true)
+        if (!empty && !s.busy) hit(RectF(tr2.left - 2f * d, tr2.top - 6f * d, tr2.right + 2f * d, tr2.bottom + 4f * d), knob = i) {}
         // the red cross after the modes: empties the slot at once (no question: one tap, as asked)
         val delW = 28f * d
         val delR = RectF(x, cy, x + delW, cy + ch)
@@ -278,10 +332,10 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
 
     private data class Quad(val a: Int, val b: Int, val c: Int, val d: String)
 
-    /** → ← ↔ pick the direction; ↻ plays it round and round (a loop), 1× once */
+    /** 0: the next direction (→ ← ↔ RND GLT); 1: round and round (↻) or once (1×) */
     private fun mode(i: Int, k: Int) {
         val s = bank.slots[i]
-        when (k) { 3 -> s.dir = when (s.dir) { 3 -> 4; 4 -> 0; else -> 3 }; 4 -> s.once = false; 5 -> s.once = true; else -> s.dir = k }
+        if (k == 0) s.dir = (s.dir + 1) % 5 else s.once = !s.once
         bank.apply(i)
         invalidate()
     }
@@ -298,19 +352,51 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
             MotionEvent.ACTION_DOWN -> {
                 // (the first that holds the point: the chips are listed before the lane's body)
                 val h = hits.firstOrNull { it.rect.contains(e.x, e.y) }
+                if (h != null && h.knob >= 0) {
+                    // ♯ held: the knob beside the finger (on its left: the hand does not hide it), its neighbours made ahead
+                    knobSlot = h.knob
+                    val sem = bank.slots[knobSlot].semi
+                    knob.show(e.x, e.y, sem + 12, false, width.toFloat(), height.toFloat())
+                    Native.loopPrerender(knobSlot, LoopTempo.semis(sem, bank.slots[knobSlot].cents), 3)
+                    performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    downAt = null
+                    invalidate()
+                    return true
+                }
                 longFired = false
                 if (h != null && h.onDown) { performClick(); h.f(); downAt = null } else downAt = h
                 if (h?.onLong != null) postDelayed(longPress, 500)
                 return true
             }
-            MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_UP -> if (knobSlot >= 0) {
+                // let go: the value stays (kept with the slot's settings), the knob goes
+                val i = knobSlot
+                knobSlot = -1; knob.hide()
+                bank.slots[i].semi = knob.index - 12
+                bank.apply(i)
+                invalidate()
+            } else {
                 removeCallbacks(longPress)
                 val h = hits.firstOrNull { it.rect.contains(e.x, e.y) }
                 if (!longFired && h != null && h.rect == downAt?.rect) { performClick(); h.f() }   // (redrawn meanwhile: the same place)
                 downAt = null; longFired = false
             }
-            MotionEvent.ACTION_MOVE -> if (downAt?.onLong != null && !downAt!!.rect.contains(e.x, e.y)) removeCallbacks(longPress)
-            MotionEvent.ACTION_CANCEL -> { removeCallbacks(longPress); downAt = null }
+            MotionEvent.ACTION_MOVE -> if (knobSlot >= 0) {
+                if (knob.move(e.y)) {
+                    // a step: heard at once (made ahead), felt, and its neighbours made in turn
+                    val s = bank.slots[knobSlot]
+                    val sem = knob.index - 12
+                    Native.loopRender(knobSlot, bank.factor(knobSlot), LoopTempo.semis(sem, s.cents))
+                    Native.loopPrerender(knobSlot, LoopTempo.semis(sem, s.cents), 3)
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    invalidate()
+                }
+            } else if (downAt?.onLong != null && !downAt!!.rect.contains(e.x, e.y)) removeCallbacks(longPress)
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPress); downAt = null
+                if (knobSlot >= 0) { val i = knobSlot; knobSlot = -1; knob.hide(); bank.slots[i].semi = knob.index - 12; bank.apply(i); invalidate() }
+            }
         }
         return true
     }

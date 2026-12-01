@@ -69,18 +69,19 @@ class FadersView(ctx: Context) : View(ctx) {
             p.textSize = 11f * d
             // the groove, and what is filled
             val top = trackTop(); val bot = trackBottom()
-            r.set(cx - 3f * d, top, cx + 3f * d, bot)
-            p.color = 0xFF1C1D21.toInt(); c.drawRoundRect(r, 3f * d, 3f * d, p)
+            r.set(cx - 4f * d, top, cx + 4f * d, bot)
+            p.color = 0xFF121316.toInt(); c.drawRoundRect(r, 3f * d, 3f * d, p)
             val y = bot - (bot - top) * f.value / 127f
-            r.set(cx - 3f * d, y, cx + 3f * d, bot)
-            p.color = if (f.assigned) amber else 0xFF55575C.toInt(); c.drawRoundRect(r, 3f * d, 3f * d, p)
+            Look.ledColumn(c, p, cx, top + 2f * d, bot - 2f * d, 4.4f * d, 28, (bot - y) / (bot - top),
+                if (f.assigned) amber else 0xFF55575C.toInt(), 0xFF26272B.toInt(),
+                hot = if (f.assigned) 0xFFE5534B.toInt() else 0, hotFrom = 0.85f)
+            Look.graduation(c, p, cx + 7f * d, top, bot, 10, d)
             // the origin's tick
             val oy = bot - (bot - top) * f.origin / 127f
-            p.color = 0xFF8E8C87.toInt(); c.drawRect(cx - 9f * d, oy - 0.8f * d, cx - 5f * d, oy + 0.8f * d, p)
+            p.style = Paint.Style.FILL
+            p.color = 0xFF8E8C87.toInt(); c.drawRect(cx - 14f * d, oy - 0.8f * d, cx - 8f * d, oy + 0.8f * d, p)
             // the cap
-            r.set(cx - 15f * d, y - 9f * d, cx + 15f * d, y + 9f * d)
-            p.color = if (i == active && !held) 0xFFE9E6DE.toInt() else 0xFFC9C6BE.toInt(); c.drawRoundRect(r, 5f * d, 5f * d, p)
-            p.color = 0xFF2B2D31.toInt(); c.drawRect(cx - 12f * d, y - 0.8f * d, cx + 12f * d, y + 0.8f * d, p)
+            Look.cap(c, p, cx, y, 30f * d, 18f * d, d, if (i == active && !held) amber else 0)
             // the value and the channel
             p.typeface = Typeface.DEFAULT; p.textSize = 10f * d; p.color = 0xFF9A978F.toInt()
             c.drawText(if (f.assigned) "${f.value} · ${f.ch}" else tr("tiens 1,5 s", "hold 1.5 s"), cx, height - 6f * d, p)

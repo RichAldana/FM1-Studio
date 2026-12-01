@@ -113,10 +113,22 @@ object Native {
     external fun usbStop()
     /** out = [samples, packets, bad packets, errno that stopped it, 1 while reading] */
     external fun usbStats(out: LongArray)
+    // the second plugged FM-1 (beta, multi-sources step 1c): its own reader and queue, beside the first's
+    external fun usbStart2(fd: Int, raw: ByteArray): String
+    external fun usbStop2()
+    external fun usbStats2(out: LongArray)
+    /** its level in the FM-1's strip, 0..2 (until it has its own strip) */
+    external fun ext2Gain(g: Float)
+    /** out = [dry queues, queue trimmed, queued ms, learned ms] */
+    external fun ext2Info(out: FloatArray)
 
     // recording to WAV (native/src/recorder.rs, Recorder.kt)
     /** Record into [fdA] (the mix, or the emulated FM-1 when [fdB] >= 0) and [fdB] (the real FM-1). "" or an error. */
     external fun recTrigger(mode: Int)
+    /** the microphone for the recorder (native/src/mic.rs): what MicIn read; the recorder takes from it or not; its peak */
+    external fun micPush(pcm: ShortArray, len: Int, channels: Int)
+    external fun micOn(on: Boolean)
+    external fun micPeak(): Float
     external fun recStart(fds: IntArray, sources: IntArray, bits: Int, rate: Int, channels: Int, arm: Int, bars: Int): String
     /** "" or an error */
     external fun recStop(): String
@@ -169,6 +181,10 @@ object Native {
     external fun loopRender(slot: Int, factor: Double, semis: Double)
     /** a render is being made for the slot */
     external fun loopRendering(slot: Int): Boolean
+    /** the transposition knob: the renders [span] semitones around [semis] made ahead (each step then instant) */
+    external fun loopPrerender(slot: Int, semis: Double, span: Int)
+    /** the leading clock gone quiet: the app keeps its tempo (true) or goes back to its own */
+    external fun holdTempo(on: Boolean)
     external fun loopStopAll()
     /** Réglages › Mon interface: the pad's effects and the loop player may play or not (off: no cost at all) */
     external fun fxAllow(on: Boolean)
