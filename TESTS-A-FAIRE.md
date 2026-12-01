@@ -736,3 +736,25 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 ## 0.61.0 — mesures du cœur 1 et du cœur du téléphone
 - [ ] `0.61.0` **[téléphone]** Shrub allumé, Réglages › Machine › Mesurer 10 s, à 240 MHz puis à 120 MHz : copier le rapport. Y lire « Cœur 1 du FM-1 émulé » (la part du second cœur) et « L'émulateur tourne sur » (le ou les cœurs du téléphone, avec leur vitesse). Dire si l'émulateur reste sur le cœur à 2914 MHz.
 - [ ] `0.61.0` **[téléphone]** La mesure ne change rien au son (pas de craquement nouveau).
+
+## 0.62.0
+- [ ] `0.62.0` **[téléphone]** Clavier : toutes les touches blanches crème, une touche appuyée devient ambre (pas la voisine) ; notes C4/C5 lisibles.
+- [ ] `0.62.0` **[téléphone]** Boucles : pastilles → ← ↔ séparées, ✦ (RND puis GLT puis retour) bien visible, ↻/1×, ♯, ✕ ; le déclencheur reste lisible (au pire « MESURE »), rien ne déborde.
+- [ ] `0.62.0` **[téléphone]** Faders : capuchon bien opaque.
+
+## 0.62.1
+- [ ] `0.62.1` **[téléphone]** Mixeur EQ : plus de potards ni de crans qui se chevauchent ; rainure et LED des faders comme sur la page Faders.
+
+## 0.62.2
+- [ ] `0.62.2` **[téléphone]** Retour (geste ou bouton) dans Ma session › Ordre des panneaux : revient à la page précédente ; sur la première page du menu, ferme le menu.
+- [ ] `0.62.2` **[téléphone]** Mixeur : la tranche radio n'a plus de potards ; volume, vumètre, marche/arrêt marchent ; pas de ligne EQ radio dans les réglages.
+
+## 0.62.3
+- [ ] `0.62.3` **[téléphone]** Passage : trois potards GRAVES/MÉDIUMS/AIGUS (glisser, double appui = à plat) ; on entend l'effet sur la boucle ; les poignées restent faciles à tirer avec leur hauteur réduite ; rien ne déborde sur un petit écran.
+- [ ] `0.62.3` **[téléphone]** Pop-ups : la fenêtre de surmenage (CPU) et les autres questions ont la carte sombre arrondie, texte lisible, boutons ambre ; vérifier aussi les listes à choix et les champs de saisie.
+- [ ] `0.62.3` **[téléphone]** Enregistreur : pastilles Découpeur / Fichiers (à gauche, l'une sur l'autre) et Découper › (après une prise) ; touches comme avant ; pas de chevauchement avec le bouton rouge ni la ligne d'info.
+
+## 0.63.0
+- Tourner KNOB1–4, SELECT, PRST, ALGO, MASTER : les crans s'allument un peu puis s'éteignent ; le point/aiguille suit.
+- Les trois potards infinis ont la même teinte sombre que les autres (pas de gris clair).
+- Boutons : contour ambre + diode centrée en haut quand allumés ; libellés centrés.

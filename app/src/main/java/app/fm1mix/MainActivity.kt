@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.61.0"
+const val APP_VERSION = "0.63.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -1310,7 +1310,7 @@ class MainActivity : ComponentActivity() {
         muted[3] = prefs.getBoolean("muteLoop", false)
         muted[4] = prefs.getBoolean("muteRadio", false); radio.mute = muted[4]
         loopPct = prefs.getInt("gLoop", 100)
-        for (i in 3 until 15) eqDb[i] = prefs.getInt("eq$i", 0)
+        for (i in 3 until 15) eqDb[i] = if (i in 12..14) 0 else prefs.getInt("eq$i", 0)
     }
 
     /** the firmware's own saved state (state.rs), one file per firmware */
@@ -2094,6 +2094,8 @@ class MainActivity : ComponentActivity() {
         val same = s.uri == uri.toString()
         val v = PassageView(this, tr("Boucle ${i + 1} · le passage", "Loop ${i + 1} · the passage") + if (s.label.isNotEmpty()) " · ${s.label}" else "", loopBank.displayName(uri))
         v.atk = s.atkMs; v.dec = s.decMs; v.sus = s.susPct; v.rel = s.relMs; v.pan = s.panPct
+        v.eqLo = s.eqLo; v.eqMid = s.eqMid; v.eqHi = s.eqHi
+        v.onEq = { s.eqLo = v.eqLo; s.eqMid = v.eqMid; s.eqHi = v.eqHi; if (s.uri != null) loopBank.applyEq(i) }      // (the loop's own EQ: heard at once)
         val takeSound = { s.atkMs = v.atk; s.decMs = v.dec; s.susPct = v.sus; s.relMs = v.rel; s.panPct = v.pan }
         // (the same file: the loop follows at once, so the sound can be tried on the fly; a new file: kept with OK)
         v.onSound = { if (same && s.uri != null) { takeSound(); loopBank.applySound(i) } }
@@ -3217,7 +3219,8 @@ class MainActivity : ComponentActivity() {
         Native.setMix(balEmuPct / 100f, balExtPct / 100f, if (muted[2]) 0f else masterPct / 100f)
         Native.setLoopBal(balLoopPct / 100f)
         // (strip 3: the loops' strip, the engine's source 3; strip 4: the web radio, its source 8)
-        for (s in 0 until 5) Native.setEq(if (s == 4) 8 else s, eqDb[3 * s].toFloat(), eqDb[3 * s + 1].toFloat(), eqDb[3 * s + 2].toFloat())
+        for (s in 0 until 4) Native.setEq(s, eqDb[3 * s].toFloat(), eqDb[3 * s + 1].toFloat(), eqDb[3 * s + 2].toFloat())
+        Native.setEq(8, 0f, 0f, 0f)                    // (0.62.2: no EQ on the radio any more: the engine's stays flat)
         syncMixer()
     }
 
@@ -3256,10 +3259,6 @@ class MainActivity : ComponentActivity() {
         slider("Balance", balLoopPct, -100, 100, { balName(it) }) { balLoopPct = snap(it); prefs.edit().putInt("balLoop", balLoopPct).apply(); applyMix() }
         nav(tr("EQ des boucles", "Loops' EQ"), eqSummary(3), tr("Sur toutes les boucles ensemble, après l'EQ de chacune", "On all the loops together, after each one's EQ")) {
             sheet?.push(tr("EQ · boucles", "EQ · loops")) { eqPage(3) } }
-        if (ifOn("radio")) {
-            group(tr("Radio web", "Web radio"))
-            nav("EQ", eqSummary(4)) { sheet?.push(tr("EQ · radio", "EQ · radio")) { eqPage(4) } }
-        }
         group(tr("Sortie", "Output"))
         slider("Master", masterPct, 0, 150, { "$it %" }) { masterPct = it; prefs.edit().putInt("master", it).apply(); applyMix() }
         nav("EQ master", eqSummary(2)) { sheet?.push("EQ · master") { eqPage(2) } }
@@ -3629,7 +3628,6 @@ class MainActivity : ComponentActivity() {
             else -> tr("arrêtée", "stopped")
         })
         slider(tr("Volume de la radio", "Radio volume"), prefs.getInt("radioVol", 80), 0, 150, { "$it %" }) { prefs.edit().putInt("radioVol", it).apply(); radio.volume(it); syncMixer() }
-        nav(tr("Égaliseur", "Equalizer"), eqSummary(4)) { sheet?.push(tr("EQ · radio", "EQ · radio")) { eqPage(4) } }
         note(tr("La radio passe dans le mix : tu l'entends avec le reste, et « Contenu » de l'enregistrement peut la prendre seule (« nom - radio »). Formats : MP3 et AAC.",
             "The radio goes into the mix: you hear it with the rest, and the recording's \"Content\" can take it alone (\"name - radio\"). Formats: MP3 and AAC."))
     }

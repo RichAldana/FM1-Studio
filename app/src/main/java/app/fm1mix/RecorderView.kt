@@ -203,39 +203,61 @@ class RecorderView(ctx: Context) : View(ctx) {
             r.set(w / 2f - q, cy - q, w / 2f + q, cy + q)
             c.drawRoundRect(r, 4f * d, 4f * d, p)
         } else c.drawCircle(w / 2f, cy, br * 0.72f, p)
-        // what is recorded, and the way to the slicer
+        // what is recorded, and the way to the slicer: 0.62.3, the buttons as pastilles (the same places, the same taps)
         p.typeface = Typeface.DEFAULT; p.textSize = 12f * d; p.color = 0xFF8E8C87.toInt(); p.textAlign = Paint.Align.LEFT
         p.textAlign = Paint.Align.CENTER; p.textSize = 11f * d
         c.drawText(info, w / 2f, h - 6f * d, p)
         p.textAlign = Paint.Align.LEFT
-        if (hasTake && !recording) {
-            p.textAlign = Paint.Align.RIGHT; p.color = amber; p.textSize = 15f * d
-            val tx = w - 20f * d
-            c.drawText(tr("Découper ›", "Slice ›"), tx, cy + 5f * d, p)
-            slice.set(tx - p.measureText(tr("Découper ›", "Slice ›")) - 12f * d, cy - 24f * d, tx + 12f * d, cy + 24f * d)
+        val ph = 32f * d
+        if (hasTake && !recording) {                       // the take's slicer: the main one, amber
+            p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 14f * d
+            val t = tr("Découper ›", "Slice ›")
+            val pw = p.measureText(t) + 28f * d
+            slice.set(w - 16f * d - pw, cy - ph / 2f, w - 16f * d, cy + ph / 2f)
+            p.style = Paint.Style.FILL; p.color = amber; c.drawRoundRect(slice, ph / 2f, ph / 2f, p)
+            p.color = 0xFF1E1F22.toInt(); p.textAlign = Paint.Align.CENTER
+            c.drawText(t, slice.centerX(), slice.centerY() + 5f * d, p)
         } else slice.setEmpty()
-        // the slicer, always one tap away (its list of recordings): on the left, level with the button
-        if (!recording) {
-            p.textAlign = Paint.Align.LEFT; p.color = 0xFFD9D6CE.toInt(); p.textSize = 15f * d
-            val tx = 20f * d
-            c.drawText("✂ " + tr("Découpeur", "Slicer"), tx, cy + 5f * d, p)
-            slicer.set(tx - 12f * d, cy - 24f * d, tx + p.measureText("✂ " + tr("Découpeur", "Slicer")) + 12f * d, cy + 24f * d)
-        } else slicer.setEmpty()
-        // the audio files' manager, under the slicer: a small folder
-        if (!recording) {
-            val tx = 20f * d
-            val fy = minOf(cy + 36f * d, h - 14f * d)
-            p.style = Paint.Style.STROKE; p.strokeWidth = 1.6f * d; p.color = 0xFFB9B6AE.toInt(); p.strokeJoin = Paint.Join.ROUND
-            val fp = android.graphics.Path()
-            fp.moveTo(tx, fy - 7f * d); fp.lineTo(tx + 7f * d, fy - 7f * d); fp.lineTo(tx + 10f * d, fy - 4f * d)
-            fp.lineTo(tx + 22f * d, fy - 4f * d); fp.lineTo(tx + 22f * d, fy + 9f * d); fp.lineTo(tx, fy + 9f * d); fp.close()
-            c.drawPath(fp, p)
-            p.style = Paint.Style.FILL; p.textAlign = Paint.Align.LEFT; p.textSize = 13f * d
-            val label = tr("Fichiers", "Files")
-            c.drawText(label, tx + 30f * d, fy + 5f * d, p)
-            files.set(tx - 12f * d, fy - 18f * d, tx + 30f * d + p.measureText(label) + 12f * d, fy + 20f * d)
-        } else files.setEmpty()
+        val lw = 116f * d
+        if (!recording) {                                  // the slicer, always one tap away (its list of recordings)
+            slicer.set(16f * d, cy - ph - 3f * d, 16f * d + lw, cy - 3f * d)
+            pastilleBox(c, slicer, ph)
+            drawScissors(c, slicer.left + 20f * d, slicer.centerY(), 7f * d)
+            p.style = Paint.Style.FILL; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 13f * d; p.textAlign = Paint.Align.LEFT; p.color = 0xFFF3E9DA.toInt()
+            c.drawText(tr("Découpeur", "Slicer"), slicer.left + 36f * d, slicer.centerY() + 4.5f * d, p)
+            // the audio files' manager, under the slicer
+            val fy = minOf(cy + 3f * d + ph / 2f, h - 24f * d)
+            files.set(16f * d, fy - ph / 2f, 16f * d + lw, fy + ph / 2f)
+            pastilleBox(c, files, ph)
+            drawFolder(c, files.left + 11f * d, files.centerY(), d)
+            p.style = Paint.Style.FILL; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 13f * d; p.textAlign = Paint.Align.LEFT; p.color = 0xFFF3E9DA.toInt()
+            c.drawText(tr("Fichiers", "Files"), files.left + 36f * d, files.centerY() + 4.5f * d, p)
+        } else { slicer.setEmpty(); files.setEmpty() }
         if (recording) postInvalidateDelayed(100)
+    }
+
+    /** a pastille's body: dark, with its fine outline (as the pastilles above the wave) */
+    private fun pastilleBox(c0: Canvas, rc: RectF, h: Float) {
+        p.style = Paint.Style.FILL; p.color = 0xFF222327.toInt(); c0.drawRoundRect(rc, h / 2f, h / 2f, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.5f * d; p.color = 0xFF4B4D53.toInt(); c0.drawRoundRect(rc, h / 2f, h / 2f, p)
+        p.style = Paint.Style.FILL
+    }
+
+    private fun drawScissors(c: Canvas, cx: Float, cy: Float, s: Float) {
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.7f * d; p.color = 0xFFF29B38.toInt(); p.strokeCap = Paint.Cap.ROUND
+        c.drawCircle(cx - s * 0.55f, cy + s * 0.75f, s * 0.38f, p); c.drawCircle(cx + s * 0.55f, cy + s * 0.75f, s * 0.38f, p)
+        c.drawLine(cx - s * 0.4f, cy + s * 0.4f, cx + s * 0.75f, cy - s * 0.95f, p)
+        c.drawLine(cx + s * 0.4f, cy + s * 0.4f, cx - s * 0.75f, cy - s * 0.95f, p)
+        p.style = Paint.Style.FILL
+    }
+
+    private fun drawFolder(c: Canvas, x: Float, y: Float, d: Float) {
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.6f * d; p.color = 0xFFF29B38.toInt(); p.strokeJoin = Paint.Join.ROUND
+        val fp = android.graphics.Path()
+        fp.moveTo(x, y - 6f * d); fp.lineTo(x + 6f * d, y - 6f * d); fp.lineTo(x + 8.5f * d, y - 3.5f * d)
+        fp.lineTo(x + 18f * d, y - 3.5f * d); fp.lineTo(x + 18f * d, y + 7f * d); fp.lineTo(x, y + 7f * d); fp.close()
+        c.drawPath(fp, p)
+        p.style = Paint.Style.FILL
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {

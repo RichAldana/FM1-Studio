@@ -1518,3 +1518,38 @@ Liste complète dans `docs/MULTI-SOURCES.md` § 2 (G1 à G8 : interrupteur étei
 - Rapport « Mesurer » : ligne « Cœur 1 du FM-1 émulé : X % du temps de l'émulateur » et « L'émulateur tourne sur : N % cœur i (MHz) ». Méthode : une tranche du cœur 0 sur 16 est chronométrée avec l'écart qui la suit (= le cœur 1), et `sched_getcpu` note le cœur du téléphone au même moment. Coût négligeable, son inchangé (98 tests Rust passent).
 - Limite : la partie `sched_getcpu` n'existe que pour Android et n'a pas pu être compilée dans le bac à sable (pas de cible Android) ; si le build échoue, c'est là.
 - Suite selon les chiffres : épinglage sur le gros cœur (option) ; second fil (chantier fm1-emu) seulement si la part du cœur 1 est forte.
+
+## Miniatures dans le catalogue des firmwares (demande du 1er décembre) — en attente
+- Choix de Richard : option 1 = images du Hub (thefirmwarehub.com/catalog.json), chargées à l'affichage, gardées sur le téléphone, icône par défaut sinon, vignette à gauche de chaque ligne, disposition inchangée.
+- Bloqué : (a) le catalogue du Hub n'est pas lisible depuis le bac à sable ; savoir s'il a un champ d'image (Richard doit coller une entrée) ; (b) droit d'afficher ces images : demander à zvenson (Hub) — doute de licence → un humain.
+- Plan B si pas d'images : option 2, miniature de l'écran du firmware capturée au premier démarrage.
+
+## 0.62.0 — clavier et boucles (retours de Richard sur 0.60.0/0.61.0)
+- **Clavier (bug de 0.60.0, corrigé)** : le pinceau gardait l'opacité d'une couleur presque transparente (reflet, flanc à 7 %) quand le dégradé des touches blanches était dessiné : toutes les touches blanches étaient presque invisibles, sauf celle qui suivait une touche allumée/appuyée (dont la barre de lumière remettait l'opacité à fond) → « la touche d'après s'allume ». Même défaut évité sur le capuchon des faders (Look.cap).
+- **Boucles** : retour aux pastilles séparées : → ← ↔ (une chacune, la courante en ambre), la pastille ✦ random/glitch (un appui : RND, puis GLT, puis retour à →), ↻/1×, ♯, ✕, déclencheur. Pour la place, les pastilles sont plus étroites ; si le déclencheur ne tient plus, il n'affiche que « MESURE » au lieu de « CALÉ · MESURE ».
+
+## 0.62.1 — égaliseurs trop chargés (retour de Richard)
+- Crans plus près du potard, aucun sur les tranches fines (BOUCLES, RADIO) ; rainure des faders du mixeur = celle de la page Faders (même largeur et même couleur, 28 segments, capuchon gris).
+- Les potards se chevauchaient déjà à 5 tranches : la vraie solution est la section B de `docs/MHZ-ADAPTATIF.md` (4 EQ au plus par page, MASTER partout) — remise à l'ordre du jour par Richard ; question en attente : où va la radio (page à part avec MASTER, ou son EQ ailleurs).
+
+## 0.62.2 — radio sans égaliseur, retour des menus (retours de Richard du 1er décembre, soir)
+- Fait : l'EQ de la radio est retiré (tranche RADIO du mixeur : volume, vumètre et marche/arrêt seulement ; plus de ligne EQ dans les réglages du mixeur ni de la radio ; le moteur garde son EQ radio à plat ; eq12–14 ignorés). On revient à 4 EQ : émulé, FM-1, boucles, master. La question des pages (4 EQ au plus + MASTER) sera reposée quand on branchera plus d'un FM-1.
+- Fait : le bouton Retour (geste, bouton du téléphone) d'un menu remonte d'une page au lieu de fermer tout le menu (Android 13+ passait par `onBackPressed` du Dialog, pas par l'écouteur de touche) — dans `Sheet.kt`, donc pour toutes les pages.
+- Maquette faite (docs/passage-eq.png), pas codée : fenêtre de passage avec 3 potards GRAVES/MÉDIUMS/AIGUS = l'EQ propre à la boucle (déjà existant : `eqLo/eqMid/eqHi`, sources 4..7 du moteur), poignées moins hautes. À valider.
+- À préciser : quels pop-ups « surveillance, gestionnaire de fichiers, diagnostic » (captures ?) ; où mettre la pastille du découpeur et du gestionnaire de fichiers.
+
+## 0.62.3 — fenêtre de passage, pop-ups, pastilles de l'enregistreur (fait, non testé sur téléphone)
+- **Passage** : rangée GRAVES / MÉDIUMS / AIGUS = l'EQ propre à la boucle (glisser haut/bas, double appui = à plat, entendu tout de suite) ; poignées moins hautes (minimum 100 dp au lieu de 150, elles occupent la place libre).
+- **Pop-ups** : thème `FmApp` (res/values/themes.xml) : toutes les AlertDialog de l'app (surmenage, questions, avertissements, choix) en carte sombre arrondie, texte clair, boutons ambre (validation) et gris (le reste). Rien à changer dans le code des fenêtres. À juger sur le téléphone : les fenêtres de fichiers du système (sélecteur Android) ne se stylisent pas.
+- **Enregistreur** : Découpeur et Fichiers en pastilles (fond sombre, contour fin, icône ambre dessinée par nous), Découper › en pastille ambre pleine ; mêmes places, mêmes touches.
+- Non vérifié : aucun build Android dans le bac à sable ; si le build échoue, regarder `themes.xml` en premier.
+
+## Style potards/boutons inspiré d'une vidéo (proposé, en attente du choix de Richard, aucun code)
+- Potards : rebord strié, face sombre, aiguille ambre, ~11 crans fins autour (option : crans allumés jusqu'à l'aiguille), arc lumineux seulement pour MASTER, capot lisse sans lumière pour SELECT/PRST/ALGO.
+- Boutons : contour fin ambre quand actif, petite diode centrée en haut, icône au trait au-dessus, libellé condensé espacé centré. Mockup : docs/style-inspiration-potards-boutons.png
+- Filtre firmware par notation : à vérifier (pas de notation dans nos données ; voir une entrée catalog.json du Hub).
+
+## 0.63.0 — potards et boutons inspirés de la vidéo (validé par Richard)
+- MASTER : face lisse, aiguille ivoire, arc ambre. KNOB1–4 : rebord strié, aiguille ambre. SELECT/PRST/ALGO : même face sombre, lisse, point ivoire, sans lumière.
+- Crans : s'allument légèrement quand on tourne (le cran sous l'aiguille plus fort), s'éteignent en ~0,9 s.
+- Boutons : variante 1 (contour ambre fin + diode centrée en haut) + léger dégradé de face.

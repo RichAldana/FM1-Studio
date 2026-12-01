@@ -47,6 +47,7 @@ object Look {
         p.style = Paint.Style.FILL
         p.color = 0x66000000
         rr.set(cx - w / 2f, cy - h / 2f + 2f * d, cx + w / 2f, cy + h / 2f + 2f * d); c.drawRoundRect(rr, 4f * d, 4f * d, p)
+        p.color = 0xFFFFFFFF.toInt()                  // (a paint's alpha scales its shader: the shadow's faint colour would leave the cap faint)
         p.shader = LinearGradient(0f, cy - h / 2f, 0f, cy + h / 2f, 0xFF6A6C72.toInt(), 0xFF3E4046.toInt(), Shader.TileMode.CLAMP)
         rr.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f); c.drawRoundRect(rr, 4f * d, 4f * d, p)
         p.shader = null

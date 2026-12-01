@@ -248,8 +248,8 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
         var x = lx
         // its direction (a tap: the next), its repeat (a tap: the other), its transposition (held: the knob)
         p.textSize = 12.5f * d; p.typeface = Typeface.DEFAULT_BOLD; p.textAlign = Paint.Align.CENTER
-        fun chip(label: String, on: Boolean, dashed: Boolean = false): RectF {
-            val mw = maxOf(30f * d, p.measureText(label) + 16f * d)
+        fun chip(label: String, on: Boolean, dashed: Boolean = false, minW: Float = 30f): RectF {
+            val mw = maxOf(minW * d, p.measureText(label) + 12f * d)
             r.set(x, cy, x + mw, cy + ch)
             if (dashed && !on) {
                 p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.pathEffect = dash; p.color = 0xFF5A5C62.toInt()
@@ -262,13 +262,18 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
             p.color = if (on && !empty) 0xFFF7C489.toInt() else 0xFFB8B5AE.toInt()
             c.drawText(label, r.centerX(), r.centerY() + 4.5f * d, p)
             val got = RectF(r)
-            x = r.right + 5f * d
+            x = r.right + 3.5f * d
             return got
         }
-        val dirTxt = when (s.dir) { 1 -> "←"; 2 -> "↔"; 3 -> "RND"; 4 -> "GLT"; else -> "→" }
-        val dr = chip(dirTxt, false)
-        if (!empty) hit(RectF(dr.left, dr.top - 6f * d, dr.right, dr.bottom + 4f * d)) { mode(i, 0) }
-        val rr = chip(if (s.once) "1×" else "↻", s.once)
+        // 0.62.0: one chip each again: forward, backward, ping-pong, then the random / glitch chip (a tap: RND, GLT, back to forward)
+        for ((k, g) in listOf("→", "←", "↔").withIndex()) {
+            val cr = chip(g, s.dir == k, minW = 25f)
+            if (!empty) hit(RectF(cr.left - 1f * d, cr.top - 6f * d, cr.right + 1f * d, cr.bottom + 4f * d)) { setDir(i, k) }
+        }
+        val rnd = s.dir == 3 || s.dir == 4
+        val xr = chip(if (s.dir == 3) "RND" else if (s.dir == 4) "GLT" else "✦", rnd, dashed = true, minW = 28f)
+        if (!empty) hit(RectF(xr.left - 1f * d, xr.top - 6f * d, xr.right + 1f * d, xr.bottom + 4f * d)) { setDir(i, if (s.dir == 3) 4 else if (s.dir == 4) 0 else 3) }
+        val rr = chip(if (s.once) "1×" else "↻", s.once, minW = 26f)
         if (!empty) hit(RectF(rr.left, rr.top - 6f * d, rr.right, rr.bottom + 4f * d)) { mode(i, 1) }
         val semTxt = "♯ " + when { s.semi > 0 -> "+${s.semi}"; s.semi < 0 -> "−${-s.semi}"; else -> "±0" }
         val tr2 = chip(semTxt, s.semi != 0, dashed = true)
@@ -287,8 +292,9 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
             hit(RectF(delR.left, delR.top - 6f * d, delR.right, delR.bottom + 4f * d)) { bank.clear(i); invalidate() }
             x = delR.right + 6f * d
         }
-        val tTxt = if (empty) "—" else LoopBank.trigShort(s)
+        var tTxt = if (empty) "—" else LoopBank.trigShort(s)
         p.typeface = cond; p.textSize = 11.5f * d
+        if (!empty && s.trig == 0 && p.measureText(tTxt) + 14f * d > rx - x - 4f * d) tTxt = LoopBank.quantName(s.quant).uppercase()   // (short of room: just the step)
         val clock = s.trig == 0
         val tw = minOf(p.measureText(tTxt) + 14f * d, rx - x - 4f * d)
         if (tw > 30f * d) {
@@ -332,7 +338,12 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
 
     private data class Quad(val a: Int, val b: Int, val c: Int, val d: String)
 
-    /** 0: the next direction (→ ← ↔ RND GLT); 1: round and round (↻) or once (1×) */
+    private fun setDir(i: Int, d: Int) {
+        val s = bank.slots[i]
+        if (s.dir != d) { s.dir = d; bank.apply(i); invalidate() }
+    }
+
+    /** 0: the next direction (kept for the others); 1: round and round (↻) or once (1×) */
     private fun mode(i: Int, k: Int) {
         val s = bank.slots[i]
         if (k == 0) s.dir = (s.dir + 1) % 5 else s.once = !s.once

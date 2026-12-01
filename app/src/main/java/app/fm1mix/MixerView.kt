@@ -112,13 +112,13 @@ class MixerView(ctx: Context) : View(ctx) {
             p.color = if (off[s]) 0xFFE5534B.toInt() else if (s == 2) amber else if (s == 3) 0xFF9FD8A6.toInt() else if (s == 4) 0xFF9FC4E8.toInt() else 0xFFD9D6CE.toInt()
             c.drawText(names[s], minOf(bx + 17f * d + tw / 2f, bx + bw - 6f * d - tw / 2f), 18.5f * d, p)
             // EQ knobs (the loops': smaller, in the same room)
-            for (b in 0 until 3) {
+            if (s != 4) for (b in 0 until 3) {                          // (0.62.2: the radio has no EQ)
                 val cx = knobX(s, b)
                 val cy = knobY()
                 val kr = knobR(s)
                 val ring = if (slim(s)) 3f * d else 4f * d
                 val db = eq[s * 3 + b]
-                Look.ticks(c, p, cx, cy, kr + ring + 2f * d, kr + ring + 5f * d, 11, if (db != 0) amber else 0xFF6B6D72.toInt(), 1.3f * d)
+                if (!slim(s)) Look.ticks(c, p, cx, cy, kr + ring + 1f * d, kr + ring + 3.5f * d, 11, if (db != 0) amber else 0xFF6B6D72.toInt(), 1.2f * d)   // (0.62: closer, none on the slim strips: they overlapped)
                 p.style = Paint.Style.FILL; p.color = 0x66000000
                 c.drawCircle(cx + 0.8f * d, cy + 2f * d, kr + 1f * d, p)
                 p.color = 0xFF2C2D31.toInt(); c.drawCircle(cx, cy, kr + 1.5f * d, p)
@@ -139,15 +139,15 @@ class MixerView(ctx: Context) : View(ctx) {
             val ft = faderTop()
             val fb = faderBot()
             val fx = faderX(s)
-            p.color = 0xFF1A1B1E.toInt()
-            r.set(fx - 3f * d, ft, fx + 3f * d, fb); c.drawRoundRect(r, 3f * d, 3f * d, p)
+            p.color = 0xFF121316.toInt()                                   // (0.62: the groove of the Faders panel)
+            r.set(fx - 4f * d, ft, fx + 4f * d, fb); c.drawRoundRect(r, 3f * d, 3f * d, p)
             val unity = volY(100)
             val ty = volY(vol[s])
-            Look.ledColumn(c, p, fx, ft + 2f * d, fb - 2f * d, 4.4f * d, 26, (fb - ty) / (fb - ft), if (vol[s] > 100) amber else amber, 0xFF26272B.toInt(), hot = 0xFFE5534B.toInt(), hotFrom = 100f / 150f + 0.12f)
+            Look.ledColumn(c, p, fx, ft + 2f * d, fb - 2f * d, 4.4f * d, 28, (fb - ty) / (fb - ft), amber, 0xFF26272B.toInt(), hot = 0xFFE5534B.toInt(), hotFrom = 100f / 150f + 0.12f)
             Look.graduation(c, p, fx + 8f * d, ft, fb, 10, d)
             p.color = 0xFF8E8C87.toInt(); p.style = Paint.Style.FILL
             c.drawRect(fx - 14f * d, unity - 0.75f * d, fx - 8f * d, unity + 0.75f * d, p)
-            Look.cap(c, p, fx, ty, 32f * d, 18f * d, d, if (vol[s] > 100) amber else 0)
+            Look.cap(c, p, fx, ty, 30f * d, 18f * d, d, 0)
             // the meter: -48 .. 0 dBFS, its clip light above it
             val mx = meterX(s)
             val lv = level[s]
@@ -175,7 +175,7 @@ class MixerView(ctx: Context) : View(ctx) {
     /** what a touch at x, y takes: an EQ knob (strip, band) or the strip's fader (band -1) */
     private fun hit(x: Float, y: Float): Pair<Int, Int> {
         val s = stripAt(x)
-        if (y < faderTop() - 14f * d) {
+        if (s != 4 && y < faderTop() - 14f * d) {          // (the radio has no EQ knobs: all of its strip is its fader)
             val b = ((x - x0(s)) / sw(s) * 3f).toInt().coerceIn(0, 2)
             return Pair(s, b)
         }

@@ -36,6 +36,8 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
     private val farDown = BooleanArray(41)       // by matrix id: held on the plugged FM-1's panel (PANEL MIDI)
     private val farEnc = IntArray(8)             // by encoder id: its detents turned there so far, as last shown
     private var farSeen = false
+    private val glow = FloatArray(8)             // 0.63.0: how lit each knob's ticks still are after a turn (encoders, then MASTER)
+    private var glowAt = 0L
     private val encTurn = FloatArray(7)          // by index in layout.encs: where the knob points, in degrees
     /** MASTER, 0..1023 (set by the activity: each firmware's own) */
     var potValue = 1023
@@ -176,6 +178,12 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
 
     override fun onDraw(c: Canvas) {
         val l = layout
+        run {
+            val now = android.os.SystemClock.uptimeMillis(); val dt = if (glowAt == 0L) 0L else (now - glowAt).coerceAtMost(100L); glowAt = now
+            var any = false
+            for (k in glow.indices) if (glow[k] > 0f) { glow[k] = (glow[k] - dt / 900f).coerceAtLeast(0f); if (glow[k] > 0f) any = true }
+            if (any) postInvalidateOnAnimation() else glowAt = 0L
+        }
         c.drawColor(bg)
         c.save()
         c.translate(l.ox, l.oy)
@@ -204,8 +212,8 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
         }
 
         // knobs
-        drawKnob(c, l.pot, -135f + 270f * potValue / 1023f, true)
-        for (i in l.encs.indices) drawKnob(c, l.encs[i], encTurn[i], false)
+        drawKnob(c, l.pot, -135f + 270f * potValue / 1023f, true, 7)
+        for (i in l.encs.indices) drawKnob(c, l.encs[i], encTurn[i], false, i)
 
         // buttons: the light tints the frame and the label
         for (b in l.buttons) {
@@ -213,14 +221,19 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
             val tint = if (b.id == 12) green else amber
             val sink = if (held(b.id)) 4f else 0f
             round(c, b.x, b.y + 5f, b.w, b.h, 18f, btnEdge)
-            round(c, b.x, b.y + sink, b.w, b.h, 18f, if (held(b.id)) 0xFF27292C.toInt() else btnFace)
+            if (held(b.id)) round(c, b.x, b.y + sink, b.w, b.h, 18f, 0xFF27292C.toInt())
+            else {                                           // 0.63.0: a soft gradient face
+                fill.color = 0xFFFFFFFF.toInt()
+                fill.shader = LinearGradient(0f, b.y, 0f, b.y + b.h, 0xFF35373C.toInt(), btnFace, Shader.TileMode.CLAMP)
+                r.set(b.x, b.y, b.x + b.w, b.y + b.h); c.drawRoundRect(r, 18f, 18f, fill); fill.shader = null
+            }
             // 0.60.0: a top light edge, and the button's small LED (dark when off, lit when the firmware lights it)
             fill.shader = null; fill.color = 0x24FFFFFF
             round(c, b.x + 14f, b.y + sink + 3f, b.w - 28f, 3f, 1.5f, 0x24FFFFFF)
             if (led > 0.05f) {
                 line.color = mix(btnFace, tint, led)
-                line.strokeWidth = 5f
-                r.set(b.x + 2.5f, b.y + sink + 2.5f, b.x + b.w - 2.5f, b.y + sink + b.h - 2.5f)
+                line.strokeWidth = 4f
+                r.set(b.x + 2f, b.y + sink + 2.5f, b.x + b.w - 2.5f, b.y + sink + b.h - 2.5f)
                 c.drawRoundRect(r, 16f, 16f, line)
                 fill.color = (tint and 0x00FFFFFF) or 0x55000000
                 c.drawCircle(b.x + b.w / 2f, b.y + sink + 16f, 12f, fill)
@@ -274,6 +287,7 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
             val led = if (powered) leds[k.id].coerceIn(0f, 1f) else 0f
             val gap = if (k.black) 0f else 4f
             if (!k.black) {
+                fill.color = 0xFFFFFFFF.toInt()                 // (the paint's alpha scales a shader: an earlier faint colour left it nearly invisible)
                 fill.shader = LinearGradient(0f, k.y, 0f, k.y + k.h,
                     if (held) mix(whiteKey, amber, 0.35f) else whiteKey,
                     if (held) mix(whiteKeyLow, amber, 0.45f) else whiteKeyLow, Shader.TileMode.CLAMP)
@@ -314,12 +328,21 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
         }
     }
 
-    private fun drawKnob(c: Canvas, e: L.Enc, degrees: Float, isPot: Boolean) {
-        // tick ring
+    /**
+     * 0.63.0: three kinds. MASTER ([isPot]): smooth dark face, ivory pointer, amber arc. KNOB1-4 ([Enc.accent]): a ribbed rim,
+     * an amber pointer. The infinite encoders (SELECT, PRST, ALGO): the same dark face, smooth, an ivory dot, no light.
+     * The ticks are dim; while the knob is being turned ([glow]) they light a little, the one under the pointer more.
+     */
+    private fun drawKnob(c: Canvas, e: L.Enc, degrees: Float, isPot: Boolean, gi: Int) {
+        val g = glow[gi]
+        val base = if (e.accent) 0xFF8A5A22.toInt() else 0xFF6B6D72.toInt()
+        val lit = if (e.accent) amber else 0xFFB9B5AC.toInt()
+        val under = Math.round((((degrees + 135f) % 360f + 360f) % 360f) / 27f)    // the tick nearest to the pointer
         line.strokeWidth = 4f
-        line.color = if (e.accent) amber else 0xFF6B6D72.toInt()
         for (t in 0..10) {
             val a = Math.toRadians((-135.0 + t * 27.0) - 90.0)
+            val k = if (t == under && under <= 10) g else g * 0.35f
+            line.color = mix(base, lit, k)
             val r0 = e.r + 16f
             val r1 = e.r + 28f
             c.drawLine(e.cx + (r0 * Math.cos(a)).toFloat(), e.cy + (r0 * Math.sin(a)).toFloat(),
@@ -338,14 +361,28 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
         c.drawCircle(e.cx + 2f, e.cy + 6f, e.r + 6f, fill)
         fill.color = knobRim
         c.drawCircle(e.cx, e.cy, e.r + 6f, fill)
+        if (e.accent) {                               // the ribbed rim
+            line.color = 0xFF4A4C52.toInt(); line.strokeWidth = 7f; line.strokeCap = Paint.Cap.BUTT
+            line.pathEffect = android.graphics.DashPathEffect(floatArrayOf(3f, 5f), 0f)
+            c.drawCircle(e.cx, e.cy, e.r + 2.5f, line)
+            line.pathEffect = null; line.strokeCap = Paint.Cap.ROUND
+        }
+        fill.color = 0xFFFFFFFF.toInt()
         fill.shader = RadialGradient(e.cx - e.r * 0.3f, e.cy - e.r * 0.35f, e.r * 1.3f, 0xFF2D2F34.toInt(), knobFace, Shader.TileMode.CLAMP)
         c.drawCircle(e.cx, e.cy, e.r - 4f, fill)
         fill.shader = null
+        line.color = 0x1FFFFFFF; line.strokeWidth = 2.5f
+        c.drawCircle(e.cx, e.cy, e.r - 10f, line)     // the bevel
         c.save()
         c.rotate(degrees, e.cx, e.cy)
-        line.strokeWidth = 8f
-        line.color = if (e.accent) amber else 0xFFEDE9E0.toInt()
-        c.drawLine(e.cx, e.cy - e.r * 0.25f, e.cx, e.cy - e.r * 0.85f, line)
+        if (isPot || e.accent) {
+            line.strokeWidth = 8f
+            line.color = if (e.accent) amber else 0xFFEDE9E0.toInt()
+            c.drawLine(e.cx, e.cy - e.r * 0.25f, e.cx, e.cy - e.r * 0.85f, line)
+        } else {                                      // infinite encoders: a dot
+            fill.color = 0xFFEDE9E0.toInt()
+            c.drawCircle(e.cx, e.cy - e.r * 0.62f, 8f, fill)
+        }
         c.restore()
         label(c, e.name, e.cx, e.cy + e.r + 70f, 32f, ink)
     }
@@ -442,6 +479,7 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
                 if (clicks != 0) {
                     t.acc -= clicks
                     encTurn[t.index] = (encTurn[t.index] + clicks * 15f) % 360f
+                    glow[t.index] = 1f
                     Native.enc(l.encs[t.index].id, clicks)
                     onEnc?.invoke(l.encs[t.index].id, clicks)
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -452,6 +490,7 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
                 val v = (potValue + drag * 2.5f).toInt().coerceIn(0, 1023)
                 if (v != potValue) {
                     potValue = v
+                    glow[7] = 1f
                     Native.pot(v)
                     onPot?.invoke(v)
                     invalidate()

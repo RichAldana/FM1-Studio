@@ -37,7 +37,11 @@ class Sheet(private val act: Activity) {
         val GREEN = 0xFF62D36E.toInt()
     }
 
-    private val dialog = Dialog(act)
+    /** (Android 13+: the back gesture reaches the dialog's own onBackPressed, not the key listener: a page up, then close) */
+    private val dialog = object : Dialog(act) {
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun onBackPressed() { if (stack.size > 1) pop() else dismiss() }
+    }
     private val stack = ArrayList<Pair<String, Page.() -> Unit>>()
     private val back: TextView
     private val title: TextView

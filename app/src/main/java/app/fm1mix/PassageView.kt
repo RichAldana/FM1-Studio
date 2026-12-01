@@ -37,6 +37,15 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
     var rel = 5
     var pan = 0
     var onSound: (() -> Unit)? = null
+    /** the loop's own EQ (dB, -12..12: low, mid, high), read back through [onEq] at each change (0.62.3) */
+    var eqLo = 0
+    var eqMid = 0
+    var eqHi = 0
+    var onEq: (() -> Unit)? = null
+    private val eqRects = Array(3) { RectF() }
+    private var eqGrabY = 0f
+    private var eqGrabV = 0
+    private val eqTap = LongArray(3)
 
     // the file, once read
     private var rate = 0
@@ -201,8 +210,8 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
 
         // the passage, large
         label(c, tr("LE PASSAGE · tire les poignées", "THE PASSAGE · pull the handles"), pad, y + 10f * d); y += 18f * d
-        val fixedBelow = (86 + 10 + 18 + 34 + 18 + 10 + 34 + 12 + 52 + 14 + 48 + 42) * d
-        zoomRect.set(pad, y, w - pad, maxOf(y + 150f * d, h - pad - fixedBelow))
+        val fixedBelow = (86 + 10 + 18 + 34 + 18 + 10 + 34 + 12 + 52 + 14 + 48 + 42 + 94) * d     // (0.62.3: + the EQ's row)
+        zoomRect.set(pad, y, w - pad, maxOf(y + 100f * d, h - pad - fixedBelow))
         box(c, zoomRect, 0xFF141517.toInt(), 0, 10f)
         val span = maxOf(1, zb - za)
         fun zx(f: Int) = zoomRect.left + zoomRect.width() * (f - za).toFloat() / span
@@ -247,6 +256,7 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
         }
         y = zoomRect.bottom + 8f * d
         y = drawSoundRows(c, pad, w, y)
+        y = drawEqRow(c, pad, w, y)
 
         // start, length, end
         val cw = (w - 2 * pad - 16f * d) / 3f
@@ -407,6 +417,53 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
         return y + 42f * d
     }
 
+    // ------------------------------------------------------------------ the loop's own EQ (0.62.3)
+
+    private fun eqOf(k: Int) = when (k) { 0 -> eqLo; 1 -> eqMid; else -> eqHi }
+    private fun setEq(k: Int, v: Int) {
+        val x = v.coerceIn(-12, 12)
+        if (x == eqOf(k)) return
+        when (k) { 0 -> eqLo = x; 1 -> eqMid = x; else -> eqHi = x }
+        onEq?.invoke(); invalidate()
+    }
+
+    /** three knobs, drawn as the mixer's: low, mid, high; a drag up or down, a double tap back to flat */
+    private fun drawEqRow(c: Canvas, pad: Float, w: Float, y0: Float): Float {
+        r.set(pad, y0, w - pad, y0 + 86f * d)
+        box(c, r, 0xFF26272B.toInt(), 0, 10f)
+        p.textAlign = Paint.Align.LEFT; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 9f * d; p.color = dim
+        c.drawText(tr("ÉGALISEUR DE CETTE BOUCLE", "THIS LOOP'S EQUALIZER"), pad + 10f * d, y0 + 15f * d, p)
+        p.textAlign = Paint.Align.RIGHT; p.typeface = Typeface.DEFAULT; p.textSize = 8.5f * d; p.color = 0xFF6A6C72.toInt()
+        c.drawText(tr("double appui : à plat", "double tap: flat"), w - pad - 10f * d, y0 + 15f * d, p)
+        val names = listOf(tr("GRAVES", "LOW"), tr("MÉDIUMS", "MID"), tr("AIGUS", "HIGH"))
+        val third = (w - 2 * pad) / 3f
+        val kr = 11f * d
+        for (k in 0..2) {
+            val cx = pad + third * k + third / 2f
+            val cy = y0 + 38f * d
+            val db = eqOf(k)
+            eqRects[k].set(cx - third / 2f, y0 + 18f * d, cx + third / 2f, y0 + 86f * d)
+            Look.ticks(c, p, cx, cy, kr + 5f * d, kr + 7.5f * d, 11, if (db != 0) amber else 0xFF6B6D72.toInt(), 1.2f * d)
+            p.style = Paint.Style.FILL; p.color = 0x66000000; c.drawCircle(cx + 0.8f * d, cy + 2f * d, kr + 1f * d, p)
+            p.color = 0xFF2C2D31.toInt(); c.drawCircle(cx, cy, kr + 1.5f * d, p)
+            p.color = 0xFF1A1B1E.toInt(); c.drawCircle(cx, cy, kr, p)
+            p.style = Paint.Style.STROKE; p.strokeWidth = 3f * d; p.strokeCap = Paint.Cap.ROUND
+            r.set(cx - kr - 3.5f * d, cy - kr - 3.5f * d, cx + kr + 3.5f * d, cy + kr + 3.5f * d)
+            p.color = 0xFF3E4045.toInt(); c.drawArc(r, 135f, 270f, false, p)
+            if (db != 0) { p.color = amber; c.drawArc(r, 270f, 135f * db / 12f, false, p) }
+            val an = Math.toRadians(-90.0 + 135.0 * db / 12.0)
+            p.color = 0xFFEDE9E0.toInt()
+            c.drawLine(cx, cy, cx + (kr * 0.8f * Math.cos(an)).toFloat(), cy + (kr * 0.8f * Math.sin(an)).toFloat(), p)
+            p.style = Paint.Style.FILL; p.textAlign = Paint.Align.CENTER
+            p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 9f * d; p.color = dim
+            c.drawText(names[k], cx, cy + kr + 19f * d, p)
+            p.typeface = cond; p.textSize = 11f * d; p.color = if (db != 0) amber else ink
+            c.drawText(if (db > 0) "+$db dB" else if (db < 0) "−${-db} dB" else "0 dB", cx, cy + kr + 31f * d, p)
+        }
+        p.textAlign = Paint.Align.LEFT
+        return y0 + 94f * d
+    }
+
     private fun sound() { onSound?.invoke(); invalidate() }
 
     private fun setPan(x: Float) {
@@ -488,6 +545,12 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
                         moveWindow(e.x)
                     }
                     envHit(e.x, e.y) >= 0 -> { mode = 5; grab = envHit(e.x, e.y) }
+                    eqRects.indices.any { eqRects[it].contains(e.x, e.y) } -> {
+                        val k = eqRects.indices.first { eqRects[it].contains(e.x, e.y) }
+                        val now = System.currentTimeMillis()
+                        if (now - eqTap[k] < 300) { setEq(k, 0); mode = 0 } else { mode = 7; grab = k; eqGrabY = e.y; eqGrabV = eqOf(k) }
+                        eqTap[k] = now
+                    }
                     e.x >= panRect.left - 14f * d && e.x <= panRect.right + 14f * d && e.y >= panRect.top - 4f * d && e.y <= panRect.bottom + 4f * d && !panRect.isEmpty -> { mode = 6; setPan(e.x) }
                     zoomRect.contains(e.x, e.y) && abs(e.x - ax) <= slop && abs(e.x - ax) <= abs(e.x - bx) -> mode = 2
                     zoomRect.contains(e.x, e.y) && abs(e.x - bx) <= slop -> mode = 3
@@ -501,6 +564,7 @@ class PassageView(ctx: Context, private val title: String, private val fileName:
                 3 -> { b = frameOnZoom(e.x); bars = 0; clampAB(); changed() }
                 5 -> setEnv(grab, e.x, e.y)
                 6 -> setPan(e.x)
+                7 -> setEq(grab, eqGrabV + Math.round((eqGrabY - e.y) / (5f * d)))
             }
             MotionEvent.ACTION_UP -> {
                 when (mode) {
