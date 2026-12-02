@@ -65,6 +65,8 @@ object Native {
     external fun setKnobSpeed(quarters: Int, all: Boolean)
     /** the Android performance hint session (ADPF) for the engine thread, from the next start */
     external fun setHint(on: Boolean)
+    /** 0.65.0 (bêta): core 1's probe gives up on a busy loop after a few rounds (patches/fm1-emu-core1-busy-loop.patch) */
+    external fun setCore1Busy(on: Boolean)
     /** the emulated FM-1's USB cable in (from the next start): its USB-MIDI, for the firmware manager's backups */
     external fun setEmuUsb(on: Boolean)
     /** a whole MIDI message to the emulated FM-1 over its USB */
@@ -92,6 +94,8 @@ object Native {
     /** what each part of the sound cost since the last call (native/src/perf.rs): 12 stages in percent, the emulator
      *  in percent, the emulated sound's queue and the real FM-1's (ms); [out] holds 15 */
     external fun perfTake(out: FloatArray)
+    /** 0.64.0: the engine's own counters on while a measure runs (native/src/perf.rs `set_profiling`) */
+    external fun perfProfile(on: Boolean)
     /** every effect alone for [secs] of sound: "id<TAB>percent" lines (slow: not on the screen's thread) */
     external fun fxBench(profiles: String, secs: Float): String
     /** the beat now (the MIDI clock's since its Start, else the internal clock's), full precision */

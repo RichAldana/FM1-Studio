@@ -1,0 +1,15 @@
+# Correctifs de FM1 Mix sur fm1-emu
+
+fm1-emu (Joakim Eriksson, licence MIT) est tiré par les workflows au commit indiqué dans `build-apk.yml` et
+`release-apk.yml`, puis chaque `patches/fm1-emu-*.patch` y est appliqué (une seule fois : un correctif déjà en place
+est reconnu). La licence MIT de fm1-emu s'applique aussi à ces correctifs (THIRD_PARTY / NOTICE.md).
+
+- `fm1-emu-core1-busy-loop.patch` (0.65.0, bêta, option « Cœur 1 accéléré ») : quand le cœur 1 du firmware tourne
+  dans une boucle occupée (registres qui changent à chaque tour : Shrub parcourt la flash en attendant un message du
+  cœur 0), la sonde bloc par bloc s'arrête après 4 tours et le reste du créneau part en gros appels. La machine
+  émulée est la même au bit près ; seul le découpage des appels change. `CORE1_BUSY_ROUNDS` = 0 : comportement
+  d'origine. Mesuré sur PC : Shrub +35–45 % à 120 MHz, +27 % à 240 MHz ; son identique sur 18 firmwares.
+  À proposer à fm1-emu une fois validé sur téléphone.
+
+Pour construire en local : `git -C third_party/fm1-emu apply ../../patches/fm1-emu-core1-busy-loop.patch`
+(`build-native.sh` le fait).

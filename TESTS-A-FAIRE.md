@@ -8,6 +8,15 @@ Classé **par priorité** (dernier classement : 0.52.0). Chaque ligne porte la v
 Légende : **[téléphone]** = l'app seule suffit ; **[FM-1]** = il faut le vrai FM-1 branché ; **[téléphone + clavier]** ou
 **[téléphone + contrôleur]** = un clavier ou un contrôleur MIDI.
 
+## ⚠️ EN PREMIER — 0.64.0 (moteur fm1-emu mis à jour, profil du moteur)
+- [ ] `0.64.0` **[téléphone]** L'app s'ouvre et les firmwares démarrent (moteur fm1-emu du 1er décembre). Si l'app se ferme aussitôt : le dire, on revient à l'ancien moteur.
+- [ ] `0.64.0` **[téléphone]** Écoute : Shrub, ZEN et un firmware habituel sonnent comme avant.
+- [ ] `0.64.0` **[téléphone]** Shrub à 120, 150 et 180 MHz (même jeu, « Auto adaptatif » coupé) : Réglages › Machine › Mesurer 10 s. Copier les trois rapports entiers (lignes Vitesse, Attente sautée, Son du firmware non rempli, section « Profil du moteur »).
+- [ ] `0.64.0` **[téléphone]** Les mêmes trois mesures avec l'ADPF activé (Réglages › Machine).
+- [ ] `0.64.0` **[téléphone]** Shrub à 120 MHz pendant 10 min : décroche-t-il avec la chauffe ?
+- [ ] `0.64.0` **[téléphone]** Facultatif : Shrub dans Harbor à 120 MHz (même jeu), pour comparer les deux apps.
+- [ ] `0.65.0` **[téléphone]** Réglages › Machine › « Cœur 1 accéléré (bêta) » : Shrub à 120 puis 180 MHz, Mesurer 10 s avec l'option coupée puis activée (même jeu). Comparer « Vitesse » et « Profil du moteur » (instructions par entrée du cœur 1). Écouter : aucune différence de son attendue.
+
 | Priorité | Ce que c'est | Pourquoi |
 |---|---|---|
 | **P1** | Ce qui débloque la suite : les rapports de mesure, le son et la latence (0.48 à 0.50) | ils décident du deuxième émulateur et disent si le travail sur la latence a servi |
@@ -758,3 +767,9 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 - Tourner KNOB1–4, SELECT, PRST, ALGO, MASTER : les crans s'allument un peu puis s'éteignent ; le point/aiguille suit.
 - Les trois potards infinis ont la même teinte sombre que les autres (pas de gris clair).
 - Boutons : contour ambre + diode centrée en haut quand allumés ; libellés centrés.
+
+## 0.63.1 — vitesse et attente dans le rapport de mesure
+- [ ] `0.63.1` **[téléphone]** Réglages › Machine › Mesurer 10 s : nouvelles lignes « Vitesse : X× le temps réel (Y× au plus bas) », « Attente du firmware sautée : N % du temps émulé », « Son du firmware non rempli à temps : N fois ».
+- [ ] `0.63.1` **[téléphone]** Shrub à 120, 150, 180 MHz (même jeu) : copier les trois rapports. Puis même chose avec l'ADPF activé (Réglages › Machine).
+- [ ] `0.63.1` **[téléphone]** Shrub à 120 MHz pendant 10 min : décroche-t-il avec la chauffe ?
+

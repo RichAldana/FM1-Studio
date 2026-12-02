@@ -52,6 +52,31 @@ pub fn slice_end(start: Option<std::time::Instant>) {
     }
 }
 
+/// 0.63.1: the emulated time made against the wall time (its speed), the lowest half-second's speed, the emulated time the
+/// firmware's waiting was skipped over (costs nothing), and the firmware's own sound refills missed (it breaks up at any speed).
+pub const EXTRA: usize = 4 + 8;
+/// 0.64.0: the engine's own counters while a measure runs (`profiling`): per core, instructions, of which in
+/// compiled code, the calls into compiled code, the instructions on the slow path.
+static PROFILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PROF: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+pub fn set_profiling(on: bool) { PROFILING.store(on, Relaxed); }
+pub fn profiling() -> bool { PROFILING.load(Relaxed) }
+/// one stat period's counts of core [k]: instructions, in compiled code, calls into it, on the slow path
+pub fn profile(k: usize, insns: u64, jit: u64, entries: u64, slow: u64) {
+    for (i, v) in [insns, jit, entries, slow].into_iter().enumerate() { PROF[k * 4 + i].fetch_add(v, Relaxed); }
+}
+static SPD_EMU_US: AtomicU64 = AtomicU64::new(0);
+static SPD_WALL_US: AtomicU64 = AtomicU64::new(0);
+static SPD_MIN: AtomicU64 = AtomicU64::new(u64::MAX);   // speed × 1000
+static IDLE_US: AtomicU64 = AtomicU64::new(0);
+static STARVED: AtomicU64 = AtomicU64::new(0);
+/// one stat period of the emulator: emulated and wall time (µs), of which skipped waiting (µs), refills missed
+pub fn speed(emu_us: u64, wall_us: u64, idle_us: u64, starved: u64) {
+    SPD_EMU_US.fetch_add(emu_us, Relaxed); SPD_WALL_US.fetch_add(wall_us, Relaxed);
+    if wall_us > 0 { SPD_MIN.fetch_min(emu_us * 1000 / wall_us, Relaxed); }
+    IDLE_US.fetch_add(idle_us.min(emu_us), Relaxed); STARVED.fetch_add(starved, Relaxed);
+}
+
 pub fn add(stage: usize, ns: u64) { if stage < STAGES { NS[stage].fetch_add(ns, Relaxed); } }
 pub fn frames(n: u64) { FRAMES.fetch_add(n, Relaxed); }
 pub fn emu(busy_ns: u64, wall_ns: u64) { EMU_BUSY.fetch_add(busy_ns, Relaxed); EMU_WALL.fetch_add(wall_ns, Relaxed); }
@@ -77,6 +102,26 @@ pub fn take(out: &mut [f32]) {
     let host: Vec<u64> = (0..CORES).map(|k| HOST[k].swap(0, Relaxed)).collect();
     let all: u64 = host.iter().sum();
     for k in 0..CORES { if out.len() > STAGES + 4 + k { out[STAGES + 4 + k] = if all > 0 { (host[k] as f64 / all as f64 * 100.0) as f32 } else { 0.0 }; } }
+    let x = STAGES + 4 + CORES;
+    let (eu, wu, mn) = (SPD_EMU_US.swap(0, Relaxed), SPD_WALL_US.swap(0, Relaxed), SPD_MIN.swap(u64::MAX, Relaxed));
+    let (iu, st) = (IDLE_US.swap(0, Relaxed), STARVED.swap(0, Relaxed));
+    if out.len() >= x + EXTRA {
+        out[x] = if wu > 0 { (eu as f64 / wu as f64) as f32 } else { 0.0 };            // speed (× real time)
+        out[x + 1] = if mn == u64::MAX { 0.0 } else { mn as f32 / 1000.0 };              // lowest half-second
+        out[x + 2] = if eu > 0 { (iu as f64 / eu as f64 * 100.0) as f32 } else { 0.0 };  // waiting skipped (% emulated time)
+        out[x + 3] = st as f32;                                                          // refills missed
+    }
+    let p: Vec<u64> = PROF.iter().map(|a| a.swap(0, Relaxed)).collect();
+    if out.len() >= x + EXTRA {
+        for k in 0..2 {
+            let (n, j, e, sl) = (p[k * 4], p[k * 4 + 1], p[k * 4 + 2], p[k * 4 + 3]);
+            let o = x + 4 + k * 4;
+            out[o] = if eu > 0 { n as f32 / eu as f32 } else { 0.0 };                     // M instructions per emulated s
+            out[o + 1] = if n > 0 { (j as f64 / n as f64 * 100.0) as f32 } else { 0.0 };  // % in compiled code
+            out[o + 2] = if e > 0 { j as f32 / e as f32 } else { 0.0 };                    // instructions per call
+            out[o + 3] = if n > 0 { (sl as f64 / n as f64 * 100.0) as f32 } else { 0.0 }; // % on the slow path
+        }
+    }
 }
 
 /// A stopwatch for the stages: `lap(stage)` adds the time since the last lap to that stage.
@@ -110,5 +155,24 @@ mod tests {
         assert!((o[STAGES] - 25.0).abs() < 0.01);
         take(&mut o);
         assert_eq!(o[BLOCK], 0.0, "a take starts again from nothing");
+    }
+
+    #[test]
+    fn speed_idle_and_misses() {
+        let mut o = vec![0f32; STAGES + 4 + CORES + EXTRA];
+        take(&mut o);
+        speed(500_000, 500_000, 100_000, 0);     // a half-second at 1.00x, a fifth of it skipped
+        speed(400_000, 500_000, 0, 2);           // one at 0.80x, two refills missed
+        take(&mut o);
+        let x = STAGES + 4 + CORES;
+        assert!((o[x] - 0.9).abs() < 0.001 && (o[x + 1] - 0.8).abs() < 0.001, "{:?}", &o[x..]);
+        assert!((o[x + 2] - 100.0 / 9.0).abs() < 0.01 && o[x + 3] == 2.0, "{:?}", &o[x..]);
+        take(&mut o);
+        assert_eq!(o[x + 1], 0.0, "no period: no lowest speed");
+        speed(1_000_000, 1_000_000, 0, 0);       // a second, cpu0 120 M instructions, 90 M compiled in 9 M calls
+        profile(0, 120_000_000, 90_000_000, 9_000_000, 1_200_000);
+        take(&mut o);
+        assert!((o[x + 4] - 120.0).abs() < 0.01 && (o[x + 5] - 75.0).abs() < 0.01, "{:?}", &o[x..]);
+        assert!((o[x + 6] - 10.0).abs() < 0.01 && (o[x + 7] - 1.0).abs() < 0.01 && o[x + 8] == 0.0, "{:?}", &o[x..]);
     }
 }

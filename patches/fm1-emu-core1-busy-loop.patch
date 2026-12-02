@@ -1,0 +1,42 @@
+diff --git a/crates/fm1-soc/src/machine.rs b/crates/fm1-soc/src/machine.rs
+index 2d8d6fe..b2d714c 100644
+--- a/crates/fm1-soc/src/machine.rs
++++ b/crates/fm1-soc/src/machine.rs
+@@ -745,6 +745,8 @@ fn run_cpu1_in(c1: &mut Cpu, soc: &mut Soc, cycles: u64, probe: (u32, [u32; 16],
+     // (`SPIN_CALL`: the budget holds to the instruction, so compiled code and the interpreter
+     // end at the same one, and what cpu0 misses of the release is the same in both, and little).
+     let mut probing = if until.is_some() { 0 } else { 512u64 };
++    // (FM1 Mix patch: `CORE1_BUSY_ROUNDS`) the probe's rounds back at its start with other registers
++    let mut rounds = 0u32;
+     while left > 0 {
+         let irq = if soc.periph.any_pending() { soc.pending_irq_for(1) } else { None };
+         if let Some((irq, prio)) = irq {
+@@ -815,6 +817,17 @@ fn run_cpu1_in(c1: &mut Cpu, soc: &mut Soc, cycles: u64, probe: (u32, [u32; 16],
+         if c1.pc == probe.0 && c1.sp == probe.2 && c1.regs == probe.1 {
+             break; // polling with nothing to do
+         }
++        // (FM1 Mix patch) back at the probe's start, the registers changed: a busy loop (a counter, a sum),
++        // not a poll with nothing to do. After a few such rounds, the rest of the run in big calls: probing
++        // block by block found nothing more (a state that comes back to the start's would have ended it on
++        // its first return), and its calls of a few instructions each were most of core 1's cost.
++        if probing > 0 && c1.pc == probe.0 {
++            rounds += 1;
++            let q = CORE1_BUSY_ROUNDS.load(std::sync::atomic::Ordering::Relaxed);
++            if q > 0 && rounds >= q {
++                probing = 0;
++            }
++        }
+         if until.is_some_and(|w| !soc.still_waits(0, w)) {
+             break; // cpu0 would get what it spins on now: back to it
+         }
+@@ -831,6 +844,10 @@ fn run_cpu1_in(c1: &mut Cpu, soc: &mut Soc, cycles: u64, probe: (u32, [u32; 16],
+ /// the bus, so the store itself cannot end the run, as a `lockclr` does).
+ const SPIN_CALL: u64 = 64;
+ 
++/// (FM1 Mix patch) rounds of a busy loop after which core 1's probe gives up (0: never, as upstream).
++/// The emulated machine is the same either way (bit for bit): only how core 1's run is cut into calls changes.
++pub static CORE1_BUSY_ROUNDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
+ /// cpu0 alone ran in stretches of this many instructions until it released cpu1, and the rest
+ /// of the stretch it released it in was not run. The block loop stops at the release itself
+ /// now (`run_blocks`), so cpu0 runs alone in one stretch; the instructions it gives up stay the

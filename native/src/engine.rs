@@ -979,6 +979,8 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
     let mut last_ui = Instant::now();
     let mut last_stat = Instant::now();
     let (mut stat_emu, mut stat_wall) = (0u64, Instant::now());
+    let (mut stat_skip, mut stat_starved) = (m.soc.periph.skipped, m.soc.refill.starved);
+    let mut stat_prof = [[0u64; 4]; 2];   // 0.64.0: each core's counters at the last stat (`perf::profile`)
     // the flash: looked at twice a second; a change is published once it has stayed the same for a second
     let (mut last_look, mut looked, mut published) = (Instant::now(), m.soc.flash.mem.clone(), m.soc.flash.mem.clone());
     let (mut moved_at, mut gen) = (Instant::now(), 0u64);
@@ -1169,6 +1171,29 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
             let speed = (e - stat_emu) as f64 / wall.as_secs_f64() / 1000.0;
             sh.load.store((busy.as_secs_f64() / wall.as_secs_f64() * 100.0).round() as u32, Ordering::Relaxed);
             crate::perf::emu(busy.as_nanos() as u64, wall.as_nanos() as u64);
+            {                                           // 0.63.1: speed, skipped waiting, the firmware's missed refills
+                let (sk, sv, hz) = (m.soc.periph.skipped, m.soc.refill.starved, m.soc.periph.hz.max(1));
+                crate::perf::speed(e.saturating_sub(stat_emu) * 1000, wall.as_micros() as u64,
+                    sk.saturating_sub(stat_skip).saturating_mul(1_000_000) / hz, sv.saturating_sub(stat_starved));
+                stat_skip = sk; stat_starved = sv;
+            }
+            {
+                // 0.64.0: the engine's counters while a measure runs. `Cpu::profile` counts the calls into compiled
+                // code; switched on only once the core has run a while (its compiled code is made then: made with
+                // `profile` on, it would count every helper call by name, slowly, for the machine's whole life).
+                let on = crate::perf::profiling();
+                let Machine { cpu, cpu1, .. } = &mut *m;
+                for (k, c) in [Some(cpu), cpu1.as_mut()].into_iter().enumerate() {
+                    let Some(c) = c else { stat_prof[k] = [0; 4]; continue };
+                    c.profile = on && c.insn_count > 50_000_000;
+                    let now = [c.insn_count, c.jit_insns, c.jit_entries, c.route_hist.iter().sum::<u64>()];
+                    if c.profile {
+                        let d: Vec<u64> = (0..4).map(|i| now[i].saturating_sub(stat_prof[k][i])).collect();
+                        if now[0] >= stat_prof[k][0] { crate::perf::profile(k, d[0], d[1], d[2], d[3]); }
+                    }
+                    stat_prof[k] = now;
+                }
+            }
             crate::perf::EMU_QUEUE_US.store((buffered * 1000.0) as u64, Ordering::Relaxed);
             busy = Duration::ZERO;
             *sh.status.lock().unwrap() =

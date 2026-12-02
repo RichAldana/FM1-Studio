@@ -14,7 +14,9 @@ object Perf {
     const val EXT_Q = STAGES + 2
     const val CORE1 = STAGES + 3             // core 1's share of the emulator's time (percent)
     const val HOST = STAGES + 4              // then, per phone core number (16), the share of the thread's time spent on it
-    const val SIZE = STAGES + 4 + 16
+    const val SPEED = STAGES + 4 + 16        // 0.63.1: speed (× real time), its lowest half-second, waiting skipped (%), refills missed
+    const val PROF = SPEED + 4                // 0.64.0: per core: M instructions per emulated s, % compiled, instructions per call, % slow path
+    const val SIZE = PROF + 8
     const val BLOCK = 11
 
     /** each stage's name, as perf.rs orders them */
@@ -63,6 +65,28 @@ object Perf {
             val where = (0 until 16).filter { v[HOST + it] >= 0.5f }.sortedByDescending { v[HOST + it] }
             if (where.isNotEmpty()) append("  ").append(tr("L'émulateur tourne sur", "The emulator runs on")).append(" : ")
                 .append(where.joinToString(", ") { "${pct(v[HOST + it])} " + tr("cœur $it", "core $it") + (f[it]?.let { m -> " ($m MHz)" } ?: "") }).append('\n')
+        }
+        if (v.size >= SIZE && v[SPEED] > 0f) {
+            fun x(f: Float) = "%.2f×".format(f).replace('.', ',')
+            append("  ").append(tr("Vitesse", "Speed")).append(" : ").append(x(v[SPEED])).append(tr(" le temps réel", " real time"))
+                .append(tr(" (${x(v[SPEED + 1])} au plus bas)\n", " (${x(v[SPEED + 1])} at the lowest)\n"))
+            append("  ").append(tr("Attente du firmware sautée", "Firmware's waiting skipped")).append(" : ").append(pct(v[SPEED + 2]))
+                .append(tr(" du temps émulé\n", " of the emulated time\n"))
+            append("  ").append(tr("Son du firmware non rempli à temps", "Firmware's sound not refilled in time")).append(" : ")
+                .append(v[SPEED + 3].toInt()).append(tr(" fois\n", " times\n"))
+        }
+        if (v.size >= SIZE && v[PROF] > 0f) {
+            append(tr("Profil du moteur\n", "Engine profile\n"))
+            for (k in 0..1) {
+                val o = PROF + k * 4
+                if (v[o] <= 0f) continue
+                fun n1(f: Float) = "%.1f".format(f).replace('.', ',')
+                append("  ").append(tr("Cœur $k du FM-1 émulé", "Emulated FM-1's core $k")).append(" : ")
+                    .append("%.0f".format(v[o])).append(tr(" M instructions par seconde émulée, ", " M instructions per emulated second, "))
+                    .append(pct(v[o + 1])).append(tr(" en code compilé, ", " in compiled code, "))
+                    .append(n1(v[o + 2])).append(tr(" instructions par entrée, ", " instructions per entry, "))
+                    .append(n1(v[o + 3])).append(tr(" % en chemin lent\n", " % on the slow path\n"))
+            }
         }
         append("  ").append(stageName(BLOCK)).append(" : ").append(pct(v[BLOCK])).append('\n')
         for (k in 0 until BLOCK) if (k == 0 || v[k] >= 0.05f) append("    ").append(stageName(k)).append(" : ").append(pct(v[k])).append('\n')

@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.63.0"
+const val APP_VERSION = "0.65.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -1292,6 +1292,7 @@ class MainActivity : ComponentActivity() {
         octave = fwInt("oct", 0)
         applyKnobSpeed()
         Native.setHint(prefs.getBoolean("adpf", false))
+        Native.setCore1Busy(prefs.getBoolean("core1Busy", false))
         if (::keysPanel.isInitialized) showOctave()
         balEmuPct = fwInt("balEmu", 0)
         for (i in 0 until 3) eqDb[i] = fwInt("eq$i", 0)
@@ -3199,6 +3200,12 @@ class MainActivity : ComponentActivity() {
             prefs.getBoolean("adpf", false), tag = TAG_RESTART) {
             prefs.edit().putBoolean("adpf", it).apply(); Native.setHint(it); restart()
         }
+        toggle(tr("Cœur 1 accéléré (bêta)", "Faster core 1 (beta)"),
+            tr("Moins de frais quand le second cœur du firmware tourne en boucle (Shrub). Même son au bit près ; à comparer avec « Mesurer 10 s »",
+                "Less overhead while the firmware's second core loops (Shrub). The same sound, bit for bit; compare with \"Measure 10 s\""),
+            prefs.getBoolean("core1Busy", false), tag = tr("bêta", "beta")) {
+            prefs.edit().putBoolean("core1Busy", it).apply(); Native.setCore1Busy(it)
+        }
         toggle(tr("Puce flash récente", "Recent flash chip"), tr("UC25HQ80, des FM-1 récents", "UC25HQ80, on recent FM-1s"), newChip, tag = TAG_RESTART) {
             newChip = it; prefs.edit().putBoolean("newChip", it).apply(); restart()
         }
@@ -4438,11 +4445,13 @@ class MainActivity : ComponentActivity() {
         if (measuring) return
         measuring = true
         val v = FloatArray(Perf.SIZE)
+        Native.perfProfile(true)
         Native.perfTake(v)          // (from now)
         notify(tr("Mesure pendant $secs s : joue comme d'habitude…", "Measuring for $secs s: play as usual…"), true)
         sheet?.refresh()
         ui.postDelayed({
             measuring = false
+            Native.perfProfile(false)
             if (!running) { sheet?.refresh(); return@postDelayed }
             Native.perfTake(v)
             val txt = Perf.report(v, audio.outLatencyMs(), perfContext(), perfDevice())

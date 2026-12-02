@@ -1519,6 +1519,31 @@ Liste complète dans `docs/MULTI-SOURCES.md` § 2 (G1 à G8 : interrupteur étei
 - Limite : la partie `sched_getcpu` n'existe que pour Android et n'a pas pu être compilée dans le bac à sable (pas de cible Android) ; si le build échoue, c'est là.
 - Suite selon les chiffres : épinglage sur le gros cœur (option) ; second fil (chantier fm1-emu) seulement si la part du cœur 1 est forte.
 
+## Mesures Shrub du 2 décembre (0.63.0, Pixel 8a) et conclusion
+- 240 MHz : émulateur 99 %, cœur 1 = 39 % du temps de l'émulateur, 100 % sur le cœur 8 (2914 MHz), file émulée 12 ms.
+- 120 MHz : émulateur 99 %, cœur 1 = 33 %, 100 % sur le cœur 8, file émulée 6 ms. Shrub y tient mais sans marge
+  (le 99 % est du vrai calcul : le fil dort 1 ms dès qu'il est en avance ; et fm1-emu saute déjà l'attente du firmware).
+- Épinglage sur le gros cœur : inutile (Android le fait déjà, 100 % sur le cœur 8). Abandonné.
+- Second fil : gain théorique plafonné à 1,5–1,6× (le cœur 0 reste seul à 61–67 %), donc ~180 MHz au mieux, pas 240.
+  En pratique bien moins : les deux cœurs se recalent toutes les 1024 instructions (quelques µs) ; une synchro entre
+  deux fils coûte du même ordre, et agrandir la tranche change le comportement (son plus identique). Pas rentable : non retenu.
+- Réévaluation (passage sur Opus, 2 déc.) : conclusion confirmée.
+- Piste retenue si besoin de marge : profil du temps de l'émulateur pendant Shrub (exécution JIT, retombées dans
+  l'interpréteur, recompilations JIT, périphériques, accès mémoire lents) pour viser la zone la plus chère.
+- Mesures bon marché à ajouter au rapport (non codé, attendre le go) : vitesse « × temps réel » et part du temps émulé
+  sautée par l'attente (fm1_soc `skip_idle`) à chaque fréquence.
+
+## Rapport Harbor fourni par Richard (2 déc., Pixel 8a, Shrub V1.33)
+- Harbor (autre app) : Shrub 240 MHz → 0,43–0,66× le temps réel ; 200 MHz → 0,57–0,69× ; 160 MHz → 0,68–0,76×. Ne tient nulle part.
+- Autres firmwares à 240 MHz dans Harbor : ZEN 2,1×, GHOULBOX 2,2×, PurpleMonkey 2,2×, Vector37 2,4×, Monk 3,5×,
+  Fart Machine 3,2× ; GuitChordi limite (0,96–1,02×). Shrub et GuitChordi sont les deux lourds.
+- Lecture : 240 MHz demande ~2,1–2,3× ce cœur → hors de portée d'un second fil (≤1,6×) et de toute optimisation réaliste.
+- Le coût ne suit pas la fréquence (–33 % de MHz → seulement ~–15 % de travail) : une grosse part du travail de Shrub
+  est fixe par seconde de son. La ligne « attente sautée » de notre rapport dirait pourquoi.
+- La vitesse baisse avec le temps à fréquence fixe (0,65× → 0,43× en 45 s à 240 MHz) : chauffe probable du téléphone.
+- À faire par Richard (sans code) : Shrub dans Harbor à 120 MHz (même jeu), pour comparer les deux apps ; et Shrub dans
+  FM1 Mix à 120 MHz pendant 10 min, pour voir si la chauffe le fait décrocher.
+
 ## Miniatures dans le catalogue des firmwares (demande du 1er décembre) — en attente
 - Choix de Richard : option 1 = images du Hub (thefirmwarehub.com/catalog.json), chargées à l'affichage, gardées sur le téléphone, icône par défaut sinon, vignette à gauche de chaque ligne, disposition inchangée.
 - Bloqué : (a) le catalogue du Hub n'est pas lisible depuis le bac à sable ; savoir s'il a un champ d'image (Richard doit coller une entrée) ; (b) droit d'afficher ces images : demander à zvenson (Hub) — doute de licence → un humain.
@@ -1553,3 +1578,32 @@ Liste complète dans `docs/MULTI-SOURCES.md` § 2 (G1 à G8 : interrupteur étei
 - MASTER : face lisse, aiguille ivoire, arc ambre. KNOB1–4 : rebord strié, aiguille ambre. SELECT/PRST/ALGO : même face sombre, lisse, point ivoire, sans lumière.
 - Crans : s'allument légèrement quand on tourne (le cran sous l'aiguille plus fort), s'éteignent en ~0,9 s.
 - Boutons : variante 1 (contour ambre fin + diode centrée en haut) + léger dégradé de face.
+
+## 0.63.1 — mesures ajoutées (vitesse, attente sautée, remplissages manqués)
+- perf.rs `speed()` alimenté toutes les 0,5 s par la boucle de l'émulateur : temps émulé/temps réel, minimum par demi-seconde,
+  `periph.skipped` converti en µs émulées, `refill.starved` (son du firmware non rempli : il casse sur tout appareil).
+- Le rapport affiche les trois lignes sous « L'émulateur tourne sur ».
+
+## Audit des performances (2 déc.) — voir docs/AUDIT-PERF.md
+- Moteur = fm1-emu (MIT), commit 7042b51 ; Harbor tourne sur le même moteur. Trois passes de vitesse déjà faites en amont.
+- Pistes : A profil dans l'app (compteurs publics de fm1-core, sans toucher fm1-emu) ; B codegen-units=1 ; C fm1-emu à jour
+  (f5dc1d9 : paires 64 bits collées) ; D PGO ; E/F/G optimisations dans fm1-emu, à proposer en PR à l'amont ; H second fil non retenu.
+- Réaliste : 1,15–1,4× → Shrub ~140–170 MHz sur le Pixel 8a. En attente de la décision de Richard.
+- Trouvé : images d'écran par firmware dans fm1-emu (web/shots, 358) → miniatures possibles, droits à demander ; aucune notation dans ce catalogue.
+
+## 0.64.0 — A, B, C de l'audit (2 déc.)
+- C : fm1-emu passé de 7042b51 à 364138f (workflows build + release). Shrub dans le bac à sable : +10–15 %, son identique au bit près. Tests natifs : 99 OK.
+- B : `codegen-units = 1` (native/Cargo.toml). Pas de gain mesurable sur PC, son identique ; à juger sur le téléphone.
+- A : profil du moteur pendant « Mesurer 10 s » (Native.perfProfile) : par cœur, M instructions par seconde émulée, % en code compilé, instructions par entrée, % en chemin lent. `Cpu::profile` activé seulement après 50 M instructions (son code compilé est déjà fait : sinon il compterait chaque helper par nom, lentement).
+- Découverte : le cœur 1 de Shrub tourne en boucle d'attente (parcourt la flash, compte ses tours) : 57–68 % des instructions, 9,4 instructions par entrée dans le JIT. Détail dans docs/AUDIT-PERF.md §7. Piste : proposer à fm1-emu que le cœur 1 boucle plus longtemps dans le code compilé.
+- Si l'APK plante au démarrage : revenir au commit 7042b51 dans les deux workflows (voir « APK debug qui se ferme aussitôt »).
+
+## 0.65.0 — « Cœur 1 accéléré (bêta) » : correctif à nous sur fm1-emu (2 déc.)
+- Cause trouvée (bac à sable, Shrub) : la sonde d'attente du cœur 1 (`run_cpu1_in`, 512 instructions bloc par bloc) ne
+  trouve jamais d'attente dans la boucle de Shrub (registres qui changent) et fait 24 M d'appels de ~4,6 instructions
+  en 3 s (96 % des appels du cœur 1). Correctif : après 4 retours au départ avec d'autres registres, fin de la sonde.
+- `patches/fm1-emu-core1-busy-loop.patch`, appliqué par les workflows et `build-native.sh` ; `CORE1_BUSY_ROUNDS` (0 = d'origine).
+- Mesuré sur PC : Shrub +35–45 % à 120 MHz, +27 % à 240 MHz ; M-VAVE V15 jusqu'à +42 %, clatter +27 % ; les autres égaux.
+  Son identique au bit près sur 18 firmwares (Shrub + 17 du catalogue clonés depuis GitHub).
+- Option désactivée par défaut, réglable sans redémarrer. Si confirmé sur téléphone : l'activer par défaut, et le proposer à Joakim Eriksson (avec l'accord de Richard).
+- Calcul déporté dans le cloud : non retenu (latence réseau, gigue, hors ligne, coût serveur) — voir réponse du 2 déc.

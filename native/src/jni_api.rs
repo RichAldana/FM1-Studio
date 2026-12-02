@@ -588,9 +588,15 @@ pub extern "system" fn Java_app_fm1mix_Native_fxReturnMode(_e: JNIEnv, _c: JClas
 /// sound lasts, then the emulator's thread in percent, then the emulated sound's queue and the real FM-1's (ms).
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_perfTake(env: JNIEnv, _c: JClass, out: jni::objects::JFloatArray) {
-    let mut v = [0f32; crate::perf::STAGES + 4 + crate::perf::CORES];
+    let mut v = [0f32; crate::perf::STAGES + 4 + crate::perf::CORES + crate::perf::EXTRA];
     crate::perf::take(&mut v);
     let _ = env.set_float_array_region(&out, 0, &v);
+}
+
+/// 0.64.0: the engine's counters on (a measure runs) or off (`perf::set_profiling`)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_perfProfile(_env: JNIEnv, _c: JClass, on: jni::sys::jboolean) {
+    crate::perf::set_profiling(on != 0);
 }
 
 /// Every effect on its own for `secs` of sound (fx::bench): "id<TAB>percent" lines, or "error: …". Slow: off the
@@ -647,6 +653,13 @@ pub extern "system" fn Java_app_fm1mix_Native_setLoopBal(_e: JNIEnv, _c: JClass,
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_setHint(_e: JNIEnv, _c: JClass, on: jboolean) {
     crate::hint::ON.store(on != 0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 0.65.0 (beta): core 1's probe gives up on a busy loop after 4 rounds (patches/fm1-emu-core1-busy-loop.patch); off:
+/// upstream's behaviour. The machine runs the same either way, bit for bit.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_setCore1Busy(_e: JNIEnv, _c: JClass, on: jboolean) {
+    fm1_soc::machine::CORE1_BUSY_ROUNDS.store(if on != 0 { 4 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The knobs' speed: quarter detents per detent turned (1, 2, 4, 8), and whether it scales SELECT, ALGORITHM and

@@ -25,6 +25,7 @@ cc = "1"
 [profile.release]
 opt-level = 3
 lto = true
+codegen-units = 1   # 0.64.0: one unit, so the optimiser sees the whole engine at once (same code, same sound)
 
 # a workspace of its own: cargo must not look at a Cargo.toml further up
 [workspace]
