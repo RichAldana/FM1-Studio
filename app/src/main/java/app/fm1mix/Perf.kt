@@ -18,7 +18,8 @@ object Perf {
     const val PROF = SPEED + 4                // 0.64.0: per core: M instructions per emulated s, % compiled, instructions per call, % slow path
     const val PHASE = PROF + 8                // 0.66.1: where the emulator's thread is (%): outside, core 0 loop, core 0 compiled, core 1 loop, core 1 compiled; then the samples
     const val PC = PHASE + 6                  // 0.66.2: core 1's busiest 64-byte zone: its share (%), the zone's address / 64, the busiest three's share (%), samples
-    const val SIZE = PC + 4
+    const val EXIT = PC + 4                   // 0.66.4: why core 1's compiled code left: % budget spent, % unlinked chain exit, % other, % other kinds, interpreted blocks, their instructions, exits, then 2 × (pc high, pc low, share %)
+    const val SIZE = EXIT + 13
     const val BLOCK = 11
 
     /** each stage's name, as perf.rs orders them */
@@ -91,6 +92,16 @@ object Perf {
             append("  ").append(tr("Même zone de 64 octets à ", "The same 64-byte zone at ")).append("%.0f %%".format(v[PC]))
                 .append(" (0x").append(java.lang.Long.toHexString(v[PC + 1].toLong() shl 6)).append(")")
                 .append(tr(", les trois zones les plus visitées : ", ", the three busiest zones: ")).append("%.0f %%".format(v[PC + 2])).append('\n')
+        }
+        if (v.size >= SIZE && v[EXIT + 6] > 0f) {
+            append(tr("Cœur 1 : pourquoi son code compilé ressort (", "Core 1: why its compiled code leaves (")).append(v[EXIT + 6].toInt()).append(tr(" sorties)\n", " exits)\n"))
+            append("  ").append(tr("appel épuisé ", "call spent ")).append(pct(v[EXIT])).append(tr(", sortie non chaînée ", ", unlinked chain exit ")).append(pct(v[EXIT + 1]))
+                .append(tr(", autre ", ", other ")).append(pct(v[EXIT + 2])).append(tr(", interruption ou rien exécuté ", ", interrupt or nothing run ")).append(pct(v[EXIT + 3])).append('\n')
+            append("  ").append(tr("blocs exécutés sans code compilé : ", "blocks run without compiled code: ")).append(v[EXIT + 4].toInt())
+                .append(" (").append(v[EXIT + 5].toInt()).append(tr(" instructions)\n", " instructions)\n"))
+            for (i in 0..1) if (v[EXIT + 9 + 3 * i] > 0f)
+                append("  ").append(tr("sorties à 0x", "exits at 0x")).append(java.lang.Long.toHexString((v[EXIT + 7 + 3 * i].toLong() shl 16) or v[EXIT + 8 + 3 * i].toLong()))
+                    .append(" : ").append(pct(v[EXIT + 9 + 3 * i])).append('\n')
         }
         if (v.size >= SIZE && v[PROF] > 0f) {
             append(tr("Profil du moteur\n", "Engine profile\n"))

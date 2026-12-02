@@ -785,3 +785,6 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 ## 0.66.3 — option « Cœur 1 accéléré (bêta) » renforcée
 - Le rapport de mesure dit maintenant « cœur 1 accéléré (bêta) : oui/non ». Mesurer Shrub préset gourmand à 120 MHz avec l'option coupée puis activée (même préset, même durée, moteur sur le gros cœur).
   PC : option 0.65.0 ≈ +40 %, 0.66.3 ≈ +5–10 % de plus. Téléphone attendu : à confirmer. Le son doit rester le même.
+
+## 0.66.4 — pourquoi le code compilé du cœur 1 ressort
+- Mesure Shrub préset gourmand, 120 MHz, option coupée puis activée : le rapport a une section « Cœur 1 : pourquoi son code compilé ressort » (appel épuisé / sortie non chaînée / autre / interruption ou rien exécuté, blocs exécutés sans code compilé, adresses des sorties les plus fréquentes). Coller les deux rapports.

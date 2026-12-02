@@ -1,5 +1,5 @@
 diff --git a/crates/fm1-core/src/lib.rs b/crates/fm1-core/src/lib.rs
-index 27bbbb8..7028ed8 100644
+index 27bbbb8..a235fb2 100644
 --- a/crates/fm1-core/src/lib.rs
 +++ b/crates/fm1-core/src/lib.rs
 @@ -671,6 +671,9 @@ impl Cpu {
@@ -12,7 +12,7 @@ index 27bbbb8..7028ed8 100644
          let mut n = 0u32;
          // pair / predicated block / rep loop in progress: every instruction
          // then takes the careful path (it can end one and free interrupts)
-@@ -820,7 +823,10 @@ impl Cpu {
+@@ -820,8 +823,14 @@ impl Cpu {
                          let cap = if inside { (limit - n).min(insns) } else if open { budget - n } else { limit - n };
                          let entry = pc;
                          // SAFETY: code was compiled for this bus type and memory map
@@ -21,9 +21,24 @@ index 27bbbb8..7028ed8 100644
                          let (k, slot, stop) = unsafe { jit::run(code, self, bus, &mem, extra, cap, inside) };
 +                        if ph { PHASE.store(1 + 2 * (self.core_id & 1) as u8, std::sync::atomic::Ordering::Relaxed); }
                          if self.profile { self.jit_entries += 1; self.jit_insns += k as u64; }
++                        if ph && self.core_id & 1 == 1 {
++                            exit_note(if k == 0 { 4 } else if stop { 3 } else if k >= cap { 0 } else if !slot.is_null() { 1 } else { 2 }, self.pc);
++                        }
                          if k > 0 {
                              n += k;
-@@ -3900,6 +3906,11 @@ pub use fm1_isa::composed_imm;
+                             if open {
+@@ -963,6 +972,10 @@ impl Cpu {
+             #[cfg(not(native_jit))]
+             let _ = whole;
+             interpreted = true;
++            if self.core_id & 1 == 1 && PHASES_ON.load(std::sync::atomic::Ordering::Relaxed) {
++                EXIT[5].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                EXIT[6].fetch_add(len as u64, std::sync::atomic::Ordering::Relaxed);
++            }
+             // a RAM block: a store into one of its own later instructions (the bus counts writes
+             // to code words) ends it there, and the rest is built again from what memory holds,
+             // as `step` fetches it and compiled code's `h_write` leaves
+@@ -3900,6 +3913,29 @@ pub use fm1_isa::composed_imm;
  
  /// Table-less class for the 64-bit pair op family (`d0/d8/f8/fc/fe/f6 e1`); the
  /// raw decoder in `execute` ignores everything but `len`.
@@ -31,6 +46,24 @@ index 27bbbb8..7028ed8 100644
 +/// cores' runs, 1/3 the engine's own loop of core 0/1, 2/4 inside compiled code of core 0/1. Only written while `PHASES_ON`.
 +pub static PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 +pub static PHASES_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++/// 0.66.4: why core 1's compiled code left (only written while `PHASES_ON`): 0 the call's budget was spent, 1 a chained exit not yet
++/// linked, 2 another exit (a stop, the room, a computed jump), 3 a swapped pair ended with an interrupt pending, 4 it ran nothing;
++/// 5, 6 blocks run interpreted instead, and their instructions. `EXIT_PCS`: where the exits of kind 1 and 2 were (pc, count; 32 slots).
++pub static EXIT: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
++pub static EXIT_PCS: [(std::sync::atomic::AtomicU32, std::sync::atomic::AtomicU64); 32] =
++    [const { (std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU64::new(0)) }; 32];
++fn exit_note(kind: usize, pc: u32) {
++    use std::sync::atomic::Ordering::Relaxed;
++    EXIT[kind].fetch_add(1, Relaxed);
++    if kind == 1 || kind == 2 {
++        let slot = &EXIT_PCS[((pc >> 1) as usize) & 31];
++        if slot.0.load(Relaxed) != pc {
++            slot.0.store(pc, Relaxed);
++            slot.1.store(0, Relaxed);
++        }
++        slot.1.fetch_add(1, Relaxed);
++    }
++}
 +
  static PAIR_OP_RAW: fm1_isa::IsaEntry = fm1_isa::IsaEntry {
      name: "pair_op_raw",

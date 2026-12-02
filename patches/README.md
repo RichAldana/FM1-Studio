@@ -17,5 +17,5 @@ Pour construire en local : `git -C third_party/fm1-emu apply ../../patches/fm1-e
 (`build-native.sh` le fait).
 
 - `fm1-emu-phase-sampler.patch` (0.66.1) : deux variables (`PHASE`, `PHASES_ON`) dans fm1-core, écrites seulement pendant
-  « Mesurer 10 s » : où est le fil de l'émulateur (boucle du moteur ou code compilé, de chaque cœur). Hors mesure, un
+  « Mesurer 10 s » (0.66.4 : aussi `EXIT`/`EXIT_PCS`, pourquoi le code compilé du cœur 1 ressort) : où est le fil de l'émulateur (boucle du moteur ou code compilé, de chaque cœur). Hors mesure, un
   seul test d'un drapeau par passage. Sur PC, Shrub 120 MHz : même vitesse (±5 %) et même son au bit près.
