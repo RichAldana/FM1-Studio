@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.66.2"
+const val APP_VERSION = "0.66.3"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -4428,6 +4428,7 @@ class MainActivity : ComponentActivity() {
     private fun perfContext(): List<String> {
         val c = ArrayList<String>()
         c.add(firmwareLabel(firmware) + " · " + clockName())
+        c.add(tr("cœur 1 accéléré (bêta) : ", "core 1 boost (beta): ") + if (prefs.getBoolean("core1Busy", false)) tr("oui", "yes") else tr("non", "no"))
         val fx = (0 until FxState.TRACKS).filter { FxState.selected[it] >= 0 }.map { t ->
             (FxState.catalog?.let { cat -> cat.all.getOrNull(FxState.selected[t])?.let { cat.shown(it.label) } } ?: "?") + " (" + FxState.name(t) + ")" }
         if (fx.isNotEmpty()) c.add(tr("effets : ", "effects: ") + fx.joinToString(", "))

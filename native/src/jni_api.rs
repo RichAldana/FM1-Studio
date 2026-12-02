@@ -660,6 +660,8 @@ pub extern "system" fn Java_app_fm1mix_Native_setHint(_e: JNIEnv, _c: JClass, on
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_setCore1Busy(_e: JNIEnv, _c: JClass, on: jboolean) {
     fm1_soc::machine::CORE1_BUSY_ROUNDS.store(if on != 0 { 4 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+    // 0.66.3: and its calls once the probe has given up: 4096 instructions (a slice's whole run) instead of 256
+    fm1_soc::machine::CORE1_BUSY_CHUNK.store(if on != 0 { 4096 } else { 256 }, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The knobs' speed: quarter detents per detent turned (1, 2, 4, 8), and whether it scales SELECT, ALGORITHM and

@@ -781,3 +781,7 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 ## 0.66.2 — où est le cœur 1
 - Mesure Shrub (préset gourmand, 120 MHz) : le rapport a une ligne « Cœur 1 : où il est » (part de la zone de 64 octets la plus visitée, son adresse, part des trois plus visitées).
   Lecture : une zone à ~90 % et adresse proche de 0x1c00f40 = le cœur 1 attend (boucle inutile). Beaucoup de zones à faible part = il travaille vraiment.
+
+## 0.66.3 — option « Cœur 1 accéléré (bêta) » renforcée
+- Le rapport de mesure dit maintenant « cœur 1 accéléré (bêta) : oui/non ». Mesurer Shrub préset gourmand à 120 MHz avec l'option coupée puis activée (même préset, même durée, moteur sur le gros cœur).
+  PC : option 0.65.0 ≈ +40 %, 0.66.3 ≈ +5–10 % de plus. Téléphone attendu : à confirmer. Le son doit rester le même.

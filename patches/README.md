@@ -9,6 +9,8 @@ est reconnu). La licence MIT de fm1-emu s'applique aussi à ces correctifs (THIR
   cœur 0), la sonde bloc par bloc s'arrête après 4 tours et le reste du créneau part en gros appels. La machine
   émulée est la même au bit près ; seul le découpage des appels change. `CORE1_BUSY_ROUNDS` = 0 : comportement
   d'origine. Mesuré sur PC : Shrub +35–45 % à 120 MHz, +27 % à 240 MHz ; son identique sur 18 firmwares.
+  0.66.3 : `CORE1_BUSY_CHUNK` (256 par défaut, 4096 avec l'option) : taille des appels une fois la sonde arrêtée ;
+  son identique au bit près à 120 et 240 MHz (8 s), ≈ +5–10 % de plus sur PC.
   À proposer à fm1-emu une fois validé sur téléphone.
 
 Pour construire en local : `git -C third_party/fm1-emu apply ../../patches/fm1-emu-core1-busy-loop.patch`

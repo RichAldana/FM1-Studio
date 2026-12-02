@@ -1627,3 +1627,4 @@ Liste complète dans `docs/MULTI-SOURCES.md` § 2 (G1 à G8 : interrupteur étei
 - Décision à prendre selon le rapport du Pixel : si la « boucle du moteur » domine (comme sur PC : ~72 %), la piste 2 (restructurer la boucle, en option bêta) a un sens ; sinon non.
 
 - 0.66.2 : compteur « Cœur 1 : où il est » ; rapports 0.66.1 préset gourmand : 120 MHz 0,80×, 240 MHz 0,66× (cœur 1 = 60 % du temps) ; léger 240 MHz 1,00×. Piste 2 (boucle du moteur) écartée : ≈ +20 % au mieux.
+- Shrub : le son est mauvais sous 120 MHz (retour de Richard) → 120 MHz est le minimum utile. Préset gourmand à 120 MHz : 0,80× sur Pixel 8a. Reste : option cœur 1 accéléré (≈+10 %) et piste 2 (≈+20 % au mieux), cumulées peut-être suffisant, non garanti.
