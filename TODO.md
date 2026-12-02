@@ -1607,3 +1607,21 @@ Liste complète dans `docs/MULTI-SOURCES.md` § 2 (G1 à G8 : interrupteur étei
   Son identique au bit près sur 18 firmwares (Shrub + 17 du catalogue clonés depuis GitHub).
 - Option désactivée par défaut, réglable sans redémarrer. Si confirmé sur téléphone : l'activer par défaut, et le proposer à Joakim Eriksson (avec l'accord de Richard).
 - Calcul déporté dans le cloud : non retenu (latence réseau, gigue, hors ligne, coût serveur) — voir réponse du 2 déc.
+
+## FAIT en 0.66.0 (était en attente)
+- Raccourci vitesse des potards (appui long sur MASTER) : décalé de 1 cm vers la droite (FloatKnob `shift`, uniquement pour MASTER).
+- Mixeur et EQ : la colonne radio n'est plus affichée (son volume reste dans Réglages › Radio web).
+
+## 2 déc., rapports 0.65.0 (Pixel 8a, Shrub, son lourd)
+- « Cœur 1 accéléré » : ~+10 % au mieux sur le téléphone (bruit ±10–20 %) → laissée désactivée, ne pas activer par défaut.
+- Shrub avec un son lourd ne tient pas à 120 MHz (×0,42) ; réaliste : ~50 MHz pour tenir. Piste : essayer les MHz les plus bas.
+- Un rapport collé à 09:59 montrait « Émulateur 0,0 % » et aucune ligne de vitesse : la mesure a été prise émulateur arrêté ; à refaire.
+- Profil PC : 72 % du temps dans la boucle Rust du moteur (run_stretch, exec_rare…), 23 % dans le code compilé — voir AUDIT-PERF §8.
+
+## 0.66.0 — horloges 100, 80 et 60 MHz (2 déc.)
+- Bac à sable, Shrub : 80 MHz 0,91×, 60 MHz 1,23×, 50 MHz 1,35× mais le son du firmware saute (327 demi-tampons). Donc ~60 MHz = plancher de Shrub.
+- Choix à la main seulement : « Auto » et « Auto adaptatif » ne descendent pas sous 80.
+
+## 0.66.1 — compteurs sur le téléphone (2 déc.)
+- `patches/fm1-emu-phase-sampler.patch` + échantillonneur (perf.rs, toutes les 0,25 ms pendant la mesure) : part du temps dans le code compilé et dans la boucle du moteur, par cœur. Le code compilé inclut ses appels d'aide. Test sur PC : Shrub, même son au bit près, vitesse égale (±5 %).
+- Décision à prendre selon le rapport du Pixel : si la « boucle du moteur » domine (comme sur PC : ~72 %), la piste 2 (restructurer la boucle, en option bêta) a un sens ; sinon non.

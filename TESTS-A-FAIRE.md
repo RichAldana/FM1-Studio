@@ -15,6 +15,10 @@ Légende : **[téléphone]** = l'app seule suffit ; **[FM-1]** = il faut le vrai
 - [ ] `0.64.0` **[téléphone]** Les mêmes trois mesures avec l'ADPF activé (Réglages › Machine).
 - [ ] `0.64.0` **[téléphone]** Shrub à 120 MHz pendant 10 min : décroche-t-il avec la chauffe ?
 - [ ] `0.64.0` **[téléphone]** Facultatif : Shrub dans Harbor à 120 MHz (même jeu), pour comparer les deux apps.
+- [ ] `0.66.1` **[téléphone]** Shrub avec ton son lourd, 120 MHz : « Mesurer 10 s » → copier le rapport entier : la nouvelle section « Où est le fil de l'émulateur » (code compilé / boucle du moteur, cœur 0 et cœur 1) dit où le téléphone dépense son temps. À faire une fois avec « Cœur 1 accéléré » coupé.
+- [ ] `0.66.0` **[téléphone]** Vitesse de l'émulateur : 100, 80, 60 MHz apparaissent ; Shrub avec ton son lourd : « Mesurer 10 s », ligne Vitesse ≥ 1,00× ? le son du firmware est-il intact (pas de saut) ? Noter la plus basse fréquence qui tient.
+- [ ] `0.66.0` **[téléphone]** Appui long sur MASTER : le sélecteur de vitesse des potards apparaît 1 cm plus à droite, le doigt ne le cache plus.
+- [ ] `0.66.0` **[téléphone]** Mixeur et EQ : plus de colonne RADIO, même si la radio web est activée.
 - [ ] `0.65.0` **[téléphone]** Réglages › Machine › « Cœur 1 accéléré (bêta) » : Shrub à 120 puis 180 MHz, Mesurer 10 s avec l'option coupée puis activée (même jeu). Comparer « Vitesse » et « Profil du moteur » (instructions par entrée du cœur 1). Écouter : aucune différence de son attendue.
 
 | Priorité | Ce que c'est | Pourquoi |

@@ -40,12 +40,12 @@ class FloatKnob(private val d: Float) {
      * Shown at the finger ([x], [y]) on step [at]; [right]: beside it on the right (else on the left), kept inside
      * [w] x [h].
      */
-    fun show(x: Float, y: Float, at: Int, right: Boolean, w: Float, h: Float) {
+    fun show(x: Float, y: Float, at: Int, right: Boolean, w: Float, h: Float, shift: Float = 0f) {
         index = at.coerceIn(0, maxOf(0, labels.size - 1))
         startIndex = index
         startY = y
         val rad = radius()
-        val off = rad + 34f * d
+        val off = rad + 34f * d + shift          // (shift: further from the finger, so it does not hide the knob)
         cx = (if (right) x + off else x - off).coerceIn(rad + 6f * d, maxOf(rad + 6f * d, w - rad - 6f * d))
         cy = (y - 8f * d).coerceIn(rad + 6f * d, maxOf(rad + 6f * d, h - rad - 22f * d))
         shown = true

@@ -64,7 +64,7 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
         if (potId < 0 || potMoved || potHoldLabels.isEmpty()) return@Runnable
         potHeld = true
         holdKnob.labels = potHoldLabels; holdKnob.title = potHoldTitle
-        holdKnob.show(potX0, potY0, potHoldAt(), true, width.toFloat(), height.toFloat())
+        holdKnob.show(potX0, potY0, potHoldAt(), true, width.toFloat(), height.toFloat(), resources.displayMetrics.xdpi / 2.54f)   // 0.66.0: 1 cm further right: the finger hid it
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         parent?.requestDisallowInterceptTouchEvent(true)
         invalidate()

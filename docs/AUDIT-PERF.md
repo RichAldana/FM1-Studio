@@ -103,3 +103,18 @@ utiles pour comparer, pas comme valeurs absolues. Bruit de mesure ici : ±10 %.
      d'entrées). Gain partiel, son identique possible. À proposer à Joakim Eriksson avec ces mesures.
   2. **Sauter l'attente** : pas sans changer ce que le firmware voit (ses compteurs de tours en mémoire partagée,
      peut-être son indicateur de charge) → son non garanti identique. Non recommandé.
+
+## 8. Rapports du téléphone (0.65.0, Pixel 8a, Shrub, son très chargé) et profil du moteur sur PC (2 déc.)
+- Téléphone, option « Cœur 1 accéléré » coupée : 120 MHz 0,42×, 160 MHz 0,35×, 200 MHz 0,28×. Activée : 0,24× (le fil a quitté le
+  gros cœur : mesure invalide), 0,38×, 0,31× (≈ +10 %, dans le bruit). Vitesse × MHz ≈ constante (50–56) : à ce jeu, Shrub
+  demande ~2,4× le cœur le plus rapide à 120 MHz ; il lui faudrait environ 50 MHz pour tenir. Richard confirme : « ça ne passe pas
+  à 120 MHz, ressenti ×0,4 ; cela dépend du son joué, pas du firmware ».
+- Cœur 0 et cœur 1 font chacun ~120 M instructions par seconde émulée et se partagent le temps 47/53 % : plus de gaspillage propre au
+  cœur 1 sur le téléphone (36–62 instructions par entrée, contre 9 sur PC).
+- Profil du PC (perf, Shrub 120 MHz, x86-64) : le code compilé ne prend que 23 % du temps ; 72 % sont dans la boucle Rust du moteur :
+  `run_stretch` 21 %, `exec_rare` 8+3 %, `h_op` 7+3 %, `run_cpu1_in` 6,5 %, `run_blocks` 4 %, `block_at` 3,4 %, `memcmp` 2,9 % (la sonde
+  du cœur 1 qui compare les registres). Le cœur 1 de Shrub ne fait aucun appel d'aide (`helpers: {}`) : ses lectures ne sont pas en cause.
+  Le cœur 0 fait 21 M appels `Raw21` (paires 64 bits) pour 324 M instructions (6,5 %), 4 M `LdPair`, 0,9 M `StPair`.
+- Boucle du cœur 1 (0x01c00f56–0x01c00fda) : attend un message dans la mémoire partagée (0x01c7f800) ; sans message, additionne la flash
+  mot à mot (r13 += [r14++]), puis une petite pause de 8 tours. `csync` y est un `Nop` pour le JIT.
+- Limite : ce profil est x86-64. Sur le téléphone (arm64) la répartition peut différer ; on ne l'a pas mesurée.

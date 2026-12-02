@@ -16,7 +16,8 @@ object Perf {
     const val HOST = STAGES + 4              // then, per phone core number (16), the share of the thread's time spent on it
     const val SPEED = STAGES + 4 + 16        // 0.63.1: speed (× real time), its lowest half-second, waiting skipped (%), refills missed
     const val PROF = SPEED + 4                // 0.64.0: per core: M instructions per emulated s, % compiled, instructions per call, % slow path
-    const val SIZE = PROF + 8
+    const val PHASE = PROF + 8                // 0.66.1: where the emulator's thread is (%): outside, core 0 loop, core 0 compiled, core 1 loop, core 1 compiled; then the samples
+    const val SIZE = PHASE + 6
     const val BLOCK = 11
 
     /** each stage's name, as perf.rs orders them */
@@ -74,6 +75,15 @@ object Perf {
                 .append(tr(" du temps émulé\n", " of the emulated time\n"))
             append("  ").append(tr("Son du firmware non rempli à temps", "Firmware's sound not refilled in time")).append(" : ")
                 .append(v[SPEED + 3].toInt()).append(tr(" fois\n", " times\n"))
+        }
+        if (v.size >= SIZE && v[PHASE + 5] > 0f) {
+            fun q(f: Float) = "%.0f %%".format(f)
+            append(tr("Où est le fil de l'émulateur (", "Where the emulator's thread is (")).append(v[PHASE + 5].toInt()).append(tr(" relevés)\n", " samples)\n"))
+            append("  ").append(tr("Cœur 0 : code compilé ", "Core 0: compiled code ")).append(q(v[PHASE + 2]))
+                .append(tr(", boucle du moteur ", ", the engine's loop ")).append(q(v[PHASE + 1])).append('\n')
+            append("  ").append(tr("Cœur 1 : code compilé ", "Core 1: compiled code ")).append(q(v[PHASE + 4]))
+                .append(tr(", boucle du moteur ", ", the engine's loop ")).append(q(v[PHASE + 3])).append('\n')
+            append("  ").append(tr("Hors des cœurs (attente, périphériques entre deux créneaux) : ", "Outside the cores (waiting, peripherals between slices): ")).append(q(v[PHASE])).append('\n')
         }
         if (v.size >= SIZE && v[PROF] > 0f) {
             append(tr("Profil du moteur\n", "Engine profile\n"))

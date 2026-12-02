@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.65.0"
+const val APP_VERSION = "0.66.1"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -2729,7 +2729,7 @@ class MainActivity : ComponentActivity() {
     /** the mixer page as the settings are (they change from the menu too) */
     private fun syncMixer() {
         if (!::mixView.isInitialized) return
-        mixView.radioOn = ifOn("radio")
+        mixView.radioOn = false          // 0.66.0: no radio strip in the mixer (its volume is in Settings › Web radio)
         mixView.set(intArrayOf(gEmuPct, gExtPct, masterPct, loopPct, prefs.getInt("radioVol", 80)), eqDb, muted)
     }
 
@@ -3727,7 +3727,10 @@ class MainActivity : ComponentActivity() {
         group()
         choice("Auto", if (m != null) tr("Le minimum mesuré pour ce firmware ($m MHz) avec une marge : ${clockFor(firmware).takeIf { mhz == MHZ_AUTO } ?: (minOf(240, maxOf(80, (m * 5 / 4 + 9) / 10 * 10)))} MHz, moins de travail pour le téléphone", "The minimum measured for this firmware ($m MHz) with a margin: ${clockFor(firmware).takeIf { mhz == MHZ_AUTO } ?: (minOf(240, maxOf(80, (m * 5 / 4 + 9) / 10 * 10)))} MHz, less work for the phone")
             else tr("Pas de mesure pour ce firmware : 240 MHz", "No measurement for this firmware: 240 MHz"), mhz == MHZ_AUTO, tag = TAG_RESTART) { setClock(MHZ_AUTO) }
-        for (v in intArrayOf(240, 200, 160, 120)) choice("$v MHz", if (v == 240) tr("Celle du vrai FM-1", "The real FM-1's") else null, mhz == v, tag = TAG_RESTART) { setClock(v) }
+        for (v in intArrayOf(240, 200, 160, 120, 100, 80, 60)) choice("$v MHz",
+            if (v == 240) tr("Celle du vrai FM-1", "The real FM-1's")
+            else if (v < 120) tr("Pour un firmware lourd : moins de travail pour le téléphone. Si le son du firmware saute ou se déforme, remonte", "For a heavy firmware: less work for the phone. If the firmware's sound drops out or distorts, go back up")
+            else null, mhz == v, tag = TAG_RESTART) { setClock(v) }
         note(tr("Redémarre le firmware émulé. Si le son craque ou que la charge dépasse 100 %, baisse l'horloge.", "Restarts the emulated firmware. If the sound crackles or the load goes over 100 %, lower the clock."))
         group(tr("Auto adaptatif", "Adaptive Auto"))
         for ((v, t, sub) in listOf(

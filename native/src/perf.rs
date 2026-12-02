@@ -54,12 +54,31 @@ pub fn slice_end(start: Option<std::time::Instant>) {
 
 /// 0.63.1: the emulated time made against the wall time (its speed), the lowest half-second's speed, the emulated time the
 /// firmware's waiting was skipped over (costs nothing), and the firmware's own sound refills missed (it breaks up at any speed).
-pub const EXTRA: usize = 4 + 8;
+pub const EXTRA: usize = 4 + 8 + 6;
 /// 0.64.0: the engine's own counters while a measure runs (`profiling`): per core, instructions, of which in
 /// compiled code, the calls into compiled code, the instructions on the slow path.
 static PROFILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PROF: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
-pub fn set_profiling(on: bool) { PROFILING.store(on, Relaxed); }
+static SAMPLES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static SAMPLER_GEN: AtomicU64 = AtomicU64::new(0);
+pub fn set_profiling(on: bool) {
+    PROFILING.store(on, Relaxed);
+    // 0.66.1: a sampler reads where the emulator's thread is (fm1-core's PHASE: patches/fm1-emu-phase-sampler.patch) every
+    // ~0.25 ms while a measure runs: compiled code or the engine's own loop, of each core
+    let gen = SAMPLER_GEN.fetch_add(1, Relaxed) + 1;
+    fm1_core::PHASES_ON.store(on, Relaxed);
+    if on {
+        fm1_core::PHASE.store(0, Relaxed);
+        for a in SAMPLES.iter() { a.store(0, Relaxed); }
+        let _ = std::thread::Builder::new().name("fm1-sampler".into()).spawn(move || {
+            while SAMPLER_GEN.load(Relaxed) == gen {
+                let ph = fm1_core::PHASE.load(Relaxed) as usize;
+                SAMPLES[ph.min(4)].fetch_add(1, Relaxed);
+                std::thread::sleep(std::time::Duration::from_micros(250));
+            }
+        });
+    }
+}
 pub fn profiling() -> bool { PROFILING.load(Relaxed) }
 /// one stat period's counts of core [k]: instructions, in compiled code, calls into it, on the slow path
 pub fn profile(k: usize, insns: u64, jit: u64, entries: u64, slow: u64) {
@@ -111,6 +130,12 @@ pub fn take(out: &mut [f32]) {
         out[x + 2] = if eu > 0 { (iu as f64 / eu as f64 * 100.0) as f32 } else { 0.0 };  // waiting skipped (% emulated time)
         out[x + 3] = st as f32;                                                          // refills missed
     }
+    let sm: Vec<u64> = SAMPLES.iter().map(|a| a.swap(0, Relaxed)).collect();
+    let tot: u64 = sm.iter().sum();
+    if out.len() >= x + EXTRA && tot > 0 {
+        for k in 0..5 { out[x + 12 + k] = (sm[k] as f64 / tot as f64 * 100.0) as f32; }
+        out[x + 17] = tot as f32;
+    }
     let p: Vec<u64> = PROF.iter().map(|a| a.swap(0, Relaxed)).collect();
     if out.len() >= x + EXTRA {
         for k in 0..2 {
@@ -155,6 +180,20 @@ mod tests {
         assert!((o[STAGES] - 25.0).abs() < 0.01);
         take(&mut o);
         assert_eq!(o[BLOCK], 0.0, "a take starts again from nothing");
+    }
+
+    #[test]
+    fn phase_sampler_counts_where_the_thread_is() {
+        let mut o = vec![0f32; STAGES + 4 + CORES + EXTRA];
+        let x = STAGES + 4 + CORES;
+        take(&mut o);
+        set_profiling(true);
+        fm1_core::PHASE.store(4, Relaxed);               // core 1, in compiled code
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        set_profiling(false);
+        take(&mut o);
+        assert!(o[x + 17] > 20.0 && o[x + 16] > 95.0, "{:?}", &o[x + 12..x + 18]);
+        assert!(fm1_core::PHASES_ON.load(Relaxed) == false);
     }
 
     #[test]
