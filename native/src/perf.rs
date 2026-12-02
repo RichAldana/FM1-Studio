@@ -54,7 +54,7 @@ pub fn slice_end(start: Option<std::time::Instant>) {
 
 /// 0.63.1: the emulated time made against the wall time (its speed), the lowest half-second's speed, the emulated time the
 /// firmware's waiting was skipped over (costs nothing), and the firmware's own sound refills missed (it breaks up at any speed).
-pub const EXTRA: usize = 4 + 8 + 6 + 4 + 13;
+pub const EXTRA: usize = 4 + 8 + 6 + 4 + 13 + 17;
 /// 0.64.0: the engine's own counters while a measure runs (`profiling`): per core, instructions, of which in
 /// compiled code, the calls into compiled code, the instructions on the slow path.
 static PROFILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -104,6 +104,15 @@ pub fn speed(emu_us: u64, wall_us: u64, idle_us: u64, starved: u64) {
 
 pub fn add(stage: usize, ns: u64) { if stage < STAGES { NS[stage].fetch_add(ns, Relaxed); } }
 pub fn frames(n: u64) { FRAMES.fetch_add(n, Relaxed); }
+/// 0.67.1 (beta): core 1 on a thread of its own (the patch's `CORE1_THREAD`): its busy time, and the phone core it is on
+static W_BUSY: AtomicU64 = AtomicU64::new(0);
+static W_HOST: [AtomicU64; CORES] = [const { AtomicU64::new(0) }; CORES];
+/// after each job of core 1's thread (fm1-soc's `CORE1_THREAD_JOB`)
+pub fn worker_job(ns: u64) {
+    W_BUSY.fetch_add(ns, Relaxed);
+    let c = unsafe { libc::sched_getcpu() };
+    if c >= 0 { W_HOST[(c as usize).min(CORES - 1)].fetch_add(1, Relaxed); }
+}
 pub fn emu(busy_ns: u64, wall_ns: u64) { EMU_BUSY.fetch_add(busy_ns, Relaxed); EMU_WALL.fetch_add(wall_ns, Relaxed); }
 
 /// Since the last take: each stage in percent of the time its sound lasts (`STAGES` values; the mixer is the block's
@@ -163,6 +172,15 @@ pub fn take(out: &mut [f32]) {
             for (i, (p, c)) in pcs.iter().take(2).enumerate() {
                 out[x + 29 + 3 * i] = (*p >> 16) as f32; out[x + 30 + 3 * i] = (*p & 0xffff) as f32; out[x + 31 + 3 * i] = pc(*c);
             }
+        }
+    }
+    if out.len() >= x + EXTRA {
+        let wb = W_BUSY.swap(0, Relaxed);
+        let wh: Vec<u64> = (0..CORES).map(|k| W_HOST[k].swap(0, Relaxed)).collect();
+        let all: u64 = wh.iter().sum();
+        if all > 0 {
+            out[x + 35] = if w > 0 { (wb as f64 / w as f64 * 100.0) as f32 } else { 0.0 };
+            for k in 0..CORES { out[x + 36 + k] = (wh[k] as f64 / all as f64 * 100.0) as f32; }
         }
     }
     let sm: Vec<u64> = SAMPLES.iter().map(|a| a.swap(0, Relaxed)).collect();
@@ -229,6 +247,18 @@ mod tests {
         take(&mut o);
         assert!(o[x + 17] > 20.0 && o[x + 16] > 95.0, "{:?}", &o[x + 12..x + 18]);
         assert!(fm1_core::PHASES_ON.load(Relaxed) == false);
+    }
+
+    #[test]
+    fn core1_thread_counters() {
+        let mut o = vec![0f32; STAGES + 4 + CORES + EXTRA];
+        let x = STAGES + 4 + CORES;
+        take(&mut o);
+        emu(1_000_000, 4_000_000);
+        worker_job(2_000_000);
+        take(&mut o);
+        assert!((o[x + 35] - 50.0).abs() < 0.01, "{}", o[x + 35]);
+        assert!((o[x + 36..x + 52].iter().sum::<f32>() - 100.0).abs() < 0.1);
     }
 
     #[test]

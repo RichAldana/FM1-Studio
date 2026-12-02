@@ -19,7 +19,8 @@ object Perf {
     const val PHASE = PROF + 8                // 0.66.1: where the emulator's thread is (%): outside, core 0 loop, core 0 compiled, core 1 loop, core 1 compiled; then the samples
     const val PC = PHASE + 6                  // 0.66.2: core 1's busiest 64-byte zone: its share (%), the zone's address / 64, the busiest three's share (%), samples
     const val EXIT = PC + 4                   // 0.66.4: why core 1's compiled code left: % budget spent, % unlinked chain exit, % other, % other kinds, interpreted blocks, their instructions, exits, then 2 × (pc high, pc low, share %)
-    const val SIZE = EXIT + 13
+    const val WORKER = EXIT + 13              // 0.67.1: core 1's own thread: its busy share (% of the emulator's wall time), then per phone core (16) the share it was on
+    const val SIZE = WORKER + 17
     const val BLOCK = 11
 
     /** each stage's name, as perf.rs orders them */
@@ -102,6 +103,13 @@ object Perf {
             for (i in 0..1) if (v[EXIT + 9 + 3 * i] > 0f)
                 append("  ").append(tr("sorties à 0x", "exits at 0x")).append(java.lang.Long.toHexString((v[EXIT + 7 + 3 * i].toLong() shl 16) or v[EXIT + 8 + 3 * i].toLong()))
                     .append(" : ").append(pct(v[EXIT + 9 + 3 * i])).append('\n')
+        }
+        if (v.size >= SIZE && (WORKER + 1 until WORKER + 17).any { v[it] > 0f }) {
+            val f = freqById()
+            val on = (0 until 16).filter { v[WORKER + 1 + it] >= 0.5f }.sortedByDescending { v[WORKER + 1 + it] }
+            append(tr("Cœur 1 sur son propre fil : occupé ", "Core 1 on its own thread: busy ")).append(pct(v[WORKER])).append(tr(" du temps\n", " of the time\n"))
+            append("  ").append(tr("tourne sur", "runs on")).append(" : ")
+                .append(on.joinToString(", ") { "${pct(v[WORKER + 1 + it])} " + tr("cœur $it", "core $it") + (f[it]?.let { m -> " ($m MHz)" } ?: "") }).append('\n')
         }
         if (v.size >= SIZE && v[PROF] > 0f) {
             append(tr("Profil du moteur\n", "Engine profile\n"))

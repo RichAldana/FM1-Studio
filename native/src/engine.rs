@@ -1016,11 +1016,18 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
                 }
             }
             let got = m.soc.usb.midi_take();
+            if !got.is_empty() && crate::clock::FWD_MIDI.load(Ordering::Relaxed) && !crate::clock::fw_clock() {
+                let p = { let q = sh.emu.lock().unwrap(); crate::clock::EMU_HEAD.load(Ordering::Relaxed) + (q.len() / 2) as u64 };
+                let wall = crate::clocksync::now_ms();
+                for msg in &got { crate::clock::midi_to_ext(p, msg, wall); }
+            }
             if !got.is_empty() && crate::clock::fw_clock() {
                 // the clock the emulated firmware sends (clock.rs), at the frame it makes now
-                let p = crate::clock::EMU_HEAD.load(Ordering::Relaxed) + (sh.emu.lock().unwrap().len() / 2) as u64;
+                // (the queue's length and the head are read together under its lock: the audio thread moves both inside it, and a head
+                // read before it took the lock was a block behind when it had just taken one: a tick stamped a few ms early)
+                let p = { let q = sh.emu.lock().unwrap(); crate::clock::EMU_HEAD.load(Ordering::Relaxed) + (q.len() / 2) as u64 };
                 let wall = crate::clocksync::now_ms();
-                for msg in &got { crate::clock::from_emu(p, msg, wall); }
+                for msg in &got { crate::clock::from_emu(p, msg, wall); crate::clock::midi_to_ext(p, msg, wall); }
             }
             if !got.is_empty() {
                 let mut q = sh.usb_in.lock().unwrap();

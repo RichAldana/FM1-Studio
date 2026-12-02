@@ -882,6 +882,19 @@ pub extern "system" fn Java_app_fm1mix_Native_setEmuUsb(_e: JNIEnv, _c: JClass, 
     crate::engine::EMU_USB.store(on != 0, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 0.67.1 (beta): core 1 of the emulated FM-1 on a thread of its own (0: off).
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_setCore1Thread(_e: JNIEnv, _c: JClass, on: jboolean) {
+    let _ = fm1_soc::machine::CORE1_THREAD_JOB.set(crate::perf::worker_job as fn(u64));
+    fm1_soc::machine::CORE1_THREAD.store(if on != 0 { 32768 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The emulated firmware's notes and controllers (over its USB cable) go to the plugged FM-1 too (0.67, beta).
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_setFwdMidi(_e: JNIEnv, _c: JClass, on: jboolean) {
+    crate::clock::FWD_MIDI.store(on != 0, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A whole MIDI message (SysEx included) to the emulated FM-1 over its USB cable.
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_emuUsbSend(env: JNIEnv, _c: JClass, msg: JByteArray) {

@@ -81,13 +81,15 @@ struct Clock {
     pulses: u64,
     period: f64,
     last_tick: u64,
+    /// FW: the last tick came after a gap (a run starts)
+    last_gap: bool,
     /// Start, Continue, Stop by frame, for the audio thread
     events: VecDeque<(u64, Ev)>,
 }
 
 static CLOCK: Mutex<Clock> = Mutex::new(Clock {
     app: true, running: false, segs: VecDeque::new(), next_tick: 0, ticks: VecDeque::new(), pulses: 0, period: 0.0,
-    last_tick: 0, events: VecDeque::new(),
+    last_tick: 0, last_gap: false, events: VecDeque::new(),
 });
 
 fn lock() -> std::sync::MutexGuard<'static, Clock> { CLOCK.lock().unwrap_or_else(|p| p.into_inner()) }
@@ -107,6 +109,7 @@ pub fn reset() {
     c.pulses = 0;
     c.period = 0.0;
     c.last_tick = 0;
+    c.last_gap = false;
     NOW_AVAIL.store(false, Relaxed);
     EXT_OUT.lock().unwrap_or_else(|p| p.into_inner()).clear();
 }
@@ -115,6 +118,21 @@ pub fn reset() {
 /// heard (`wall_ms` now, the frame heard now EMU_HEAD), less its own lateness in the mix.
 fn to_ext(p: u64, b: u8, wall_ms: f64) {
     if !SEND_EXT.load(Relaxed) { return; }
+    push_ext(p, b, wall_ms);
+}
+
+/// 0.67: the emulated firmware's notes and controllers (what it sends over its USB cable) go to the plugged FM-1 too
+/// (beta; needs the emulated cable in, at the machine's start)
+pub static FWD_MIDI: AtomicBool = AtomicBool::new(false);
+
+/// A channel message the emulated firmware sent over its USB, made at frame `p`, to the plugged FM-1 (not the clock,
+/// not SysEx: those have their own ways), timed as the clock is.
+pub fn midi_to_ext(p: u64, msg: &[u8], wall_ms: f64) {
+    if !FWD_MIDI.load(Relaxed) || msg.is_empty() || !(0x80..0xF0).contains(&msg[0]) { return; }
+    for &b in msg { push_ext(p, b, wall_ms); }
+}
+
+fn push_ext(p: u64, b: u8, wall_ms: f64) {
     let head = EMU_HEAD.load(Relaxed);
     let ahead_ms = (p as f64 - head as f64) / SR * 1000.0;
     let late_ms = f64::from_bits(EXT_LATE.load(Relaxed)) / SR * 1000.0;
@@ -183,23 +201,66 @@ pub fn from_emu(p: u64, msg: &[u8], wall_ms: f64) {
             0xFB => { c.running = true; c.events.push_back((p, Ev::Cont)); }
             0xFC => { c.running = false; c.events.push_back((p, Ev::Stop)); }
             0xF8 => {
-                if c.last_tick > 0 && p > c.last_tick {
-                    let d = (p - c.last_tick) as f64;
-                    if d < SR {
-                        c.period = if c.period <= 0.0 { d } else { c.period * 0.9 + d * 0.1 };
-                    }
-                }
+                let first = c.last_tick == 0 || p < c.last_tick || p - c.last_tick >= SR as u64;
+                let d = if first { 0.0 } else { (p - c.last_tick) as f64 };
                 c.last_tick = p;
                 let n = c.pulses;
+                // (a clock that stopped a second: a new run, maybe at another tempo)
+                if first && c.last_gap { c.ticks.clear(); }
+                c.last_gap = first;
                 c.ticks.push_back((p, n));
                 c.pulses += 1;
                 while c.ticks.len() > 400 { c.ticks.pop_front(); }
+                let prev = c.period;
+                c.period = fw_period(&mut c.ticks, prev, d);
             }
             _ => continue,
         }
         if matches!(b, 0xF8 | 0xFA | 0xFB | 0xFC) { to_ext(p, b, wall_ms); }
     }
     while c.events.len() > 64 { c.events.pop_front(); }
+}
+
+/// FW: ticks of the trend that give the tempo (four beats): a tick is stamped as the emulated USB hands it over (by the
+/// millisecond, and the firmware's own timer jitters), so one gap, or ten smoothed, moved the tempo by a BPM or two.
+const FW_WINDOW: usize = 96;
+/// ticks (a beat) before the trend is trusted over the gaps
+const FW_FIRST: usize = 24;
+
+/// The least-squares slope of the ticks' frames against their numbers over the last `k` (frames a tick).
+fn fw_slope(q: &VecDeque<(u64, u64)>, k: usize) -> f64 {
+    let from = q.len() - k;
+    let (n0, f0) = (q[from].1 as f64, q[from].0 as f64);
+    let (mut sn, mut sf, mut snn, mut snf) = (0.0, 0.0, 0.0, 0.0);
+    for &(f, n) in q.iter().skip(from) {
+        let (x, y) = (n as f64 - n0, f as f64 - f0);
+        sn += x; sf += y; snn += x * x; snf += x * y;
+    }
+    let kk = k as f64;
+    let den = kk * snn - sn * sn;
+    if den > 0.0 { (kk * snf - sn * sf) / den } else { 0.0 }
+}
+
+/// The period (frames a tick) after a tick: its gap `d` alone at first, then the trend of the last ticks; a tempo
+/// that changed (the last beat off the window's by more than 8 %) restarts the window there.
+fn fw_period(q: &mut VecDeque<(u64, u64)>, prev: f64, d: f64) -> f64 {
+    let n = q.len();
+    if n < FW_FIRST + 1 {
+        if d <= 0.0 { return prev; }
+        return if prev <= 0.0 { d } else { prev * 0.9 + d * 0.1 };
+    }
+    let k = n.min(FW_WINDOW);
+    let avg = fw_slope(q, k);
+    if avg <= 0.0 { return prev; }
+    if k > FW_FIRST + 1 {
+        let recent = fw_slope(q, FW_FIRST + 1);
+        if recent > 0.0 && (recent / avg - 1.0).abs() > 0.08 {
+            let keep = q.split_off(n - (FW_FIRST + 1));
+            *q = keep;
+            return recent;
+        }
+    }
+    avg
 }
 
 /// The emulated clock at frame `f`: (tempo, beat), or None (no clock).
@@ -359,6 +420,41 @@ mod tests {
     }
 
     #[test]
+    fn the_firmwares_tempo_does_not_wander_with_the_stamps() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        with_master(E_FW);
+        from_emu(500, &[0xFA], 0.0);
+        // 120 BPM (918.75 frames a tick), stamps by the millisecond plus a jitter of the firmware's, and now and then a
+        // tick stamped a block (256 frames) early, as when the head of the queue was read as the audio thread moved it
+        let mut seed = 12345u64;
+        let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) % 1000) as f64 / 1000.0 };
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        for k in 0..400u64 {
+            let t = 500.0 + k as f64 * 918.75 + (rnd() - 0.5) * 40.0;
+            let mut f = (t / 44.0).floor() as u64 * 44;
+            if k % 37 == 5 { f -= 256; }
+            from_emu(f, &[0xF8], 0.0);
+            if k > 60 {
+                let g = 500 + (k as f64 * 918.75) as u64 + 50;
+                grid(g, 64);
+                let (bpm, _) = emu_now().unwrap();
+                lo = lo.min(bpm); hi = hi.max(bpm);
+            }
+        }
+        assert!(hi - lo < 0.8 && (lo + hi) / 2.0 - 120.0 < 0.5, "tempo from {lo:.2} to {hi:.2}");
+        // a new tempo: 140 BPM from here, followed within a couple of beats
+        let base = 500 + (400.0 * 918.75) as u64;
+        for k in 0..60u64 {
+            let f = base + (k as f64 * 787.5) as u64 / 44 * 44;
+            from_emu(f, &[0xF8], 0.0);
+        }
+        grid(base + (59.0 * 787.5) as u64 + 50, 64);
+        let (bpm, _) = emu_now().unwrap();
+        assert!((bpm - 140.0).abs() < 2.0, "{bpm}");
+        MASTER.store(M_AUTO, Relaxed);
+    }
+
+    #[test]
     fn what_goes_to_the_plugged_fm1_is_timed_for_when_it_is_heard() {
         let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         with_master(E_APP);
@@ -373,6 +469,23 @@ mod tests {
         assert!((out[0].0 as f64 / 1e6 - 5100.0).abs() < 0.01, "{}", out[0].0);
         SEND_EXT.store(false, Relaxed);
         MASTER.store(M_AUTO, Relaxed);
+    }
+
+    #[test]
+    fn the_emulated_firmwares_notes_go_to_the_plugged_fm1_only_when_asked() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        ext_take(4096);
+        EMU_HEAD.store(0, Relaxed);
+        midi_to_ext(100, &[0x90, 60, 100], 0.0);
+        assert!(ext_take(16).is_empty(), "off: nothing");
+        FWD_MIDI.store(true, Relaxed);
+        midi_to_ext(100, &[0x90, 60, 100], 0.0);
+        midi_to_ext(100, &[0xF0, 1, 2, 0xF7], 0.0);          // (SysEx: not this way)
+        midi_to_ext(100, &[0xF8], 0.0);                       // (nor the clock)
+        let out = ext_take(16);
+        assert_eq!(out.iter().map(|e| e.1).collect::<Vec<_>>(), vec![0x90, 60, 100]);
+        assert!(out.iter().all(|e| e.0 == out[0].0), "one time for the message");
+        FWD_MIDI.store(false, Relaxed);
     }
 
     #[test]

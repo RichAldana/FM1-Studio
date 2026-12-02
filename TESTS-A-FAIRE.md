@@ -788,3 +788,16 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 
 ## 0.66.4 — pourquoi le code compilé du cœur 1 ressort
 - Mesure Shrub préset gourmand, 120 MHz, option coupée puis activée : le rapport a une section « Cœur 1 : pourquoi son code compilé ressort » (appel épuisé / sortie non chaînée / autre / interruption ou rien exécuté, blocs exécutés sans code compilé, adresses des sorties les plus fréquentes). Coller les deux rapports.
+
+## 0.66.5 — tempo des boucles suivant l'horloge envoyée par le firmware émulé
+- Réglages › Qui donne le tempo : l'émulé, tempo du firmware (un firmware qui envoie son horloge, câble USB émulé branché ; ex. LOOM-8 avec CLOCK = SEND). Une boucle avec « Suivre le tempo » : le BPM affiché / suivi doit rester stable (±0,3 BPM) et suivre un vrai changement de tempo en 1 à 2 temps. À comparer avec 0.66.4 (instable).
+
+## 0.67.0 — MIDI de l'émulé vers le FM-1 branché (bêta)
+- Réglages › Qui donne le tempo › « Envoyer les notes de l'émulé au FM-1 (bêta) » : activer, relancer l'émulé (son câble USB émulé est branché au démarrage), brancher un FM-1, jouer un firmware qui envoie des notes par USB (séquenceur) : le FM-1 doit jouer ; l'horloge n'est pas doublée ; couper l'option : plus rien ne part. Vérifier aussi qu'avec « Il suit l'horloge choisie » l'horloge reste régulière.
+
+## 0.68.0 — cœur 1 sur son propre fil (bêta) : à mesurer en premier
+- Réglages › Machine › « Cœur 1 sur son propre fil (bêta) » (prend effet tout de suite, sans redémarrer). Shrub, préset gourmand, 120 MHz, « Mesurer 10 s », option coupée puis activée.
+  Le rapport dit « cœur 1 sur son fil : oui/non », et, activé, « Cœur 1 sur son propre fil : occupé X % », « tourne sur : cœur N (MHz) ».
+  À regarder : la Vitesse (0,80× sans), sur quel cœur tournent l'émulateur (cœur 8 = 2914 MHz) et le fil du cœur 1 (cœurs 4–7 = 2367 MHz ?), le son (craquements ?), la chaleur après 10 min.
+  Sur PC : 0,86× → 1,38×. Sur le téléphone : si le fil tombe sur un cœur moyen, gain plus faible ; la chaleur augmente.
+- Essayer aussi un firmware sans second cœur utile (le son doit être identique à l'option coupée) et un firmware avec séquenceur (le tempo et le départ doivent rester justes).

@@ -55,6 +55,7 @@ class ClockOut(private val ctx: Context, private val panel: PanelRemote) {
     private fun loop() {
         val buf = LongArray(256)
         val one = ByteArray(1)
+        val msg = ByteArray(8)
         while (!quit) {
             val t = targets
             if (t != null) { stepMany(t, buf, one); continue }
@@ -62,13 +63,20 @@ class ClockOut(private val ctx: Context, private val panel: PanelRemote) {
             if (!enabled) { close(); Native.extOutTake(buf); nap(50); continue }
             val n = Native.extOutTake(buf)
             if (n == 0) { nap(3); continue }
-            for (k in 0 until n) {
-                one[0] = buf[2 * k + 1].toByte()
+            var k = 0
+            while (k < n) {
+                // (the bytes made at one time go as one message: a note is three bytes)
                 val at = buf[2 * k]
-                if (!panel.sendAt(one, at)) {
+                var e = k + 1
+                while (e < n && e - k < msg.size && buf[2 * e] == at) e++
+                for (i in k until e) msg[i - k] = buf[2 * i + 1].toByte()
+                val len = e - k
+                val bytes = if (len == 1) one.also { it[0] = msg[0] } else msg.copyOf(len)
+                if (!panel.sendAt(bytes, at)) {
                     val p = port ?: open()
-                    if (p != null && runCatching { p.send(one, 0, 1, at) }.isFailure) close()
+                    if (p != null && runCatching { p.send(bytes, 0, len, at) }.isFailure) close()
                 }
+                k = e
             }
         }
         close()
@@ -81,7 +89,17 @@ class ClockOut(private val ctx: Context, private val panel: PanelRemote) {
         if (now - manyAt > 1000) { manyAt = now; refreshMany(t) }
         var busy = false
         val n = Native.extOutTake(buf)
-        if (enabled) for (k in 0 until n) { one[0] = buf[2 * k + 1].toByte(); sendAll(one, buf[2 * k]); busy = true }
+        if (enabled) {
+            var k = 0
+            while (k < n) {
+                val at = buf[2 * k]
+                var e = k + 1
+                while (e < n && e - k < 8 && buf[2 * e] == at) e++
+                sendAll(ByteArray(e - k) { buf[2 * (k + it) + 1].toByte() }, at)
+                busy = true
+                k = e
+            }
+        }
         var r = relayQ.poll()
         while (r != null) { one[0] = r.first; sendAll(one, r.second); busy = true; r = relayQ.poll() }
         if (!busy) nap(if (enabled) 3 else 5)

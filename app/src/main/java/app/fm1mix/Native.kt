@@ -177,6 +177,10 @@ object Native {
     external fun appRunning(): Boolean
     /** what is due out to the plugged FM-1: pairs [ns, byte] into out; how many pairs */
     external fun extOutTake(out: LongArray): Int
+    /** 0.67 (beta): the emulated firmware's notes and controllers (its USB cable) go to the plugged FM-1 too */
+    external fun setFwdMidi(on: Boolean)
+    /** 0.67.1 (beta): the emulated FM-1's core 1 on a thread of its own */
+    external fun setCore1Thread(on: Boolean)
     /** the loops' strip balance (-1 .. 1) */
     external fun setLoopBal(bal: Float)
     /** the slot's button: plays, arms, disarms or stops */

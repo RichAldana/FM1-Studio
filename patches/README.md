@@ -19,3 +19,12 @@ Pour construire en local : `git -C third_party/fm1-emu apply ../../patches/fm1-e
 - `fm1-emu-phase-sampler.patch` (0.66.1) : deux variables (`PHASE`, `PHASES_ON`) dans fm1-core, écrites seulement pendant
   « Mesurer 10 s » (0.66.4 : aussi `EXIT`/`EXIT_PCS`, pourquoi le code compilé du cœur 1 ressort) : où est le fil de l'émulateur (boucle du moteur ou code compilé, de chaque cœur). Hors mesure, un
   seul test d'un drapeau par passage. Sur PC, Shrub 120 MHz : même vitesse (±5 %) et même son au bit près.
+
+## 0.68.0 : cœur 1 sur son propre fil (bêta), dans `fm1-emu-core1-busy-loop.patch`
+`CORE1_THREAD` (0 = coupé, comme en amont ; sinon le nombre de cycles de cœur 0 avant que le fil du cœur 1 reçoive du travail, 32768 = environ
+0,27 ms de la puce). Le cœur 1 tourne alors sur un fil persistant (`fm1-core1`), un peu en retard sur le cœur 0 et en même temps que lui ;
+chaque appel de `run` attend la fin du fil avant de rendre la machine. Un verrou matériel que le cœur 0 attend fait rattraper le cœur 1 d'abord,
+comme en amont. Le fil accède à la même machine que le cœur 0 sans verrou (la RAM partagée, les compteurs) : ce que le cœur 1 voit du cœur 0
+est vieux ou neuf de ce retard. Le son n'est donc pas identique au bit près quand le cœur 1 sert (mesuré sur PC : Shrub, niveau à 1 % près ;
+16 firmwares du catalogue sans blocage ni plantage ; ceux sans cœur 1 : identiques au bit près).
+Mesuré sur PC (2 cœurs) : Shrub 120 MHz de 0,86× à 1,38× (appels de l'app). Sur le téléphone, le fil tombera sur un cœur moyen plus lent.

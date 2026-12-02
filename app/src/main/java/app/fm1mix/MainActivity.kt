@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.66.4"
+const val APP_VERSION = "0.68.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -1117,7 +1117,7 @@ class MainActivity : ComponentActivity() {
         status.text = tr("Démarrage de ${firmwareLabel(firmware)}…", "Starting ${firmwareLabel(firmware)}…")
         val chosenMhz = clockFor(firmware)
         val chip = newChip
-        if (clockMaster() == 2 && emuTempo() == 1) Native.setEmuUsb(true)     // (its own clock comes over its USB)
+        if ((clockMaster() == 2 && emuTempo() == 1) || emuMidiToFm1()) Native.setEmuUsb(true)     // (its own clock, or its notes, come over its USB)
         Thread {
             Crumb.mark("Native.start")
             val err = Native.start(bytes, flash.takeIf { it.exists() }?.readBytes(), chosenMhz, chip)
@@ -1293,6 +1293,7 @@ class MainActivity : ComponentActivity() {
         applyKnobSpeed()
         Native.setHint(prefs.getBoolean("adpf", false))
         Native.setCore1Busy(prefs.getBoolean("core1Busy", false))
+        Native.setCore1Thread(prefs.getBoolean("core1Thread", false))
         if (::keysPanel.isInitialized) showOctave()
         balEmuPct = fwInt("balEmu", 0)
         for (i in 0 until 3) eqDb[i] = fwInt("eq$i", 0)
@@ -1555,6 +1556,8 @@ class MainActivity : ComponentActivity() {
     /** the emulated one's tempo: 0 the app's (played into it), 1 its firmware's own (sent over its USB) */
     private fun emuTempo() = prefs.getInt("emuTempo", 0)
     private fun sendExtClock() = prefs.getBoolean("sendExtClock", false)
+    /** 0.67 (beta): the emulated firmware's notes and controllers (over its USB cable, in at the start) go to the plugged FM-1 */
+    private fun emuMidiToFm1() = prefs.getBoolean("emuMidiToFm1", false)
 
     private fun masterName() = when (clockMaster()) {
         1 -> tr("Le FM-1 branché", "The plugged FM-1")
@@ -1566,7 +1569,8 @@ class MainActivity : ComponentActivity() {
         Native.setMaster(clockMaster(), emuTempo(), sendExtClock())
         Native.holdTempo(prefs.getBoolean("holdTempo", true))
         if (clockMaster() == 2 && emuTempo() == 0) Native.fxSetBpm(prefs.getInt("appBpm", 120).toFloat())
-        clockOut.enabled = clockMaster() == 2 && sendExtClock()
+        Native.setFwdMidi(emuMidiToFm1())
+        clockOut.enabled = (clockMaster() == 2 && sendExtClock()) || emuMidiToFm1()
         if (multiFm1()) applyClock()
         if (::loopsView.isInitialized) { loopsView.appClock = clockMaster() == 2 && emuTempo() == 0; loopsView.invalidate() }
     }
@@ -1746,6 +1750,11 @@ class MainActivity : ComponentActivity() {
                     "The chosen clock and Start/Stop (app or emulated) are sent to it, early by its lateness in the mix. Its firmware must follow an external clock."), sendExtClock()) {
                 prefs.edit().putBoolean("sendExtClock", it).apply(); applyMaster() }
         }
+        group(tr("MIDI de l'émulé vers le FM-1 branché", "Emulated MIDI to the plugged FM-1"))
+        toggle(tr("Envoyer les notes de l'émulé au FM-1 (bêta)", "Send the emulated one's notes to the FM-1 (beta)"),
+            tr("Les notes et les contrôleurs que le firmware émulé envoie par son câble USB émulé vont aussi au FM-1 branché (pas l'horloge, pas le SysEx). Il faut un firmware qui envoie du MIDI par USB. Prend effet au prochain démarrage de l'émulé : le câble émulé est alors branché.",
+                "The notes and controllers the emulated firmware sends over its emulated USB cable also go to the plugged FM-1 (not the clock, not SysEx). The firmware must send MIDI over USB. Takes effect at the emulated one's next start: its emulated cable is then plugged in."), emuMidiToFm1()) {
+            prefs.edit().putBoolean("emuMidiToFm1", it).apply(); applyMaster() }
         group(tr("Si celui qui mène se tait", "If whoever leads goes quiet"))
         toggle(tr("L'App garde le tempo", "The app keeps the tempo"),
             tr("Le dernier tempo entendu continue, sans couper ce qui joue ; il revient quand l'horloge revient. Sinon, l'App reprend son propre tempo (TAP).",
@@ -3206,6 +3215,12 @@ class MainActivity : ComponentActivity() {
             prefs.getBoolean("core1Busy", false), tag = tr("bêta", "beta")) {
             prefs.edit().putBoolean("core1Busy", it).apply(); Native.setCore1Busy(it)
         }
+        toggle(tr("Cœur 1 sur son propre fil (bêta)", "Core 1 on its own thread (beta)"),
+            tr("Le second cœur du FM-1 émulé tourne sur un second cœur du téléphone, un peu en retard sur le premier : bien plus rapide si ce cœur est assez rapide, mais le son n'est plus identique au bit près (même son à l'oreille) et le téléphone chauffe plus. À comparer avec « Mesurer 10 s » ; coupe-le si le son craque",
+                "The emulated FM-1's second core runs on a second phone core, a little behind the first: much faster if that core is fast enough, but the sound is no longer identical bit for bit (the same to the ear) and the phone gets hotter. Compare with \"Measure 10 s\"; turn it off if the sound crackles"),
+            prefs.getBoolean("core1Thread", false), tag = tr("bêta", "beta")) {
+            prefs.edit().putBoolean("core1Thread", it).apply(); Native.setCore1Thread(it)
+        }
         toggle(tr("Puce flash récente", "Recent flash chip"), tr("UC25HQ80, des FM-1 récents", "UC25HQ80, on recent FM-1s"), newChip, tag = TAG_RESTART) {
             newChip = it; prefs.edit().putBoolean("newChip", it).apply(); restart()
         }
@@ -4429,6 +4444,7 @@ class MainActivity : ComponentActivity() {
         val c = ArrayList<String>()
         c.add(firmwareLabel(firmware) + " · " + clockName())
         c.add(tr("cœur 1 accéléré (bêta) : ", "core 1 boost (beta): ") + if (prefs.getBoolean("core1Busy", false)) tr("oui", "yes") else tr("non", "no"))
+        c.add(tr("cœur 1 sur son fil (bêta) : ", "core 1 on its thread (beta): ") + if (prefs.getBoolean("core1Thread", false)) tr("oui", "yes") else tr("non", "no"))
         val fx = (0 until FxState.TRACKS).filter { FxState.selected[it] >= 0 }.map { t ->
             (FxState.catalog?.let { cat -> cat.all.getOrNull(FxState.selected[t])?.let { cat.shown(it.label) } } ?: "?") + " (" + FxState.name(t) + ")" }
         if (fx.isNotEmpty()) c.add(tr("effets : ", "effects: ") + fx.joinToString(", "))

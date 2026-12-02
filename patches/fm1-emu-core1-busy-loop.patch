@@ -1,5 +1,5 @@
 diff --git a/crates/fm1-soc/src/machine.rs b/crates/fm1-soc/src/machine.rs
-index 2d8d6fe..f58f920 100644
+index 2d8d6fe..cc44309 100644
 --- a/crates/fm1-soc/src/machine.rs
 +++ b/crates/fm1-soc/src/machine.rs
 @@ -745,6 +745,8 @@ fn run_cpu1_in(c1: &mut Cpu, soc: &mut Soc, cycles: u64, probe: (u32, [u32; 16],
@@ -52,3 +52,166 @@ index 2d8d6fe..f58f920 100644
  /// cpu0 alone ran in stretches of this many instructions until it released cpu1, and the rest
  /// of the stretch it released it in was not run. The block loop stops at the release itself
  /// now (`run_blocks`), so cpu0 runs alone in one stretch; the instructions it gives up stay the
+@@ -895,6 +915,11 @@ fn run_dual_from(
+     let Some(c1) = cpu1.as_mut() else { return Ok(done) };
+     soc.periph.room_cap = SLICE as u64;
+     soc.cpu1_running = true;
++    // (FM1 Mix patch, beta: `CORE1_THREAD`) core 1 on a thread of its own, a little behind core 0
++    let q = CORE1_THREAD.load(std::sync::atomic::Ordering::Relaxed) as u64;
++    if q > 0 {
++        return run_dual_par(c1, soc, done, n, resets, run0, q);
++    }
+     while done < n {
+         // a slice of cpu0, then cpu1 for the cycles it took. cpu0 stops short of the slice where
+         // it finds a lock core 1 holds (`Soc::waits`): cpu1 gets its cycles, then runs on while
+@@ -2766,3 +2791,150 @@ mod machine_tests {
+         }
+     }
+ }
++
++
++/// (FM1 Mix patch, beta) 0: core 1 runs in turn with core 0 as upstream does. Else the cycles core 0 makes before core 1's thread
++/// is given them (about a quarter of a millisecond of the chip's time at 32768): core 1 runs a chunk behind core 0, at the same
++/// time as it. What core 1 sees of core 0 (the shared RAM, the timers) is then up to that much older or newer: the sound is the
++/// same but not bit for bit. A hardware lock core 0 waits for makes core 1 catch up first, as upstream.
++pub static CORE1_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++/// Called by core 1's thread when it starts (the host can pin it to a core, name it...) and after each job (ns it was busy).
++pub static CORE1_THREAD_START: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
++pub static CORE1_THREAD_JOB: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
++
++struct Par {
++    gen: std::sync::atomic::AtomicU64,
++    ack: std::sync::atomic::AtomicU64,
++    cycles: std::sync::atomic::AtomicU64,
++    soc: std::sync::atomic::AtomicUsize,
++    cpu: std::sync::atomic::AtomicUsize,
++    err: std::sync::Mutex<Option<String>>,
++    thread: std::sync::Mutex<Option<std::thread::Thread>>,
++}
++static PAR: std::sync::OnceLock<Par> = std::sync::OnceLock::new();
++static PAR_THREAD: std::sync::Once = std::sync::Once::new();
++
++fn par() -> &'static Par {
++    let p = PAR.get_or_init(|| Par {
++        gen: Default::default(), ack: Default::default(), cycles: Default::default(), soc: Default::default(),
++        cpu: Default::default(), err: Default::default(), thread: Default::default(),
++    });
++    PAR_THREAD.call_once(|| {
++        let h = std::thread::Builder::new().name("fm1-core1".into()).spawn(|| {
++            use std::sync::atomic::Ordering::*;
++            let p = PAR.get().expect("par");
++            if let Some(f) = CORE1_THREAD_START.get() { f(); }
++            let mut seen = 0;
++            let mut spins = 0u32;
++            loop {
++                let g = p.gen.load(Acquire);
++                if g == seen {
++                    spins += 1;
++                    if spins < 20_000 { std::hint::spin_loop(); } else { std::thread::park_timeout(std::time::Duration::from_micros(300)); }
++                    continue;
++                }
++                spins = 0;
++                seen = g;
++                let t = std::time::Instant::now();
++                // (pointers to a machine that waits for this job's end: `run_dual_par` joins before it lets go of them)
++                let (s, c) = unsafe { (&mut *(p.soc.load(Relaxed) as *mut Soc), &mut *(p.cpu.load(Relaxed) as *mut Cpu)) };
++                let cyc = p.cycles.load(Relaxed);
++                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_cpu1_on(c, s, cyc, None)));
++                match r {
++                    Ok(Ok(_)) => {}
++                    Ok(Err(e)) => *p.err.lock().unwrap() = Some(e),
++                    Err(_) => *p.err.lock().unwrap() = Some("core 1 panicked".into()),
++                }
++                if let Some(f) = CORE1_THREAD_JOB.get() { f(t.elapsed().as_nanos() as u64); }
++                p.ack.store(seen, Release);
++            }
++        }).expect("core 1's thread");
++        *p.thread.lock().unwrap() = Some(h.thread().clone());
++    });
++    p
++}
++
++fn run_dual_par(
++    c1: &mut Cpu, soc: &mut Soc, mut done: u32, n: u32, resets: u32,
++    run0: &mut impl FnMut(&mut Soc, u32) -> Result<u32, String>, q: u64,
++) -> Result<u32, String> {
++    use std::sync::atomic::Ordering::*;
++    soc.periph.room_cap = SLICE as u64;
++    soc.cpu1_running = true;
++    let p = par();
++    let mut pend = 0u64;
++    let mut launched = false;
++    // (every way out joins before it returns: the thread holds pointers into the machine while it runs)
++    let mut body = |launched: &mut bool, pend: &mut u64, done: &mut u32| -> Result<u32, String> {
++        macro_rules! join_in {
++            () => {
++                if *launched {
++                    let mut n = 0u32;
++                    while p.ack.load(Acquire) != p.gen.load(Relaxed) {
++                        n += 1;
++                        if n < 50_000 { std::hint::spin_loop(); } else { std::thread::yield_now(); }
++                    }
++                    *launched = false;
++                    if let Some(e) = p.err.lock().unwrap().take() { return Err(e); }
++                }
++            };
++        }
++        while *done < n {
++            let mut k = (n - *done).min(SLICE);
++            while k > 0 {
++                let c0 = soc.periph.cycles;
++                let ran = if soc.core_paused(0) && !soc.reset_due() {
++                    soc.advance(k as u64);
++                    if soc.reset_due() { run0(soc, 0)?; }
++                    k
++                } else {
++                    run0(soc, k)?
++                };
++                if soc.resets != resets { join_in!(); return Ok(*done + ran); }
++                *done += ran;
++                k -= ran;
++                *pend += soc.periph.cycles - c0;
++                if soc.waits[0].is_some() {
++                    // (a lock to wait for: core 1 catches up first, then as upstream)
++                    join_in!();
++                    run_cpu1_on(c1, soc, *pend, None)?;
++                    *pend = 0;
++                } else if *pend >= q {
++                    join_in!();
++                    p.soc.store(soc as *mut Soc as usize, Relaxed);
++                    p.cpu.store(c1 as *mut Cpu as usize, Relaxed);
++                    p.cycles.store(*pend, Relaxed);
++                    *pend = 0;
++                    p.gen.fetch_add(1, Release);
++                    if let Some(t) = p.thread.lock().unwrap().as_ref() { t.unpark(); }
++                    *launched = true;
++                }
++                let wait = soc.waits[0].take();
++                if k == 0 { break; }
++                let Some(w) = wait else { *done += k; break; };
++                let mut spun = if soc.still_waits(0, w) { run_cpu1_on(c1, soc, k as u64, Some(w))? } else { 0 };
++                if soc.still_waits(0, w) { spun = k as u64; }
++                if spun > 0 {
++                    soc.advance(spun);
++                    *done += spun as u32;
++                    k -= spun as u32;
++                    if soc.reset_due() { run0(soc, 0)?; if soc.resets != resets { return Ok(*done); } }
++                }
++            }
++        }
++        Ok(*done)
++    };
++    let mut out = body(&mut launched, &mut pend, &mut done);
++    // (joined even on an error: the thread must be done with the machine before the caller touches it)
++    if launched {
++        let mut n = 0u32;
++        while p.ack.load(Acquire) != p.gen.load(Relaxed) {
++            n += 1;
++            if n < 50_000 { std::hint::spin_loop(); } else { std::thread::yield_now(); }
++        }
++        let _ = p.err.lock().unwrap().take().map(|e| if out.is_ok() { out = Err(e) });
++    }
++    let r = out?;
++    if pend > 0 { run_cpu1_on(c1, soc, pend, None)?; }
++    Ok(r)
++}
