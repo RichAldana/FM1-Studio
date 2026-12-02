@@ -54,12 +54,18 @@ pub fn slice_end(start: Option<std::time::Instant>) {
 
 /// 0.63.1: the emulated time made against the wall time (its speed), the lowest half-second's speed, the emulated time the
 /// firmware's waiting was skipped over (costs nothing), and the firmware's own sound refills missed (it breaks up at any speed).
-pub const EXTRA: usize = 4 + 8 + 6;
+pub const EXTRA: usize = 4 + 8 + 6 + 4;
 /// 0.64.0: the engine's own counters while a measure runs (`profiling`): per core, instructions, of which in
 /// compiled code, the calls into compiled code, the instructions on the slow path.
 static PROFILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PROF: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static SAMPLES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// 0.66.2: where core 1 is after each run (64-byte zones): a core that waits stays in one zone, one that works moves through many
+static C1_ZONES: std::sync::Mutex<Option<std::collections::HashMap<u32, u64>>> = std::sync::Mutex::new(None);
+pub fn core1_at(pc: u32) {
+    if !PROFILING.load(Relaxed) { return; }
+    if let Ok(mut g) = C1_ZONES.try_lock() { *g.get_or_insert_with(Default::default).entry(pc >> 6).or_insert(0) += 1; }
+}
 static SAMPLER_GEN: AtomicU64 = AtomicU64::new(0);
 pub fn set_profiling(on: bool) {
     PROFILING.store(on, Relaxed);
@@ -130,6 +136,20 @@ pub fn take(out: &mut [f32]) {
         out[x + 2] = if eu > 0 { (iu as f64 / eu as f64 * 100.0) as f32 } else { 0.0 };  // waiting skipped (% emulated time)
         out[x + 3] = st as f32;                                                          // refills missed
     }
+    if out.len() >= x + EXTRA {
+        let z = C1_ZONES.lock().ok().and_then(|mut g| g.take());
+        if let Some(z) = z {
+            let mut v: Vec<(u32, u64)> = z.into_iter().collect();
+            v.sort_by_key(|e| std::cmp::Reverse(e.1));
+            let tot: u64 = v.iter().map(|e| e.1).sum();
+            if tot > 0 {
+                out[x + 18] = (v[0].1 as f64 / tot as f64 * 100.0) as f32;
+                out[x + 19] = v[0].0 as f32;
+                out[x + 20] = (v.iter().take(3).map(|e| e.1).sum::<u64>() as f64 / tot as f64 * 100.0) as f32;
+                out[x + 21] = tot as f32;
+            }
+        }
+    }
     let sm: Vec<u64> = SAMPLES.iter().map(|a| a.swap(0, Relaxed)).collect();
     let tot: u64 = sm.iter().sum();
     if out.len() >= x + EXTRA && tot > 0 {
@@ -194,6 +214,20 @@ mod tests {
         take(&mut o);
         assert!(o[x + 17] > 20.0 && o[x + 16] > 95.0, "{:?}", &o[x + 12..x + 18]);
         assert!(fm1_core::PHASES_ON.load(Relaxed) == false);
+    }
+
+    #[test]
+    fn core1_zones() {
+        let mut o = vec![0f32; STAGES + 4 + CORES + EXTRA];
+        let x = STAGES + 4 + CORES;
+        take(&mut o);
+        set_profiling(true);
+        for _ in 0..8 { core1_at(0x01c00f60); }
+        core1_at(0x01c00fa0); core1_at(0x02000000);
+        set_profiling(false);
+        take(&mut o);
+        assert!((o[x + 18] - 80.0).abs() < 0.01 && o[x + 19] == (0x01c00f60u32 >> 6) as f32, "{:?}", &o[x + 18..x + 22]);
+        assert!((o[x + 20] - 100.0).abs() < 0.01 && o[x + 21] == 10.0);
     }
 
     #[test]

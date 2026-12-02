@@ -1625,3 +1625,5 @@ Liste complète dans `docs/MULTI-SOURCES.md` § 2 (G1 à G8 : interrupteur étei
 ## 0.66.1 — compteurs sur le téléphone (2 déc.)
 - `patches/fm1-emu-phase-sampler.patch` + échantillonneur (perf.rs, toutes les 0,25 ms pendant la mesure) : part du temps dans le code compilé et dans la boucle du moteur, par cœur. Le code compilé inclut ses appels d'aide. Test sur PC : Shrub, même son au bit près, vitesse égale (±5 %).
 - Décision à prendre selon le rapport du Pixel : si la « boucle du moteur » domine (comme sur PC : ~72 %), la piste 2 (restructurer la boucle, en option bêta) a un sens ; sinon non.
+
+- 0.66.2 : compteur « Cœur 1 : où il est » ; rapports 0.66.1 préset gourmand : 120 MHz 0,80×, 240 MHz 0,66× (cœur 1 = 60 % du temps) ; léger 240 MHz 1,00×. Piste 2 (boucle du moteur) écartée : ≈ +20 % au mieux.

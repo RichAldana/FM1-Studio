@@ -777,3 +777,7 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 - [ ] `0.63.1` **[téléphone]** Shrub à 120, 150, 180 MHz (même jeu) : copier les trois rapports. Puis même chose avec l'ADPF activé (Réglages › Machine).
 - [ ] `0.63.1` **[téléphone]** Shrub à 120 MHz pendant 10 min : décroche-t-il avec la chauffe ?
 
+
+## 0.66.2 — où est le cœur 1
+- Mesure Shrub (préset gourmand, 120 MHz) : le rapport a une ligne « Cœur 1 : où il est » (part de la zone de 64 octets la plus visitée, son adresse, part des trois plus visitées).
+  Lecture : une zone à ~90 % et adresse proche de 0x1c00f40 = le cœur 1 attend (boucle inutile). Beaucoup de zones à faible part = il travaille vraiment.

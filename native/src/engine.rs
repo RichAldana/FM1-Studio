@@ -86,12 +86,14 @@ impl Machine {
     fn run(&mut self, n: u32) -> Result<(), String> {
         let jit = self.cpu.jit_on;
         let Machine { cpu, cpu1, soc, pending_tick, .. } = self;
-        machine::run_dual(cpu1, soc, n, RAM_SIZE, jit, |soc, k| {
+        let r = machine::run_dual(cpu1, soc, n, RAM_SIZE, jit, |soc, k| {
             let t = crate::perf::slice_begin();
             let r = machine::run_blocks(cpu, soc, k, pending_tick);
             crate::perf::slice_end(t);
             r
-        })
+        });
+        if let Some(c1) = cpu1.as_ref() { crate::perf::core1_at(c1.pc); }
+        r
     }
 }
 
