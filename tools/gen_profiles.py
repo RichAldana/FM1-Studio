@@ -28,7 +28,7 @@ for e, n in ENC.items():
 b.append({"src": {"ch": 15, "cc": 7}, "to": "MASTER", "mode": "absolute"})
 b.append({"src": {"ch": 15, "cc": 39}, "to": "ignore"})
 write("remotefm1-panel.json", {
-    "name": "RemoteFM1 panel (session)", "pass_unmapped": False, "keys_mode": "panel", "bindings": b,
+    "name": "RemoteFM1 panel (session)", "pass_unmapped": True, "keys_mode": "panel", "bindings": b,
     "notes": "FM-1 running RemoteFM1 in a host session: keys ch16, buttons ch15, encoders CC16-22 relative, MASTER CC7/39."})
 
 # 2. The standalone RemoteFM1 in MIDI REMOTE mode (GLO + FX). Any channel: the settings page lets the

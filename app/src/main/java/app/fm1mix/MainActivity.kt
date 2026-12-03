@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.69.0"
+const val APP_VERSION = "0.69.1"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -4021,8 +4021,11 @@ class MainActivity : ComponentActivity() {
 
     private fun profileJson(name: String): String? {
         val user = File(File(filesDir, "profiles"), name)
-        return if (user.exists()) user.readText()
+        val j = if (user.exists()) user.readText()
         else runCatching { assets.open("profiles/$name").use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
+        // 0.69.1: while the FM-1 lends its panel, the rest of the MIDI (faders, its sequencer) still reaches the firmware, also
+        // with a copy of this profile kept by an earlier version
+        return if (name == PANEL_PROFILE) j?.replace("\"pass_unmapped\": false", "\"pass_unmapped\": true") else j
     }
 
     private fun togglePanel() {

@@ -1218,7 +1218,21 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
 
 #[cfg(test)]
 mod tests {
+    /// 0.69.1: while an FM-1 lends its panel, what is not the panel's (the faders' CCs, the FM-1's sequencer notes on its
+    /// other channels) still reaches the emulated firmware's MIDI IN; the panel's own messages (channels 15 and 16) do not
+    #[test]
+    fn the_panel_profile_lets_the_rest_of_the_midi_through() {
+        let j = include_str!("../../app/src/main/assets/profiles/remotefm1-panel.json");
+        let mut m = Mapper::new(Profile::from_json(j).unwrap());
+        let mut run = |msg: &[u8]| { let mut v = Vec::new(); m.feed(msg, &mut |o| v.push(o)); v };
+        assert!(run(&[0xb0, 74, 90]).iter().any(|o| matches!(o, Out::Midi { bytes: [0xb0, 74, 90], .. })), "a fader's CC");
+        assert!(run(&[0x91, 60, 100]).iter().any(|o| matches!(o, Out::Midi { bytes: [0x91, 60, 100], .. })), "a sequencer note");
+        let panel = run(&[0x9e, 8, 127]);   // HOME on channel 15
+        assert!(!panel.iter().any(|o| matches!(o, Out::Midi { .. })), "{panel:?}");
+    }
+
     use super::MidiParser;
+    use fm1_map::{Mapper, Out, Profile};
 
     #[test]
     fn detents_keep_the_pace_they_were_turned_at() {

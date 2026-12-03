@@ -1,4 +1,167 @@
-# FM1 Mix (bêta, v0.29.2)
+# FM1 Mix (bêta, v0.69.1)
+
+**Un FM-1 dans ta poche, et tout ce qu'il faut autour pour en faire un vrai instrument de scène et de studio.**
+
+FM1 Mix fait tourner sur ton téléphone Android le firmware de ton choix (catalogue du Firmware Hub), le mélange avec un
+vrai FM-1 branché en USB, enregistre le tout, le passe dans un looper, le retraite, le réenregistre, et se pilote avec
+ton FM-1, un clavier, un contrôleur à faders en USB ou en Bluetooth. Chaque fonction se garde ou se retire selon ce que
+tu veux faire et ce que ton téléphone peut porter : tout est personnalisable.
+
+> Bêta : une partie des fonctions est marquée **bêta** dans les menus (pastille). Elles marchent à l'essai, mais n'ont
+> pas toutes été éprouvées sur beaucoup de téléphones. Dis-moi ce que tu observes.
+
+---
+
+## 1. Workflow : de l'idée au morceau fini
+
+### Générer du son
+- **Émulateur** : choisis un firmware dans le catalogue (celui du **Firmware Hub** et la liste de fm1-emu, avec leurs
+  licences et leurs mises à jour). **Un émulateur à la fois** ; plusieurs émulateurs en même temps : prévu, bêta à venir.
+- **FM-1 branché** : branche un vrai FM-1 en USB : son audio USB, horloge MIDI, panneau. **Un à la fois d'office** ;
+  **plusieurs FM-1 se testent dès maintenant** (réglage « Plusieurs FM-1 », bêta, par un hub USB).
+- **Radio web** : une radio du monde comme source (les plus écoutées de ton pays), qu'on entend et qu'on enregistre.
+- **Micro** : celui du téléphone, ou un micro branché (casque, USB, Bluetooth).
+
+### Enregistrer
+- **Choisis tes sources** (Réglages › Enregistreur › Contenu), une ou toutes en même temps :
+
+  | Source | Ce qu'elle enregistre | Fichier |
+  |---|---|---|
+  | **Le mix** | Ce que tu entends : curseurs, effets, égaliseur et limiteur compris | « nom » |
+  | **L'émulé** | Le FM-1 émulé seul, avant les curseurs | « nom - émulé » |
+  | **Le FM-1 branché** | Le vrai FM-1 seul, tel qu'il arrive en USB | « nom - FM-1 » |
+  | **Les boucles** | La tranche des boucles telle qu'elle joue (effets, EQ, volume) | « nom - boucles » |
+  | **La radio web** | La radio seule | « nom - radio » |
+  | **Le micro** | Le micro seul, jamais dans le mix (donc jamais de larsen) | « nom - micro » |
+
+  Un fichier par source cochée, **tous alignés au même instant** : tu les retrouves calés dans ton logiciel de montage.
+- **Ma voix dans le mix** (nouveau) : en option, ta voix et les sons autour se mêlent au fichier « mix » seulement
+  (jamais dans le casque : pas de larsen), avec un niveau normal ou fort et le limiteur contre la saturation.
+- **Format** : 16 bits, 24 bits ou 32 bits flottant (sans aucune saturation, pour retravailler), 44,1 ou 48 kHz,
+  stéréo. **Départ armé** : l'enregistrement attend que le son (ou le micro) se déclenche.
+- **Dépôt** : les pistes vont dans **Musique/FM1 Mix** du téléphone ; **Mes fichiers** les liste, les supprime
+  et reprend ceux d'une installation précédente.
+
+### Looper : quatre boucles
+- **Affecter** : un appui sur une case charge un fichier de ton téléphone, ou un morceau (« **passage** ») d'un fichier.
+  Les pistes que tu viens d'enregistrer y sont tout de suite disponibles.
+- **Nommer** chaque boucle ; **vider** une case ; un écran de **passage** avec son égaliseur pour choisir la partie à jouer.
+- **Slicer** (découpeur) : coupe un enregistrement en tranches, sur la grille de temps, et envoie les tranches aux
+  pads ou aux boucles. Code de SLOOP (GPL-3.0).
+- **Modes de lecture** : en avant, à l'envers, aller-retour, au hasard, glitch ; une fois ou en boucle.
+- **Départ** de la boucle : sur le temps, la mesure, 2, 4 ou N mesures ; au toucher ; sur une **note MIDI** (n'importe
+  laquelle, une choisie ou apprise) ; au Start du FM-1 ; après une autre boucle ; ou quand le son dépasse un niveau.
+  **Arrêt** : tout de suite, à la mesure ou à la fin du passage.
+
+### Traiter le son
+- **Égaliseur à trois bandes par tranche** (émulé, FM-1, boucles, master) et un **volume** par tranche, avec vumètres.
+- **Effets** (pad XY) : on peut les appliquer à tout, à l'émulé, au FM-1 ou à chaque boucle. **HOLD**, stutter,
+  **retour à l'origine** réglable, **chaîne de patterns** A B C D, oscilloscope et **courbe dessinée au doigt**.
+  Depuis la 0.68.6 : choisir un effet ferme la fenêtre ; avec HOLD, l'effet s'applique instantanément là où était le
+  pad, et s'arrête en revenant doucement à l'origine.
+- **Transposition avec traitement de la longueur** : chaque boucle monte ou descend de −12 à +12 demi-tons et ±50
+  centièmes, en gardant sa durée.
+- **Calage de mesure** (CALER) : la boucle s'étire ou se raccourcit pour tomber pile sur le tempo du master, avec un
+  traitement de longueur et de son. Un badge ambre avertit d'un étirement trop fort : un toucher le corrige (×2 / ÷2).
+
+### Réenregistrer
+Le circuit est bouclé : enregistre la source **Boucles** ou le **Mix** (avec les effets, l'égaliseur, la transposition
+et le calage), recharge le résultat dans une case, retravaille-le, réenregistre. Tu superposes ainsi des couches,
+sans jamais sortir de l'app.
+
+---
+
+## 2. Jeu et interface
+
+### Le FM-1 comme contrôleur de l'émulateur (PANEL MIDI)
+Ton vrai FM-1 prête son panneau (touches, encodeurs, MASTER) à l'émulé : l'émulé s'y joue, ses voyants s'y allument.
+Cela demande **un firmware forké** : seules les versions **LOOM-8 et Skiff « PANEL MIDI »** le font. Elles s'installent
+avec l'**outil firmware de l'app**, ou par un lien à ajouter ici : [lien à venir]. Protocole ouvert : `docs/PANEL-MIDI.md`.
+
+### Métronome et horloge
+Une pastille dans le bandeau dit **qui mène** (Auto, FM-1, émulé ou l'App), qui suit, et lance Départ/Tout.
+**Choisis l'horloge maître** ; les boucles peuvent **suivre Start/Stop** (option) ou une autre horloge chacune.
+Si celui qui mène se tait, l'App garde le dernier tempo ou reprend son TAP.
+
+### Panneau de faders
+- **Huit faders** (et une page de plus), un CC, un canal, une valeur d'origine par fader ; maintiens 1,5 s pour régler ;
+  double tap pour revenir à l'origine ; noms sur les faders.
+- **Presets par firmware connu** (conseillés pour chaque firmware, chargés tout seuls à l'ouverture), **personnalisables,
+  enregistrables** dans le projet. Profils fournis : nanoKONTROL2, Launch Control XL, X-Touch Compact, BCF2000, APC mini,
+  SMC-PAD, nanoPAD2, MiniLab 3, Shrub, Clipper…
+- **Pilotables par un contrôleur matériel**, en USB (hub compris) ou **en Bluetooth (bêta à tester)**.
+
+### MIDI de l'émulé vers le FM-1 (bêta)
+Les notes et contrôleurs que le firmware émulé envoie par son câble USB émulé vont aussi au FM-1 branché : l'émulé
+joue ton vrai FM-1.
+
+### Contrôleurs MIDI
+Profils fournis (**incomplets** : des modèles s'ajoutent à chaque version), **reconnaissance automatique** par le nom
+du clavier, et **apprentissage** pour tout clavier inconnu : choisis une fonction, touche le contrôle. Bandeau du bas
+Piano, Pads ou les deux.
+
+### Plusieurs FM-1 par un hub USB (bêta à tester)
+L'app reconnaît chaque FM-1 par son MIDI USB : **l'attribution est manuelle**, un assistant te dit « appuie sur une
+touche du FM-1 » pour reconnaître lequel est lequel. Tu les nommes, puis tu donnes à chacun ses **cibles** : sortie
+du son, PANEL MIDI, flashage, horloge. Un appui long 1,5 s sur le bouton de sortie ouvre l'éventail des sources.
+
+---
+
+## 3. Paramétrage de l'interface
+
+### Mon profil selon mes besoins
+Trois profils prêts, et tu peux créer les tiens (jusqu'à trois) :
+- **Jeu en direct · latence minimale** : délai le plus court, émulateur en horloge automatique, enregistre le mix seul.
+- **Équilibré** : latence normale, vérification de faisabilité à chaque firmware, enregistre le mix.
+- **Studio · toutes les fonctions** : horloge 240 MHz, toutes les sources enregistrables.
+Dans **Mon interface**, tu **gardes les fonctions qui servent** : Effets du pad, Boucles, Motion, Enregistreur, Radio
+web, Limiteur. Chacune montre ce qu'elle pèse sur le processeur ; **ce qui est retiré n'est plus calculé du tout**.
+
+### Les panneaux
+- **Pages du milieu** : FM-1 (l'émulateur), Effets, Motion, Boucles, Enregistreur.
+- **Bandeau du bas** : Clavier, Pads, Mixeur et EQ, Faders.
+- **Ordre des panneaux** : un carrousel de petites captures ; glisse, ou « plus tôt / plus tard », ou maintiens et porte
+  une carte pour la déplacer.
+- **Raccourcis de réglages** (0.68.6) : l'icône en haut à droite ouvre d'abord toutes les catégories ; « Tout ouvrir » en bas.
+
+---
+
+## 4. Paramétrage avancé
+
+- **Mesures de sécurité activables** : vérification de faisabilité avant de charger un firmware lourd ; **horloge
+  adaptative** (Auto adaptatif) : si le son craque ou si le processeur reste saturé (> 98 % pendant 3 s, ou 3 coupures en
+  10 s), l'app **demande** ou **décide seule** : couper des effets, alléger l'interface, ou **baisser l'horloge par pas de
+  20 MHz** (jamais sous le minimum mesuré du firmware) ; **aide du processeur (ADPF)** : l'app demande au téléphone son gros cœur pour l'émulateur. Baisser l'horloge est aussi la
+  stratégie qui ménage le plus le processeur et la batterie.
+- **Mesures de contrôle** : **Mesurer 10 s** (le temps de chaque étape du son), banc d'essai des effets, diagnostic,
+  verdict de session toutes les 5 s, et **journal de test** à copier pour un rapport.
+- **Options bêta pour mieux traiter l'émulation sur deux cœurs ou plus** (page « Options bêta », classées par gain) :
+  les firmwares lourds comme **Shrub** font tourner deux cœurs de calcul et des filtres en 64 bits, et saturaient le
+  téléphone. Quatre options : filtres 64 bits compilés ; calcul 64 bits accéléré ; cœur 1 accéléré (ces trois ne
+  changent pas le son et se cumulent) ; cœur 1 sur son propre fil (à part, à essayer seule). Chacune a sa pastille « ? ».
+  D'après les premiers essais sur Pixel 8a à 120 MHz, Shrub ne coupe plus et la charge plafonne vers 70 %.
+
+---
+
+## 5. Gestionnaire global
+
+- **Projets** : un projet garde le firmware, les boucles, les faders, le profil de contrôleur et les réglages ;
+  enregistrer, ouvrir, exporter, envoyer (Documents/FM1 Mix/Projets).
+- **Dépôts de musique** : les pistes (Musique/FM1 Mix), et **Mes fichiers** pour les reprendre après une réinstallation.
+- **Banque de firmwares** (Documents/FM1 Mix/Firmwares) : les paquets tels que le Hub les publie, ceux que tu importes,
+  et les **sauvegardes** de ton FM-1.
+- **Firmware Hub** : le catalogue en ligne, avec les mises à jour disponibles et la vérification des paquets.
+- **Outil de flashage embarqué** : flashe ton FM-1 depuis le téléphone (USB seulement), sauvegarde avant d'écrire,
+  installation rapide (seuls les secteurs qui changent), **remise à l'identique**, secours.
+
+---
+
+## Aussi
+Français et anglais · limiteur · tempo TAP · notes de test intégrées (`TESTS-A-FAIRE.md`) · crédits : fm1-emu (Joakim
+Eriksson, MIT), le Firmware Hub (zvenson), SLOOP, QLC+, Arturia.
+
+
+## Télécharger et construire
 
 Licence : GPL-3.0-only pour l'ensemble (voir `NOTICE.md` : le découpeur reprend le code de SLOOP).
 
@@ -17,6 +180,17 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
         |-- audio USB ---> AudioRecord ---+
         |-- MIDI (horloge) -> MidiManager -> MIDI IN émulé (Chordism)
                                            +-> AudioTrack <- mixage <- sortie de l'émulateur
+
+## Journal des versions
+
+## 0.69.1
+- Panneau prêté par le FM-1 : les faders de l'App et le MIDI du séquenceur du FM-1 atteignent de nouveau l'émulé (le profil du panneau jetait tout ce qui n'était pas le panneau).
+## 0.69.0
+- Contrôleurs MIDI Bluetooth (bêta) : recherche, connexion et reconnexion ; page « Appareils et Bluetooth » (USB, hub, ignorer un appareil) ; pastille « ? » sur les réglages.
+## 0.68.x
+- Voix dans le mix enregistré ; options bêta de performance rangées par gain (filtres 64 bits compilés, calcul 64 bits, cœur 1) ; raccourcis de réglages ; effets : fermeture à la sélection, HOLD instantané et retour lent ; profils de faders Clipper ; journal de test.
+## 0.59 à 0.67
+- Horloge adaptative (Auto adaptatif, ADPF), plusieurs FM-1 (étapes 1 à 2b, bêta), MIDI de l'émulé vers le FM-1 (bêta), tempo des boucles, profils de faders Shrub, optimisations du cœur de l'émulateur (voir `patches/README.md`).
 
 ## 0.58.0
 - Plusieurs FM-1, étape 1a : interrupteur « bêta » éteint (ne change rien), test de non-régression du FM-1 seul. Voir docs/MULTI-SOURCES.md.

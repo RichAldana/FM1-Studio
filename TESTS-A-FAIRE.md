@@ -833,3 +833,7 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 1. Réglages › MIDI › Appareils et Bluetooth : accepter les autorisations Bluetooth, allumer le contrôleur en mode Bluetooth, « Chercher », le toucher dans la liste ; bouger un fader de contrôleur : le fader à l'écran suit (panneau de faders actif, profil chargé).
 2. Fermer et rouvrir l'app : le contrôleur se reconnecte seul ; « Oublier » le retire.
 3. Hub USB avec 2 contrôleurs : les deux apparaissent ; décocher l'un : il n'est plus écouté ; le recocher.
+
+## 0.69.1
+1. Shrub émulé + FM-1 en PANEL actif : les faders de l'App (CC) commandent bien les paramètres de Shrub.
+2. Le séquenceur du FM-1 joue l'émulé avant et après le passage en PANEL (notes sur ses autres canaux que 15 et 16).

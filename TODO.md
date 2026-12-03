@@ -1659,3 +1659,6 @@ Liste complète dans `docs/MULTI-SOURCES.md` § 2 (G1 à G8 : interrupteur étei
 - Page MIDI réordonnée : Appareils en tête, puis FM-1 branché, MIDI reçu, contrôleur et claviers (profil, faders, apprentissage).
 - Les faders reçoivent déjà les CC de tous les appareils ouverts (`midi.faders`) : aucun autre changement.
 - Non testé sur téléphone. À vérifier : contrôleur BLE réel (nanoKONTROL Studio, etc.), reconnexion au démarrage, deux contrôleurs sur un hub, ignorer l'un d'eux. Limite : seul le port de sortie 0 de chaque appareil est écouté.
+
+## 0.69.1
+- Bug : en mode PANEL (le FM-1 prête son panneau), les CC des faders et le MIDI du séquenceur du FM-1 n'arrivaient plus à l'émulé : le profil `remotefm1-panel.json` avait `pass_unmapped: false` (mode Panel = tout ce qui n'est pas le panneau est jeté, au lieu du mode « Tout vers l'entrée MIDI »). Passé à `true` (aussi dans `tools/gen_profiles.py`, et forcé dans `profileJson` pour une copie ancienne). Test `the_panel_profile_lets_the_rest_of_the_midi_through`. À confirmer sur téléphone avec Shrub + FM-1 en PANEL.
