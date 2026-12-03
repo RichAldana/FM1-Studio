@@ -20,7 +20,9 @@ object Perf {
     const val PC = PHASE + 6                  // 0.66.2: core 1's busiest 64-byte zone: its share (%), the zone's address / 64, the busiest three's share (%), samples
     const val EXIT = PC + 4                   // 0.66.4: why core 1's compiled code left: % budget spent, % unlinked chain exit, % other, % other kinds, interpreted blocks, their instructions, exits, then 2 × (pc high, pc low, share %)
     const val WORKER = EXIT + 13              // 0.67.1: core 1's own thread: its busy share (% of the emulator's wall time), then per phone core (16) the share it was on
-    const val SIZE = WORKER + 17
+    const val JOINS = WORKER + 17             // 0.68.1: the emulator's thread waiting for core 1's (% of its time), times core 1's thread went to sleep, its jobs
+    const val EXIT0 = JOINS + 3               // 0.68.2: the same as EXIT, for core 0
+    const val SIZE = EXIT0 + 13
     const val BLOCK = 11
 
     /** each stage's name, as perf.rs orders them */
@@ -94,15 +96,17 @@ object Perf {
                 .append(" (0x").append(java.lang.Long.toHexString(v[PC + 1].toLong() shl 6)).append(")")
                 .append(tr(", les trois zones les plus visitées : ", ", the three busiest zones: ")).append("%.0f %%".format(v[PC + 2])).append('\n')
         }
-        if (v.size >= SIZE && v[EXIT + 6] > 0f) {
-            append(tr("Cœur 1 : pourquoi son code compilé ressort (", "Core 1: why its compiled code leaves (")).append(v[EXIT + 6].toInt()).append(tr(" sorties)\n", " exits)\n"))
-            append("  ").append(tr("appel épuisé ", "call spent ")).append(pct(v[EXIT])).append(tr(", sortie non chaînée ", ", unlinked chain exit ")).append(pct(v[EXIT + 1]))
-                .append(tr(", autre ", ", other ")).append(pct(v[EXIT + 2])).append(tr(", interruption ou rien exécuté ", ", interrupt or nothing run ")).append(pct(v[EXIT + 3])).append('\n')
-            append("  ").append(tr("blocs exécutés sans code compilé : ", "blocks run without compiled code: ")).append(v[EXIT + 4].toInt())
-                .append(" (").append(v[EXIT + 5].toInt()).append(tr(" instructions)\n", " instructions)\n"))
-            for (i in 0..1) if (v[EXIT + 9 + 3 * i] > 0f)
-                append("  ").append(tr("sorties à 0x", "exits at 0x")).append(java.lang.Long.toHexString((v[EXIT + 7 + 3 * i].toLong() shl 16) or v[EXIT + 8 + 3 * i].toLong()))
-                    .append(" : ").append(pct(v[EXIT + 9 + 3 * i])).append('\n')
+        for ((base, name) in listOf(EXIT0 to tr("Cœur 0", "Core 0"), EXIT to tr("Cœur 1", "Core 1"))) {
+            if (v.size >= SIZE && v[base + 6] > 0f) {
+                append(name).append(tr(" : pourquoi son code compilé ressort (", ": why its compiled code leaves (")).append(v[base + 6].toInt()).append(tr(" sorties)\n", " exits)\n"))
+                append("  ").append(tr("appel épuisé ", "call spent ")).append(pct(v[base])).append(tr(", sortie non chaînée ", ", unlinked chain exit ")).append(pct(v[base + 1]))
+                    .append(tr(", autre ", ", other ")).append(pct(v[base + 2])).append(tr(", interruption ou rien exécuté ", ", interrupt or nothing run ")).append(pct(v[base + 3])).append('\n')
+                append("  ").append(tr("blocs exécutés sans code compilé : ", "blocks run without compiled code: ")).append(v[base + 4].toInt())
+                    .append(" (").append(v[base + 5].toInt()).append(tr(" instructions)\n", " instructions)\n"))
+                for (i in 0..1) if (v[base + 9 + 3 * i] > 0f)
+                    append("  ").append(tr("sorties à 0x", "exits at 0x")).append(java.lang.Long.toHexString((v[base + 7 + 3 * i].toLong() shl 16) or v[base + 8 + 3 * i].toLong()))
+                        .append(" : ").append(pct(v[base + 9 + 3 * i])).append('\n')
+            }
         }
         if (v.size >= SIZE && (WORKER + 1 until WORKER + 17).any { v[it] > 0f }) {
             val f = freqById()
@@ -110,6 +114,8 @@ object Perf {
             append(tr("Cœur 1 sur son propre fil : occupé ", "Core 1 on its own thread: busy ")).append(pct(v[WORKER])).append(tr(" du temps\n", " of the time\n"))
             append("  ").append(tr("tourne sur", "runs on")).append(" : ")
                 .append(on.joinToString(", ") { "${pct(v[WORKER + 1 + it])} " + tr("cœur $it", "core $it") + (f[it]?.let { m -> " ($m MHz)" } ?: "") }).append('\n')
+            append("  ").append(tr("le fil de l'émulateur attend celui du cœur 1 : ", "the emulator's thread waits for core 1's: ")).append(pct(v[JOINS])).append(tr(" du temps ; ce fil s'est endormi ", " of the time; that thread went to sleep "))
+                .append(v[JOINS + 1].toInt()).append(tr(" fois pour ", " times for ")).append(v[JOINS + 2].toInt()).append(tr(" tâches\n", " jobs\n"))
         }
         if (v.size >= SIZE && v[PROF] > 0f) {
             append(tr("Profil du moteur\n", "Engine profile\n"))

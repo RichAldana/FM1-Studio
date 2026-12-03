@@ -1,0 +1,46 @@
+    #[path = "/tmp/claude-0/chk/crates/fm1-core/src/jit_a64.rs"]
+    #[allow(dead_code, unused)]
+    mod a64x;
+    /// (sandbox) AArch64 code of `Asm::pair21` and the executor's results, for the qemu harness
+    #[test]
+    #[ignore]
+    fn gen_a64_pair_cases() {
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed as u32 };
+        let mut raws = vec![];
+        for p in 0..8u32 { for signed in 0..2u32 { for low in [0xf8u32, 0xfc] { raws.push(0xe100 | low | 3 << 20 | 4 << 24 | signed << 28 | p << 29); } } }
+        for n in 0..64u32 { for op in [0u32, 2, 3] { raws.push(0xe1d0 | (n & 0xf) << 16 | (n >> 4) << 24 | op << 26 | 1 << 29); } }
+        let edge = [0u32, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x8000_0001, 2, 0xdead_beef];
+        let mut out: Vec<u8> = vec![];
+        let w = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
+        w(&mut out, raws.len() as u32);
+        for &raw in &raws {
+            let mut a = a64x::Asm::new();
+            for r in 1..5 { a.mov(r, r); }
+            a.pair21(raw);
+            a.ret();
+            let code = a.finish();
+            w(&mut out, raw); w(&mut out, code.len() as u32);
+            for c in &code { w(&mut out, *c); }
+            let nv = 200u32;
+            w(&mut out, nv);
+            for k in 0..nv {
+                let mut v = [0u32; 4];
+                for (i, x) in v.iter_mut().enumerate() { *x = if k < 64 { edge[((k as usize) >> (2 * (i % 2)) as usize + i) % 8] } else { rnd() }; }
+                let p = ((raw >> 29) & 7) as usize;
+                let mut cpu = Cpu::new(0);
+                for r in cpu.regs.iter_mut() { *r = rnd(); }
+                if raw & 0xff == 0xd0 { cpu.regs[2 * p] = v[0]; cpu.regs[2 * p + 1] = v[1]; }
+                else { cpu.regs[2 * p] = v[2]; cpu.regs[2 * p + 1] = v[3]; cpu.regs[3] = v[0]; cpu.regs[4] = v[1];
+                       // (a / b are r3 / r4: when the pair is one of them, the inputs are what it holds)
+                       v[0] = cpu.regs[3]; v[1] = cpu.regs[4]; v[2] = cpu.regs[2 * p]; v[3] = cpu.regs[2 * p + 1]; }
+                let mut bus = Memory::new();
+                cpu.exec_fast(&mut bus, Fast::Raw { route: 21, raw }, 4);
+                let exp = (cpu.regs[2 * p + 1] as u64) << 32 | cpu.regs[2 * p] as u64;
+                for x in v { w(&mut out, x); }
+                out.extend_from_slice(&exp.to_le_bytes());
+            }
+        }
+        std::fs::write("/tmp/claude-0/a64/cases.bin", out).unwrap();
+    }
+

@@ -1,0 +1,187 @@
+--- a/crates/fm1-core/src/lib.rs
++++ b/crates/fm1-core/src/lib.rs
+@@ -3922,6 +3922,20 @@
+ /// (FM1 Mix patch) where the emulator's thread is, for a sampler on another thread (the app's measure): 0 outside the
+ /// cores' runs, 1/3 the engine's own loop of core 0/1, 2/4 inside compiled code of core 0/1. Only written while `PHASES_ON`.
+ pub static PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++/// FM1 Mix (0.68.4, beta): the JITs compile route 21's commonest 64-bit pair ops inline (SHRUB's filters: the
++/// product, the multiply-accumulate and the shifts by an immediate) instead of calling the executor for each.
++/// Read when a block is compiled. Like the other inline ops they leave the flags alone: an op whose flags are
++/// read later is on the careful path (`flags_live`), never compiled.
++pub static INLINE_PAIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// A route-21 word the JITs compile inline (`INLINE_PAIR`): `f8` rP = rA * rB, `fc` rP += rA * rB (u|s), and `d0`
++/// rP <<= / >>= / >>>= n by an immediate (not `<<<=`, the saturating one).
++#[allow(dead_code)]
++pub(crate) fn pair21_inline(raw: u32) -> bool {
++    INLINE_PAIR.load(std::sync::atomic::Ordering::Relaxed)
++        && match raw & 0xff { 0xf8 | 0xfc => true, 0xd0 => (raw >> 26) & 3 != 1, _ => false }
++}
++
+ /// FM1 Mix: flag producers whose flags are read later run as `Fast::Keep` (compiled as executor calls).
+ pub static KEEP_FLAGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ pub static PHASES_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+--- a/crates/fm1-core/src/jit.rs
++++ b/crates/fm1-core/src/jit.rs
+@@ -1814,6 +1814,28 @@
+             }
+             g.st_reg(0, ((raw >> 28) & 0xf) as u8);
+         }
++        // FM1 Mix (INLINE_PAIR): route 21's product, multiply-accumulate and shifts by an immediate, on the
++        // pair r(2p+1):r(2p) (exec_raw's semantics; the flags left alone, as every inline op). Operands in
++        // w1-w4 as `Asm::pair21` takes them, the result split from x0.
++        Fast::Raw { route: 21, raw } if crate::pair21_inline(raw) => {
++            let p = ((raw >> 29) & 7) as u8;
++            let (lo, hi) = (2 * p, 2 * p + 1);
++            if raw & 0xff == 0xd0 {
++                g.ld_reg(1, lo);
++                g.ld_reg(2, hi);
++            } else {
++                g.ld_reg(1, (raw >> 20) as u8 & 15);
++                g.ld_reg(2, (raw >> 24) as u8 & 15);
++                if raw & 0xff == 0xfc {
++                    g.ld_reg(3, lo);
++                    g.ld_reg(4, hi);
++                }
++            }
++            g.a.pair21(raw);
++            g.st_reg(0, lo);
++            g.a.lsr_imm_x(0, 0, 32);
++            g.st_reg(0, hi);
++        }
+         Fast::LdPair { p, b, off } => {
+             match b {
+                 Base::Reg(r) => g.ld_reg(0, r),
+@@ -2816,6 +2838,14 @@
+     /// (floats among them: NaN, both zeros, infinities, out of the integers' range): compiled
+     /// code and the interpreter must leave the same registers, sp, rets, pc, memory and interrupt
+     /// state (`ie`, icfg).
++    /// FM1 Mix: the same with INLINE_PAIR on (route 21's inline forms against the executor).
++    #[test]
++    fn compiled_pair_ops_match_interpreter_with_inline_pair() {
++        crate::INLINE_PAIR.store(true, std::sync::atomic::Ordering::Relaxed);
++        ops_match_interpreter_from_random_state(Paths::Inline);
++        crate::INLINE_PAIR.store(false, std::sync::atomic::Ordering::Relaxed);
++    }
++
+     #[test]
+     fn compiled_ops_match_interpreter_from_random_state() {
+         ops_match_interpreter_from_random_state(Paths::Inline);
+@@ -2920,6 +2950,16 @@
+             Fast::PopRets, Fast::PushRet, Fast::PopRet,
+             Fast::CallR { r: 1 }, Fast::CallR { r: 8 }, Fast::GotoR { r: 2 }, Fast::GotoR { r: 9 },
+             Fast::SetIe { on: false }, Fast::SetIe { on: true }, Fast::IcfgRd { d: 3 }, Fast::IcfgWr { s: 4 }]);
++        // (FM1 Mix, INLINE_PAIR: route 21's product, multiply-accumulate and shifts by an immediate, inline when the
++        // switch is on; operands inside and outside the pair)
++        if crate::INLINE_PAIR.load(std::sync::atomic::Ordering::Relaxed) {
++            for p in 0..4u32 { for (a, b) in [(1u32, 2u32), (2 * p, 2 * p + 1), (5, 5)] { for signed in 0..2u32 { for low in [0xf8u32, 0xfc] {
++                cases.push(Fast::Raw { route: 21, raw: 0xe100 | low | a << 20 | b << 24 | signed << 28 | p << 29 });
++            } } }
++            for n in [0u32, 1, 5, 31, 32, 33, 63] { for op in [0u32, 2, 3] {
++                cases.push(Fast::Raw { route: 21, raw: 0xe1d0 | (n & 0xf) << 16 | (n >> 4) << 24 | op << 26 | p << 29 });
++            } } }
++        }
+         // (route 22: rev8, rev16, revs inline, popcnt through the executor; into another and the same register)
+         for form in 0..4u32 { for d in [0u32, 1] { cases.push(Fast::Raw { route: 22, raw: d << 28 | 1 << 24 | form << 22 | 0xe070 }); } }
+         let mut jit = Jit::new(false).unwrap();
+--- a/crates/fm1-core/src/jit_x64.rs
++++ b/crates/fm1-core/src/jit_x64.rs
+@@ -168,6 +168,10 @@
+     pub fn test_rr64(&mut self, a: Reg, b: Reg) { self.rr(None, true, &[0x85], b, a, false); }
+     pub fn test_ri(&mut self, r: Reg, imm: u32) { self.rr(None, false, &[0xf7], 0, r, false); self.d(imm); }
+     pub fn imul(&mut self, d: Reg, s: Reg) { self.rr(None, false, &[0x0f, 0xaf], d, s, false); }
++    /// (FM1 Mix, route 21 inline) 64-bit imul, add / or, and the sign extension of a 32-bit register
++    pub fn imul64(&mut self, d: Reg, s: Reg) { self.rr(None, true, &[0x0f, 0xaf], d, s, false); }
++    pub fn alu_rr64(&mut self, op: Alu, d: Reg, s: Reg) { self.rr(None, true, &[0x01 + 8 * op as u8], s, d, false); }
++    pub fn movsxd(&mut self, d: Reg, s: Reg) { self.rr(None, true, &[0x63], d, s, false); }
+     pub fn not(&mut self, r: Reg) { self.rr(None, false, &[0xf7], 2, r, false); }
+     pub fn sh_cl(&mut self, op: Sh, r: Reg) { self.rr(None, false, &[0xd3], op as u8, r, false); }
+     pub fn sh_i(&mut self, op: Sh, r: Reg, n: u8) { self.rr(None, false, &[0xc1], op as u8, r, false); self.b(n); }
+@@ -213,6 +217,11 @@
+             ("xor ecx, ecx", Box::new(|a| a.mov_ri(RCX, 0)), &[0x31, 0xc9]),
+             ("movabs r11, 0x123456789a", Box::new(|a| a.mov_ri64(R11, 0x12_3456_789a)), &[0x49, 0xbb, 0x9a, 0x78, 0x56, 0x34, 0x12, 0, 0, 0]),
+             ("mov ecx, eax", Box::new(|a| a.mov_rr(RCX, RAX)), &[0x89, 0xc1]),
++            ("imul rax, rcx", Box::new(|a| a.imul64(RAX, RCX)), &[0x48, 0x0f, 0xaf, 0xc1]),
++            ("movsxd rax, eax", Box::new(|a| a.movsxd(RAX, RAX)), &[0x48, 0x63, 0xc0]),
++            ("movsxd rcx, ecx", Box::new(|a| a.movsxd(RCX, RCX)), &[0x48, 0x63, 0xc9]),
++            ("add rax, rdx", Box::new(|a| a.alu_rr64(Alu::Add, RAX, RDX)), &[0x48, 0x01, 0xd0]),
++            ("or rdx, rcx", Box::new(|a| a.alu_rr64(Alu::Or, RDX, RCX)), &[0x48, 0x09, 0xca]),
+             ("mov rbx, rdi", Box::new(|a| a.mov_rr64(RBX, RDI)), &[0x48, 0x89, 0xfb]),
+             ("mov r15, r9", Box::new(|a| a.mov_rr64(R15, R9)), &[0x4d, 0x89, 0xcf]),
+             ("mov eax, dword ptr [rbx + 0x40]", Box::new(|a| a.ld(RAX, m(RBX, 0x40))), &[0x8b, 0x43, 0x40]),
+--- a/crates/fm1-core/src/jit_a64.rs
++++ b/crates/fm1-core/src/jit_a64.rs
+@@ -174,6 +174,27 @@
+     pub fn mul(&mut self, rd: Reg, rn: Reg, rm: Reg) { self.e(0x1b00_7c00 | rm << 16 | rn << 5 | rd); }
+     pub fn umull(&mut self, rd: Reg, rn: Reg, rm: Reg) { self.e(0x9ba0_7c00 | rm << 16 | rn << 5 | rd); }
+     pub fn smull(&mut self, rd: Reg, rn: Reg, rm: Reg) { self.e(0x9b20_7c00 | rm << 16 | rn << 5 | rd); }
++    /// (FM1 Mix, INLINE_PAIR) route 21's inline forms (`pair21_inline`) on host registers: in w1 / w2 the pair's
++    /// low / high word (`d0`) or rA / rB (`f8`, `fc`), in w3 / w4 the pair's low / high word (`fc`), all four
++    /// zero-extended (as `mov w` leaves them); out: x0 the 64-bit result. Clobbers x3.
++    pub fn pair21(&mut self, raw: u32) {
++        if raw & 0xff == 0xd0 {
++            self.add_x_lsl(0, 1, 2, 32);
++            let n = match ((raw >> 16) & 0xf) | (((raw >> 24) & 3) << 4) { 0 => 64, n => n };
++            match (raw >> 26) & 3 {
++                0 | 2 if n >= 64 => self.movz_x(0, 0, 0),
++                0 => self.lsl_imm_x(0, 0, n),
++                2 => self.lsr_imm_x(0, 0, n),
++                _ => self.asr_imm_x(0, 0, n.min(63)),
++            }
++        } else {
++            if (raw >> 28) & 1 != 0 { self.smull(0, 1, 2); } else { self.umull(0, 1, 2); }
++            if raw & 0xff == 0xfc {
++                self.add_x_lsl(3, 3, 4, 32);
++                self.add_x(0, 3, 0);
++            }
++        }
++    }
+     pub fn clz(&mut self, rd: Reg, rn: Reg) { self.e(0x5ac0_1000 | rn << 5 | rd); }
+     pub fn csel(&mut self, rd: Reg, rn: Reg, rm: Reg, c: Cond) { self.e(0x1a80_0000 | rm << 16 | (c as u32) << 12 | rn << 5 | rd); }
+     pub fn csinc(&mut self, rd: Reg, rn: Reg, rm: Reg, c: Cond) { self.e(0x1a80_0400 | rm << 16 | (c as u32) << 12 | rn << 5 | rd); }
+--- a/crates/fm1-core/src/jit/x64.rs
++++ b/crates/fm1-core/src/jit/x64.rs
+@@ -981,6 +981,43 @@
+             g.st_sp(RDX);
+             g.ind_brk(count, true);
+         }
++        // FM1 Mix (INLINE_PAIR): route 21's product, multiply-accumulate and shifts by an immediate, on the
++        // pair r(2p+1):r(2p) (exec_raw's semantics; the flags left alone, as every inline op)
++        Fast::Raw { route: 21, raw } if crate::pair21_inline(raw) => {
++            let p = ((raw >> 29) & 7) as u8;
++            let (lo, hi) = (2 * p, 2 * p + 1);
++            if raw & 0xff == 0xd0 {
++                g.ld_reg(RDX, lo);
++                g.ld_reg(RAX, hi);
++                g.a.sh_i64(Sh::Shl, RAX, 32);
++                g.a.alu_rr64(Alu::Or, RAX, RDX);
++                let n = match ((raw >> 16) & 0xf) | (((raw >> 24) & 3) << 4) { 0 => 64, n => n };
++                match (raw >> 26) & 3 {
++                    0 | 2 if n >= 64 => g.a.mov_ri(RAX, 0),
++                    0 => g.a.sh_i64(Sh::Shl, RAX, n as u8),
++                    2 => g.a.sh_i64(Sh::Shr, RAX, n as u8),
++                    _ => g.a.sh_i64(Sh::Sar, RAX, n.min(63) as u8),
++                }
++            } else {
++                g.ld_reg(RAX, (raw >> 20) as u8 & 15);
++                g.ld_reg(RCX, (raw >> 24) as u8 & 15);
++                if (raw >> 28) & 1 != 0 {
++                    g.a.movsxd(RAX, RAX);
++                    g.a.movsxd(RCX, RCX);
++                }
++                g.a.imul64(RAX, RCX);
++                if raw & 0xff == 0xfc {
++                    g.ld_reg(RDX, lo);
++                    g.ld_reg(RCX, hi);
++                    g.a.sh_i64(Sh::Shl, RCX, 32);
++                    g.a.alu_rr64(Alu::Or, RCX, RDX);
++                    g.a.alu_rr64(Alu::Add, RAX, RCX);
++                }
++            }
++            g.st_reg(RAX, lo);
++            g.a.sh_i64(Sh::Shr, RAX, 32);
++            g.st_reg(RAX, hi);
++        }
+         // ---- everything else: the interpreter's executor for this one op
+         other => {
+             let p = g.kept.op(other);

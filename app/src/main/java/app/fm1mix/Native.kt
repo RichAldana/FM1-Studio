@@ -179,6 +179,10 @@ object Native {
     external fun extOutTake(out: LongArray): Int
     /** 0.67 (beta): the emulated firmware's notes and controllers (its USB cable) go to the plugged FM-1 too */
     external fun setFwdMidi(on: Boolean)
+    /** 0.68.4 (beta): 64-bit multiply-accumulates and pair shifts compiled inline (restart needed) */
+    external fun setInlinePair(on: Boolean)
+    /** 0.68.3 (beta): 64-bit add/subtract sequences that read the flags stay in the compiled code (restart needed) */
+    external fun setKeepFlags(on: Boolean)
     /** 0.67.1 (beta): the emulated FM-1's core 1 on a thread of its own */
     external fun setCore1Thread(on: Boolean)
     /** the loops' strip balance (-1 .. 1) */

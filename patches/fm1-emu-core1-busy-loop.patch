@@ -1,5 +1,5 @@
 diff --git a/crates/fm1-soc/src/machine.rs b/crates/fm1-soc/src/machine.rs
-index 2d8d6fe..cc44309 100644
+index 2d8d6fe..1f344a3 100644
 --- a/crates/fm1-soc/src/machine.rs
 +++ b/crates/fm1-soc/src/machine.rs
 @@ -745,6 +745,8 @@ fn run_cpu1_in(c1: &mut Cpu, soc: &mut Soc, cycles: u64, probe: (u32, [u32; 16],
@@ -64,7 +64,7 @@ index 2d8d6fe..cc44309 100644
      while done < n {
          // a slice of cpu0, then cpu1 for the cycles it took. cpu0 stops short of the slice where
          // it finds a lock core 1 holds (`Soc::waits`): cpu1 gets its cycles, then runs on while
-@@ -2766,3 +2791,150 @@ mod machine_tests {
+@@ -2766,3 +2791,155 @@ mod machine_tests {
          }
      }
  }
@@ -76,6 +76,8 @@ index 2d8d6fe..cc44309 100644
 +/// same but not bit for bit. A hardware lock core 0 waits for makes core 1 catch up first, as upstream.
 +pub static CORE1_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 +/// Called by core 1's thread when it starts (the host can pin it to a core, name it...) and after each job (ns it was busy).
++/// (join wait in ns, times core 1's thread went to sleep, jobs it ran): what the host reads to see where the time goes
++pub static CORE1_THREAD_STATS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 +pub static CORE1_THREAD_START: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 +pub static CORE1_THREAD_JOB: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
 +
@@ -107,7 +109,7 @@ index 2d8d6fe..cc44309 100644
 +                let g = p.gen.load(Acquire);
 +                if g == seen {
 +                    spins += 1;
-+                    if spins < 20_000 { std::hint::spin_loop(); } else { std::thread::park_timeout(std::time::Duration::from_micros(300)); }
++                    if spins < 20_000 { std::hint::spin_loop(); } else { CORE1_THREAD_STATS[1].fetch_add(1, Relaxed); std::thread::park_timeout(std::time::Duration::from_micros(300)); }
 +                    continue;
 +                }
 +                spins = 0;
@@ -122,6 +124,7 @@ index 2d8d6fe..cc44309 100644
 +                    Ok(Err(e)) => *p.err.lock().unwrap() = Some(e),
 +                    Err(_) => *p.err.lock().unwrap() = Some("core 1 panicked".into()),
 +                }
++                CORE1_THREAD_STATS[2].fetch_add(1, Relaxed);
 +                if let Some(f) = CORE1_THREAD_JOB.get() { f(t.elapsed().as_nanos() as u64); }
 +                p.ack.store(seen, Release);
 +            }
@@ -147,10 +150,12 @@ index 2d8d6fe..cc44309 100644
 +            () => {
 +                if *launched {
 +                    let mut n = 0u32;
++                    let t0 = (p.ack.load(Acquire) != p.gen.load(Relaxed)).then(std::time::Instant::now);
 +                    while p.ack.load(Acquire) != p.gen.load(Relaxed) {
 +                        n += 1;
 +                        if n < 50_000 { std::hint::spin_loop(); } else { std::thread::yield_now(); }
 +                    }
++                    if let Some(t) = t0 { CORE1_THREAD_STATS[0].fetch_add(t.elapsed().as_nanos() as u64, Relaxed); }
 +                    *launched = false;
 +                    if let Some(e) = p.err.lock().unwrap().take() { return Err(e); }
 +                }

@@ -801,3 +801,19 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
   À regarder : la Vitesse (0,80× sans), sur quel cœur tournent l'émulateur (cœur 8 = 2914 MHz) et le fil du cœur 1 (cœurs 4–7 = 2367 MHz ?), le son (craquements ?), la chaleur après 10 min.
   Sur PC : 0,86× → 1,38×. Sur le téléphone : si le fil tombe sur un cœur moyen, gain plus faible ; la chaleur augmente.
 - Essayer aussi un firmware sans second cœur utile (le son doit être identique à l'option coupée) et un firmware avec séquenceur (le tempo et le départ doivent rester justes).
+
+## 0.68.1 — compteurs du fil du cœur 1
+- Refaire 240 MHz (préset gourmand) avec « Cœur 1 sur son propre fil » : le rapport a une ligne « le fil de l'émulateur attend celui du cœur 1 : X % du temps ; ce fil s'est endormi N fois pour M tâches ». X grand = le cœur 1 est le frein ; N proche de M = le fil se rendort à chaque tâche (frais de réveil) ; X petit et N petit = frais de partage entre les deux cœurs. Refaire aussi 120 MHz sans option, dans la même séance, pour comparer.
+
+## 0.68.2 — sorties du code compilé du cœur 0
+- Préset gourmand, 120 MHz, avec l'option « Cœur 1 sur son propre fil » puis sans (A/B/A/B, 3–5 min de repos entre deux, émulateur sur le cœur 8) : le rapport a une section « Cœur 0 : pourquoi son code compilé ressort ». Envoie-la : elle confirme (ou non) sur le téléphone l'analyse faite sur PC.
+
+## 0.68.3 — « Calcul 64 bits accéléré (bêta) »
+- Préset gourmand (Shrub), 120 MHz, A/B/A/B (option coupée / activée ; l'activer redémarre l'émulateur), 3–5 min de repos entre deux, émulateur sur le cœur 8 : « Mesurer 10 s » ; compare la vitesse (×) et la ligne « Cœur 0 : pourquoi son code compilé ressort » (les sorties « non reliées » doivent chuter).
+- À l'oreille : le son doit être le même. Essaie aussi un autre firmware (Loom, Skiff) avec l'option : aucun craquement, aucune dérive de hauteur.
+- Combine avec « Cœur 1 sur son propre fil » : le rapport doit rester cohérent.
+
+## 0.68.4 — « Filtres 64 bits compilés (bêta) »
+- Shrub préset gourmand, 120 MHz, « Mesurer 10 s » dans 4 réglages, 3–5 min de repos entre deux, émulateur sur le cœur 8 : A aucune option ; B « Filtres 64 bits compilés » ; C B + « Calcul 64 bits accéléré » ; D C + « Cœur 1 sur son propre fil ». Note la vitesse (×) de chacun.
+- À l'oreille, même son ; essaie aussi Loom et Skiff avec B et C : pas de craquement, pas de note fausse. Au moindre doute : coupe l'option et dis-moi le firmware.
+- Si C ou D atteint 1,00× sur le préset gourmand : test de 10 min (chaleur) avec ce réglage.

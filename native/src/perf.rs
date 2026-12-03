@@ -54,7 +54,7 @@ pub fn slice_end(start: Option<std::time::Instant>) {
 
 /// 0.63.1: the emulated time made against the wall time (its speed), the lowest half-second's speed, the emulated time the
 /// firmware's waiting was skipped over (costs nothing), and the firmware's own sound refills missed (it breaks up at any speed).
-pub const EXTRA: usize = 4 + 8 + 6 + 4 + 13 + 17;
+pub const EXTRA: usize = 4 + 8 + 6 + 4 + 13 + 17 + 3;
 /// 0.64.0: the engine's own counters while a measure runs (`profiling`): per core, instructions, of which in
 /// compiled code, the calls into compiled code, the instructions on the slow path.
 static PROFILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -161,16 +161,19 @@ pub fn take(out: &mut [f32]) {
     }
     if out.len() >= x + EXTRA {
         use fm1_core::{EXIT, EXIT_PCS};
-        let e: Vec<u64> = EXIT.iter().map(|a| a.swap(0, Relaxed)).collect();
-        let tot: u64 = e[0..5].iter().sum();
-        let mut pcs: Vec<(u32, u64)> = EXIT_PCS.iter().map(|(p, c)| (p.load(Relaxed), c.swap(0, Relaxed))).filter(|e| e.1 > 0).collect();
-        pcs.sort_by_key(|e| std::cmp::Reverse(e.1));
-        if tot > 0 {
-            let pc = |n: u64| (n as f64 / tot as f64 * 100.0) as f32;
-            out[x + 22] = pc(e[0]); out[x + 23] = pc(e[1]); out[x + 24] = pc(e[2]); out[x + 25] = pc(e[3] + e[4]);
-            out[x + 26] = e[5] as f32; out[x + 27] = e[6] as f32; out[x + 28] = tot as f32;
-            for (i, (p, c)) in pcs.iter().take(2).enumerate() {
-                out[x + 29 + 3 * i] = (*p >> 16) as f32; out[x + 30 + 3 * i] = (*p & 0xffff) as f32; out[x + 31 + 3 * i] = pc(*c);
+        let all: Vec<u64> = EXIT.iter().map(|a| a.swap(0, Relaxed)).collect();
+        for (core, base) in [(1usize, x + 22), (0usize, x + 55)] {
+            let e = &all[8 * core..8 * core + 8];
+            let tot: u64 = e[0..5].iter().sum();
+            let mut pcs: Vec<(u32, u64)> = EXIT_PCS[32 * core..32 * core + 32].iter().map(|(p, c)| (p.load(Relaxed), c.swap(0, Relaxed))).filter(|e| e.1 > 0).collect();
+            pcs.sort_by_key(|e| std::cmp::Reverse(e.1));
+            if tot > 0 {
+                let pc = |n: u64| (n as f64 / tot as f64 * 100.0) as f32;
+                out[base] = pc(e[0]); out[base + 1] = pc(e[1]); out[base + 2] = pc(e[2]); out[base + 3] = pc(e[3] + e[4]);
+                out[base + 4] = e[5] as f32; out[base + 5] = e[6] as f32; out[base + 6] = tot as f32;
+                for (i, (p, c)) in pcs.iter().take(2).enumerate() {
+                    out[base + 7 + 3 * i] = (*p >> 16) as f32; out[base + 8 + 3 * i] = (*p & 0xffff) as f32; out[base + 9 + 3 * i] = pc(*c);
+                }
             }
         }
     }
@@ -178,7 +181,10 @@ pub fn take(out: &mut [f32]) {
         let wb = W_BUSY.swap(0, Relaxed);
         let wh: Vec<u64> = (0..CORES).map(|k| W_HOST[k].swap(0, Relaxed)).collect();
         let all: u64 = wh.iter().sum();
+        let st: Vec<u64> = fm1_soc::machine::CORE1_THREAD_STATS.iter().map(|a| a.swap(0, Relaxed)).collect();
         if all > 0 {
+            out[x + 52] = if w > 0 { (st[0] as f64 / w as f64 * 100.0) as f32 } else { 0.0 };
+            out[x + 53] = st[1] as f32; out[x + 54] = st[2] as f32;
             out[x + 35] = if w > 0 { (wb as f64 / w as f64 * 100.0) as f32 } else { 0.0 };
             for k in 0..CORES { out[x + 36 + k] = (wh[k] as f64 / all as f64 * 100.0) as f32; }
         }
@@ -267,10 +273,10 @@ mod tests {
         let x = STAGES + 4 + CORES;
         take(&mut o);
         use std::sync::atomic::Ordering::Relaxed;
-        fm1_core::EXIT[0].fetch_add(6, Relaxed);
-        fm1_core::EXIT[2].fetch_add(4, Relaxed);
-        fm1_core::EXIT_PCS[(0x01c00fc2u32 >> 1) as usize & 31].0.store(0x01c00fc2, Relaxed);
-        fm1_core::EXIT_PCS[(0x01c00fc2u32 >> 1) as usize & 31].1.store(4, Relaxed);
+        fm1_core::EXIT[8].fetch_add(6, Relaxed);
+        fm1_core::EXIT[10].fetch_add(4, Relaxed);
+        fm1_core::EXIT_PCS[32 + ((0x01c00fc2u32 >> 1) as usize & 31)].0.store(0x01c00fc2, Relaxed);
+        fm1_core::EXIT_PCS[32 + ((0x01c00fc2u32 >> 1) as usize & 31)].1.store(4, Relaxed);
         take(&mut o);
         assert!((o[x + 22] - 60.0).abs() < 0.01 && (o[x + 24] - 40.0).abs() < 0.01 && o[x + 28] == 10.0, "{:?}", &o[x + 22..x + 35]);
         assert_eq!(((o[x + 29] as u32) << 16) | o[x + 30] as u32, 0x01c00fc2);

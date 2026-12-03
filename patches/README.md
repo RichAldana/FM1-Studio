@@ -28,3 +28,18 @@ comme en amont. Le fil accède à la même machine que le cœur 0 sans verrou (l
 est vieux ou neuf de ce retard. Le son n'est donc pas identique au bit près quand le cœur 1 sert (mesuré sur PC : Shrub, niveau à 1 % près ;
 16 firmwares du catalogue sans blocage ni plantage ; ceux sans cœur 1 : identiques au bit près).
 Mesuré sur PC (2 cœurs) : Shrub 120 MHz de 0,86× à 1,38× (appels de l'app). Sur le téléphone, le fil tombera sur un cœur moyen plus lent.
+
+## fm1-emu-zz-keep-flags.patch (0.68.3, beta, off by default)
+
+Applied last (name sorts after the others). Switch: `fm1_core::KEEP_FLAGS` (app: « Calcul 64 bits accéléré (bêta) », restarts the emulator; read when an instruction is decoded). Off: nothing changes.
+
+Why: Shrub's 64-bit maths is `Sub; SubC (R = R - R - !c); R = psr`. The core marks a flag-writing op whose flags are read later "careful" (kept off the JITs, which drop flags) and has no fast form of `R = psr`, so those blocks stay interpreted and the compiled code leaves around them (core 0: 3.0 M exits per 6 s emulated, 43 % to never-compiled blocks).
+What: `Fast::Keep` wraps such an ALU op (run by `exec_fast`, which writes the flags; the JITs compile it as an executor call), `Fast::AddC` stays on the fast path, and `Fast::PsrRd` reads `psr` the same way. Result on PC (x86-64, Shrub, 120 MHz): exits 3.0 M → 1.5 M, interpreted blocks 2.5 M → 0.9 M, sound identical bit for bit on Shrub, Chordism, Loom, Remote; speed ≈ +1 % (noise ±10 %). The phone (ARM JIT, not testable here) may differ: that is what the beta is for.
+
+## fm1-emu-zzz-inline-pair.patch (0.68.4, beta, off by default)
+
+Applied last. Switch: `fm1_core::INLINE_PAIR` (app: « Filtres 64 bits compilés (bêta) », restarts the emulator; read when a block is compiled). Off: nothing changes.
+
+Why: SHRUB's filters are 64-bit pair ops (exec_raw's route 21): on core 0, 27 M per 5 s emulated at 120 MHz, each one an executor call from compiled code (registers written back, call, decode, reload). What: the JITs (x86-64 and AArch64) compile `f8` rP = rA * rB, `fc` rP += rA * rB (u|s) and `d0` shifts by an immediate (not the saturating `<<<=`) inline; the flags are left alone as for every inline op (an op whose flags are read later is on the careful path). Tests: fm1-core's random-state test with the switch on (x86-64); the AArch64 sequence under qemu, 44,800 cases (tools/a64_pair_check). Sound identical bit for bit (Shrub, Chordism, Loom, Remote, Agtdeck, 8 s each). PC, Shrub 120 MHz, CPU time over 4 runs: 8.28 s → 7.54 s (−9 %), with the keep-flags patch 7.03 s (−15 %).
+
+The workflows and build-native.sh now take the patches already applied off (newest first) before applying them all: a later patch touching an earlier one's lines made the old "reverse-check, else apply" fail on a patched tree.

@@ -889,6 +889,20 @@ pub extern "system" fn Java_app_fm1mix_Native_setCore1Thread(_e: JNIEnv, _c: JCl
     fm1_soc::machine::CORE1_THREAD.store(if on != 0 { 32768 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 0.68.4 (beta): the JITs compile SHRUB-style 64-bit multiply-accumulates and pair shifts inline
+/// (patches/fm1-emu-zzz-inline-pair.patch). Read when a block is compiled: the app restarts the emulator.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_setInlinePair(_e: JNIEnv, _c: JClass, on: jboolean) {
+    fm1_core::INLINE_PAIR.store(on != 0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 0.68.3 (beta): the flag-reading 64-bit sequences (add/subtract, carry, `R = psr`) stay in the compiled code
+/// (patches/fm1-emu-zz-keep-flags.patch). Read when an instruction is decoded: the app restarts the emulator.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_setKeepFlags(_e: JNIEnv, _c: JClass, on: jboolean) {
+    fm1_core::KEEP_FLAGS.store(on != 0, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The emulated firmware's notes and controllers (over its USB cable) go to the plugged FM-1 too (0.67, beta).
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_setFwdMidi(_e: JNIEnv, _c: JClass, on: jboolean) {

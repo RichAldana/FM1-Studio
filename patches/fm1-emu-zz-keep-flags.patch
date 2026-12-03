@@ -1,0 +1,136 @@
+--- a/crates/fm1-core/src/lib.rs
++++ b/crates/fm1-core/src/lib.rs
+@@ -624,7 +624,10 @@
+         let fast = fast.map(Fast::specialise);
+         // (a predicated block without an else part is a conditional jump: no careful path)
+         let flags_live = fast.is_some_and(|f| f.sets_flags()) && flags_read_later(bus, pc + insn.entry.len as u32);
+-        let careful = pair_head || matches!(fast, Some(Fast::IfBlk { has_else: true, .. })) || flags_live;
++        // (FM1 Mix's KEEP_FLAGS: a producer whose flags are read stays on the fast path as `Fast::Keep`)
++        let kept = if flags_live && !pair_head && KEEP_FLAGS.load(std::sync::atomic::Ordering::Relaxed) { fast.and_then(|f| if matches!(f, Fast::AddC { .. }) { Some(f) } else { f.keep() }) } else { None };
++        let fast = kept.or(fast);
++        let careful = pair_head || matches!(fast, Some(Fast::IfBlk { has_else: true, .. })) || (flags_live && kept.is_none());
+         self.icache[slot] = Line { pc, len: insn.entry.len, pair_head, careful, flags_live, fast };
+         self.icache_x[slot] = Some(LineX { win, entry: insn.entry, pre });
+         Ok(slot)
+@@ -2107,6 +2110,8 @@
+                 bus.service();
+                 return Some(self.sregs("reti"));
+             }
++            Fast::Keep { .. } => return self.exec_fast(bus, f.unkeep(), next_pc),
++            Fast::PsrRd { d } => self.regs[(d & 15) as usize] = (self.sreg_store[5] & !0xf) | self.flags,
+             Fast::AddC { d, a, b, sub } => {
+                 let y = self.regs[(b & 15) as usize];
+                 let (v, f) = add_flags(self.regs[(a & 15) as usize], if sub { !y } else { y }, (self.flags & F_C != 0) as u32);
+@@ -3917,6 +3922,8 @@
+ /// (FM1 Mix patch) where the emulator's thread is, for a sampler on another thread (the app's measure): 0 outside the
+ /// cores' runs, 1/3 the engine's own loop of core 0/1, 2/4 inside compiled code of core 0/1. Only written while `PHASES_ON`.
+ pub static PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++/// FM1 Mix: flag producers whose flags are read later run as `Fast::Keep` (compiled as executor calls).
++pub static KEEP_FLAGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ pub static PHASES_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ /// 0.66.4: why a core's compiled code left (only written while `PHASES_ON`; core 0 at 0.., core 1 at 8..): 0 the call's budget was
+ /// spent, 1 a chained exit not yet linked, 2 another exit (a stop, the room, a computed jump), 3 a swapped pair ended with an
+@@ -7554,6 +7561,9 @@
+         let rhs = |rk: u8, rv: u32| if rk == 1 { 0 } else { m(rv as u8) };
+         let base = |b: Base| match b { Base::Reg(r) => m(r), Base::Sp => 0 };
+         let range = |n: u8| { let n = n as i32; (n.min(4)..=n.max(3)).fold(0u16, |a, r| a | m(r as u8)) };
++        if matches!(self, Fast::Keep { .. }) {
++            return self.unkeep().regs_rw();
++        }
+         Some(match *self {
+             Fast::Mov { d, s } | Fast::Ext { d, s, .. } | Fast::BitExt { d, s, .. } | Fast::Un { d, s, .. }
+             | Fast::ShlI { d, s, .. } | Fast::SarI { d, s, .. } | Fast::AddRI { d, s, .. } => (m(s), m(d)),
+@@ -7625,7 +7635,7 @@
+                     _ => return None,
+                 }
+             }
+-            Fast::IfBlk { .. } | Fast::SetIe { .. } | Fast::IcfgWr { .. } | Fast::Raw { .. } | Fast::Swap { .. } => return None,
++            Fast::IfBlk { .. } | Fast::SetIe { .. } | Fast::IcfgWr { .. } | Fast::Raw { .. } | Fast::Swap { .. } | Fast::Keep { .. } | Fast::PsrRd { .. } => return None,
+         })
+     }
+ 
+@@ -7662,7 +7672,7 @@
+         match *self {
+             Fast::Alu3 { .. } | Fast::Alu3I { .. } | Fast::Alu2 { .. } | Fast::Alu2I { .. } | Fast::A4 { .. }
+             | Fast::ShlI { .. } | Fast::SarI { .. } | Fast::Ext { .. } | Fast::BitExt { .. } | Fast::BitIns { .. } => true,
+-            Fast::AddRI { .. } | Fast::Raw { .. } | Fast::Swap { .. } | Fast::AddC { .. } => true,
++            Fast::AddRI { .. } | Fast::Raw { .. } | Fast::Swap { .. } | Fast::AddC { .. } | Fast::Keep { .. } => true,
+             Fast::Un { k, .. } => !matches!(k, 1 | 2),
+             Fast::Div { k, .. } => k < 2,
+             Fast::FOp { op, .. } => matches!(op, 5 | 6),
+@@ -7677,7 +7687,7 @@
+             | Fast::PopRet | Fast::MinMax { .. } | Fast::IfBlk { .. } | Fast::BrIEq { .. } | Fast::BrINe { .. }
+             | Fast::LdW { .. } | Fast::LdWSp { .. } | Fast::LdBu { .. } | Fast::StW { .. } | Fast::StWSp { .. }
+             | Fast::SpAdd { .. } | Fast::SpFromR { .. } | Fast::RFromSp { .. }
+-            | Fast::SetIe { .. } | Fast::IcfgRd { .. } | Fast::IcfgWr { .. }
++            | Fast::SetIe { .. } | Fast::IcfgRd { .. } | Fast::IcfgWr { .. } | Fast::PsrRd { .. }
+             | Fast::BlockMove { .. } | Fast::PopRets | Fast::Tb { .. } | Fast::Mov2 { .. } | Fast::Mov2I { .. }
+             | Fast::LdPre { .. } | Fast::StPre { .. } | Fast::LdPostR { .. }
+             | Fast::StPostR { .. } | Fast::LdPair { .. } | Fast::StPair { .. } => false,
+@@ -7689,7 +7699,7 @@
+     /// for `sets_flags`, so a new one has to say.
+     fn reads_flags(&self) -> bool {
+         match *self {
+-            Fast::Raw { .. } | Fast::Swap { .. } | Fast::AddC { .. } => true,
++            Fast::Raw { .. } | Fast::Swap { .. } | Fast::AddC { .. } | Fast::Keep { .. } | Fast::PsrRd { .. } => true,
+             Fast::PushSregs { mask } => mask & SREG_PSR != 0,
+             Fast::PushRegs { .. } | Fast::PopRegs { .. } | Fast::PopSregs { .. } | Fast::Rti => false,
+             Fast::Mov { .. } | Fast::MovI { .. } | Fast::Alu3 { .. } | Fast::Alu3I { .. } | Fast::Alu2 { .. }
+@@ -7727,6 +7737,35 @@
+ 
+     /// The same operation in a specialised form where one exists (exactly the
+     /// generic arm's semantics with its run-time choices made here).
++    /// `Fast::Keep` for an op it covers (None: another op).
++    fn keep(self) -> Option<Fast> {
++        let z = Op::Add;
++        Some(match self {
++            Fast::Alu3 { d, a, b, op } => Fast::Keep { k: 0, d, a, b, op, rk: 0, v: 0 },
++            Fast::Alu3I { d, a, v, op } => Fast::Keep { k: 1, d, a, b: 0, op, rk: 0, v },
++            Fast::Alu2 { d, b, op } => Fast::Keep { k: 2, d, a: 0, b, op, rk: 0, v: 0 },
++            Fast::Alu2I { d, v, op } => Fast::Keep { k: 3, d, a: 0, b: 0, op, rk: 0, v },
++            Fast::A4 { d, s, op, rk, rv } => Fast::Keep { k: 4, d, a: s, b: 0, op, rk, v: rv },
++            Fast::AddRI { d, s, v } => Fast::Keep { k: 5, d, a: s, b: 0, op: z, rk: 0, v },
++            _ => return None,
++        })
++    }
++
++    /// The op a `Fast::Keep` stands for (others: themselves).
++    fn unkeep(self) -> Fast {
++        match self {
++            Fast::Keep { k, d, a, b, op, rk, v } => match k {
++                0 => Fast::Alu3 { d, a, b, op },
++                1 => Fast::Alu3I { d, a, v, op },
++                2 => Fast::Alu2 { d, b, op },
++                3 => Fast::Alu2I { d, v, op },
++                4 => Fast::A4 { d, s: a, op, rk, rv: v },
++                _ => Fast::AddRI { d, s: a, v },
++            },
++            f => f,
++        }
++    }
++
+     fn specialise(self) -> Fast {
+         match self {
+             Fast::BrI { a, v, cond: Cond::Eq, target } => Fast::BrIEq { a, v, target },
+@@ -8026,6 +8065,13 @@
+     Rti,
+     /// `R = R + R + c` / `R = R - R - !c`
+     AddC { d: u8, a: u8, b: u8, sub: bool },
++    /// FM1 Mix (KEEP_FLAGS): a flag-writing ALU op whose flags are read later, kept off the careful
++    /// path: the interpreter runs it as `exec_fast` does (flags written), and the JITs compile it
++    /// as a call of the executor (their inline code drops the flags). k: 0 Alu3 (d, a, b), 1 Alu3I
++    /// (d, a, v), 2 Alu2 (d, b), 3 Alu2I (d, v), 4 A4 (d, s = a, rk, v), 5 AddRI (d, s = a, v).
++    Keep { k: u8, d: u8, a: u8, b: u8, op: Op, rk: u8, v: u32 },
++    /// FM1 Mix (KEEP_FLAGS): `R = psr` (the flags read through the executor).
++    PsrRd { d: u8 },
+     /// `R = smin|smax|umin|umax(R, R)`: kind 0 smin, 1 smax, 2 umin, 3 umax
+     MinMax { d: u8, a: u8, b: u8, kind: u8 },
+     /// predicated `if (..) {` (arm 14): block ends as offsets from the
+@@ -8811,6 +8857,7 @@
+         "cli" => return Some(Fast::SetIe { on: false }),
+         "sti" => return Some(Fast::SetIe { on: true }),
+         "R = icfg" => return Some(Fast::IcfgRd { d: r(0)? }),
++        "R = psr" if KEEP_FLAGS.load(std::sync::atomic::Ordering::Relaxed) => return Some(Fast::PsrRd { d: r(0)? }),
+         "icfg = R" => return Some(Fast::IcfgWr { s: r(0)? }),
+         // block push / pop without rets (exec_syntax's arm): 2-byte `6n 04` / `4n 04`, the
+         // registers [max(n, 3) .. min(n, 4)]; 4-byte `d8 e8` / `d4 e8`, a mask at bits 16-31

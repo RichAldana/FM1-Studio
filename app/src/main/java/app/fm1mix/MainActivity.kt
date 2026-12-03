@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.68.0"
+const val APP_VERSION = "0.68.4"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -1294,6 +1294,8 @@ class MainActivity : ComponentActivity() {
         Native.setHint(prefs.getBoolean("adpf", false))
         Native.setCore1Busy(prefs.getBoolean("core1Busy", false))
         Native.setCore1Thread(prefs.getBoolean("core1Thread", false))
+        Native.setKeepFlags(prefs.getBoolean("keepFlags", false))
+        Native.setInlinePair(prefs.getBoolean("inlinePair", false))
         if (::keysPanel.isInitialized) showOctave()
         balEmuPct = fwInt("balEmu", 0)
         for (i in 0 until 3) eqDb[i] = fwInt("eq$i", 0)
@@ -3221,6 +3223,18 @@ class MainActivity : ComponentActivity() {
             prefs.getBoolean("core1Thread", false), tag = tr("bêta", "beta")) {
             prefs.edit().putBoolean("core1Thread", it).apply(); Native.setCore1Thread(it)
         }
+        toggle(tr("Calcul 64 bits accéléré (bêta)", "Faster 64-bit maths (beta)"),
+            tr("Les calculs 64 bits de certains firmwares (Shrub) restent dans le code compilé au lieu de repasser par le mode lent. Même son au bit près (vérifié sur PC) ; redémarre l'émulateur. À comparer avec « Mesurer 10 s » : si ça ne change rien, laisse coupé",
+                "Some firmwares' (Shrub) 64-bit maths stay in the compiled code instead of falling back to the slow mode. The same sound, bit for bit (checked on PC); restarts the emulator. Compare with \"Measure 10 s\": if nothing changes, leave it off"),
+            prefs.getBoolean("keepFlags", false), tag = TAG_RESTART) {
+            prefs.edit().putBoolean("keepFlags", it).apply(); Native.setKeepFlags(it); restart()
+        }
+        toggle(tr("Filtres 64 bits compilés (bêta)", "Compiled 64-bit filters (beta)"),
+            tr("Les multiplications-accumulations 64 bits des filtres (Shrub) sont traduites directement au lieu d'appeler l'émulateur pour chacune. Même son au bit près (vérifié sur PC, et le code ARM sur 44 800 cas) ; redémarre l'émulateur. À comparer avec « Mesurer 10 s »",
+                "The filters' 64-bit multiply-accumulates (Shrub) are translated directly instead of calling the emulator for each one. The same sound, bit for bit (checked on PC, and the ARM code on 44,800 cases); restarts the emulator. Compare with \"Measure 10 s\""),
+            prefs.getBoolean("inlinePair", false), tag = TAG_RESTART) {
+            prefs.edit().putBoolean("inlinePair", it).apply(); Native.setInlinePair(it); restart()
+        }
         toggle(tr("Puce flash récente", "Recent flash chip"), tr("UC25HQ80, des FM-1 récents", "UC25HQ80, on recent FM-1s"), newChip, tag = TAG_RESTART) {
             newChip = it; prefs.edit().putBoolean("newChip", it).apply(); restart()
         }
@@ -4445,6 +4459,8 @@ class MainActivity : ComponentActivity() {
         c.add(firmwareLabel(firmware) + " · " + clockName())
         c.add(tr("cœur 1 accéléré (bêta) : ", "core 1 boost (beta): ") + if (prefs.getBoolean("core1Busy", false)) tr("oui", "yes") else tr("non", "no"))
         c.add(tr("cœur 1 sur son fil (bêta) : ", "core 1 on its thread (beta): ") + if (prefs.getBoolean("core1Thread", false)) tr("oui", "yes") else tr("non", "no"))
+        c.add(tr("calcul 64 bits accéléré (bêta) : ", "faster 64-bit maths (beta): ") + if (prefs.getBoolean("keepFlags", false)) tr("oui", "yes") else tr("non", "no"))
+        c.add(tr("filtres 64 bits compilés (bêta) : ", "compiled 64-bit filters (beta): ") + if (prefs.getBoolean("inlinePair", false)) tr("oui", "yes") else tr("non", "no"))
         val fx = (0 until FxState.TRACKS).filter { FxState.selected[it] >= 0 }.map { t ->
             (FxState.catalog?.let { cat -> cat.all.getOrNull(FxState.selected[t])?.let { cat.shown(it.label) } } ?: "?") + " (" + FxState.name(t) + ")" }
         if (fx.isNotEmpty()) c.add(tr("effets : ", "effects: ") + fx.joinToString(", "))
