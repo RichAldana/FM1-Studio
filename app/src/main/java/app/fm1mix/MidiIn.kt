@@ -10,6 +10,7 @@ import android.os.Handler
  * It only counts the MIDI clock ticks, to show whether a clock arrives.
  */
 class MidiIn(ctx: Context) {
+    private val appCtx = ctx.applicationContext
     @Volatile var lastClockMs = 0L
     @Volatile var clockCount = 0L
     /** OCT- (-1) or OCT+ (+1) pressed on a plugged FM-1 lending its panel (PANEL MIDI: note 0 / 1 on channel 15) */
@@ -51,6 +52,16 @@ class MidiIn(ctx: Context) {
 
     /** the names of the devices plugged now, one list each */
     private val known = mutableListOf<List<String>>()
+    /** 0.69.0: one MIDI device as the settings list it (USB, through a hub, or Bluetooth) */
+    class Dev(val id: Int, val name: String, val kind: String, val listening: Boolean)
+    private val seen = LinkedHashMap<Int, Dev>()
+    fun devicesNow(): List<Dev> = synchronized(seen) { seen.values.toList() }
+    /** names the person asked not to listen to (several controllers on a hub); read when a device is opened */
+    @Volatile var ignored: Set<String> = emptySet()
+    /** Bluetooth MIDI controllers to open again each time (their addresses) */
+    @Volatile var bleSaved: Set<String> = emptySet()
+    /** a Bluetooth controller opened or lost (the settings page refreshes) */
+    @Volatile var onChange: (() -> Unit)? = null
     fun deviceNames(): List<List<String>> = synchronized(known) { known.toList() }
 
     private val mm = ctx.getSystemService(Context.MIDI_SERVICE) as MidiManager
@@ -85,11 +96,14 @@ class MidiIn(ctx: Context) {
         close()   // (never twice: a second listener on the same port doubles every tick of the clock)
         val g = ++gen
         mm.devices.forEach { open(it, handler, g) }
+        reopenBle(handler, g)
         val cb = object : MidiManager.DeviceCallback() {
             override fun onDeviceAdded(info: MidiDeviceInfo) = open(info, handler, g)
             override fun onDeviceRemoved(info: MidiDeviceInfo) {
                 val n = info.properties.getString(MidiDeviceInfo.PROPERTY_NAME)
                 synchronized(known) { known.removeAll { it.firstOrNull() == n } }
+                synchronized(seen) { seen.remove(info.id) }
+                onChange?.invoke()
             }
         }
         callback = cb
@@ -99,6 +113,11 @@ class MidiIn(ctx: Context) {
     private fun open(info: MidiDeviceInfo, handler: Handler, g: Int) {
         if (info.outputPortCount == 0) return   // nothing sends to us
         val pr = info.properties
+        val kind = when (info.type) { MidiDeviceInfo.TYPE_USB -> "USB"; MidiDeviceInfo.TYPE_BLUETOOTH -> "Bluetooth"; else -> tr("autre", "other") }
+        val shown = pr.getString(MidiDeviceInfo.PROPERTY_NAME)?.takeIf { it.isNotBlank() } ?: pr.getString(MidiDeviceInfo.PROPERTY_PRODUCT) ?: "MIDI"
+        if (shown in ignored) { synchronized(seen) { seen[info.id] = Dev(info.id, shown, kind, false) }; onChange?.invoke(); return }
+        synchronized(seen) { seen[info.id] = Dev(info.id, shown, kind, true) }
+        onChange?.invoke()
         val names = listOf(MidiDeviceInfo.PROPERTY_NAME, MidiDeviceInfo.PROPERTY_PRODUCT, MidiDeviceInfo.PROPERTY_MANUFACTURER)
             .mapNotNull { pr.getString(it)?.takeIf { s -> s.isNotBlank() } }.distinct()
         synchronized(known) { known.add(names) }
@@ -118,8 +137,41 @@ class MidiIn(ctx: Context) {
         }, handler)
     }
 
+    /** opens a Bluetooth MIDI controller (found by [BleScan]); [done] says whether it worked */
+    @android.annotation.SuppressLint("MissingPermission")
+    fun openBle(bd: android.bluetooth.BluetoothDevice, handler: Handler, done: (Boolean) -> Unit) {
+        val g = gen
+        runCatching {
+            mm.openBluetoothDevice(bd, { dev ->
+                if (dev == null) { done(false); return@openBluetoothDevice }
+                synchronized(devices) {
+                    if (g != gen || devices.any { it.info.id == dev.info.id }) { runCatching { dev.close() }; done(g == gen); return@openBluetoothDevice }
+                    val cf = clockFrom
+                    val rx = if (cf == null) receiver else Strip(cf(dev.info))
+                    dev.openOutputPort(0)?.let { it.connect(rx); ports += it; if (rx !== receiver) rxOf[it] = rx }
+                    devices += dev
+                }
+                val pr = dev.info.properties
+                val nm = pr.getString(MidiDeviceInfo.PROPERTY_NAME)?.takeIf { it.isNotBlank() } ?: bd.address
+                synchronized(seen) { seen[dev.info.id] = Dev(dev.info.id, nm, "Bluetooth", true) }
+                synchronized(known) { known.add(listOf(nm)) }
+                handler.post { onDevice?.invoke(listOf(nm)); onChange?.invoke() }
+                done(true)
+            }, handler)
+        }.onFailure { done(false) }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun reopenBle(handler: Handler, g: Int) {
+        if (bleSaved.isEmpty() || !BleScan.allowed(appCtx)) return
+        val ad = (appCtx.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter ?: return
+        if (!ad.isEnabled) return
+        for (a in bleSaved) runCatching { openBle(ad.getRemoteDevice(a), handler) { } }
+    }
+
     fun close() {
         gen++
+        synchronized(seen) { seen.clear() }
         callback?.let { mm.unregisterDeviceCallback(it) }
         callback = null
         synchronized(devices) {

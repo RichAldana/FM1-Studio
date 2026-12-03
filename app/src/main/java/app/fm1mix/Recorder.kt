@@ -62,6 +62,8 @@ class Recorder(private val ctx: Context) {
     var micTrigger = false
     /** which microphone: the phone's own (false) or a plugged one (true); the FM-1's USB input, never taken as one */
     var micExternal = false
+    /** the voice in the mix's file: its gain (0 = off); the microphone then runs for the whole recording */
+    var voiceGain = 0f
     var fm1InputId: () -> Int? = { null }
     /** what the microphone said when it would not start ("" when fine) */
     var micError = ""
@@ -111,7 +113,9 @@ class Recorder(private val ctx: Context) {
             made.forEach { runCatching { cr.delete(it.uri, null, null) } }
             return e.message ?: tr("erreur", "error")
         }
-        micError = if (sources and SRC_MIC != 0 || (armed && micTrigger)) mic.start(ctx, micExternal, fm1InputId()) else ""
+        val voice = voiceGain > 0f && sources and SRC_MIX != 0
+        Native.micMixGain(if (voice) voiceGain else 0f)
+        micError = if (sources and SRC_MIC != 0 || voice || (armed && micTrigger)) mic.start(ctx, micExternal, fm1InputId()) else ""
         val err = Native.recStart(fds.toIntArray(), srcs.map { engineCode(it) }.toIntArray(), bits, rate, channels, if (armed) 1 else 0, bars)
         if (err.isNotEmpty()) {
             mic.stop()

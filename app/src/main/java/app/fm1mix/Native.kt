@@ -132,6 +132,8 @@ object Native {
     /** the microphone for the recorder (native/src/mic.rs): what MicIn read; the recorder takes from it or not; its peak */
     external fun micPush(pcm: ShortArray, len: Int, channels: Int)
     external fun micOn(on: Boolean)
+    /** the voice's share in the recorded mix (0 = none); the mix file only, never what is heard */
+    external fun micMixGain(g: Float)
     external fun micPeak(): Float
     external fun recStart(fds: IntArray, sources: IntArray, bits: Int, rate: Int, channels: Int, arm: Int, bars: Int): String
     /** "" or an error */

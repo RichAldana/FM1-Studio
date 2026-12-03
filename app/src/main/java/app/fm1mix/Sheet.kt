@@ -187,10 +187,30 @@ class Sheet(private val act: Activity) {
         /** a free view outside the cards (a search field, chips...) */
         fun raw(v: View) { card = null; root.addView(v) }
 
-        private fun texts(t: String, sub: String?, color: Int = INK, tag: String? = null): LinearLayout = LinearLayout(act).apply {
+        private fun texts(t: String, sub: String?, color: Int = INK, tag: String? = null, help: String? = null): LinearLayout = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            addView(TextView(act).apply { text = t; textSize = 16f; setTextColor(color) })
-            if (!sub.isNullOrEmpty()) addView(TextView(act).apply { text = sub; textSize = 13f; setTextColor(DIM); setPadding(0, dp(2), 0, 0) })
+            if (help.isNullOrEmpty()) addView(TextView(act).apply { text = t; textSize = 16f; setTextColor(color) })
+            else {
+                // 0.68.6: a small "?" next to the title opens its explanation under it (a second tap closes it)
+                val more = TextView(act).apply {
+                    text = help; textSize = 13f; setTextColor(INK); visibility = View.GONE; setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = GradientDrawable().apply { cornerRadius = dpf(10f); setColor(0x22FFFFFF) }
+                }
+                val q = TextView(act).apply {
+                    text = "?"; textSize = 12f; setTextColor(AMBER); gravity = Gravity.CENTER; setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(1), AMBER); setColor(Color.TRANSPARENT) }
+                    contentDescription = "?"; isClickable = true
+                    setOnClickListener { more.visibility = if (more.visibility == View.GONE) View.VISIBLE else View.GONE }
+                }
+                addView(LinearLayout(act).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    addView(TextView(act).apply { text = t; textSize = 16f; setTextColor(color) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(q, LinearLayout.LayoutParams(dp(24), dp(24)).apply { leftMargin = dp(8) })
+                })
+                if (!sub.isNullOrEmpty()) addView(TextView(act).apply { text = sub; textSize = 13f; setTextColor(DIM); setPadding(0, dp(2), 0, 0) })
+                addView(more, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+            }
+            if (help.isNullOrEmpty() && !sub.isNullOrEmpty()) addView(TextView(act).apply { text = sub; textSize = 13f; setTextColor(DIM); setPadding(0, dp(2), 0, 0) })
             // a pastille: when the setting acts (nothing: at once; "↻ ..." restarts the emulated firmware; "... next opening")
             if (!tag.isNullOrEmpty()) addView(TextView(act).apply {
                 text = tag; textSize = 11f; setTextColor(AMBER); setPadding(dp(8), dp(2), dp(8), dp(2))
@@ -212,7 +232,7 @@ class Sheet(private val act: Activity) {
         }
 
         /** opens something: its title, what it is set to, a chevron */
-        fun nav(t: String, value: String? = null, sub: String? = null, tag: String? = null, onClick: () -> Unit) {
+        fun nav(t: String, value: String? = null, sub: String? = null, tag: String? = null, help: String? = null, onClick: () -> Unit) {
             val right = LinearLayout(act).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 if (value != null) addView(TextView(act).apply {
@@ -221,7 +241,7 @@ class Sheet(private val act: Activity) {
                 })
                 addView(TextView(act).apply { text = "›"; textSize = 22f; setTextColor(DIM) })
             }
-            add(rowOf(texts(t, sub, INK, tag), right, onClick))
+            add(rowOf(texts(t, sub, INK, tag, help), right, onClick))
         }
 
         /** one option of a choice: ticked when chosen */
@@ -230,9 +250,9 @@ class Sheet(private val act: Activity) {
             add(rowOf(texts(t, sub, if (chosen) AMBER else INK, tag), tick) { onClick(); sheet.refresh() })
         }
 
-        fun toggle(t: String, sub: String? = null, on: Boolean, tag: String? = null, onChange: (Boolean) -> Unit) {
+        fun toggle(t: String, sub: String? = null, on: Boolean, tag: String? = null, help: String? = null, onChange: (Boolean) -> Unit) {
             val sw = Switch(act).apply { isChecked = on; setOnCheckedChangeListener { _, v -> onChange(v) } }
-            add(rowOf(texts(t, sub, INK, tag), sw) { sw.isChecked = !sw.isChecked })
+            add(rowOf(texts(t, sub, INK, tag, help), sw) { sw.isChecked = !sw.isChecked })
         }
 
         /** a value from [min] to [max]; [label] shows it */
@@ -258,8 +278,8 @@ class Sheet(private val act: Activity) {
         }
 
         /** a button-like row; [danger]: in red */
-        fun action(t: String, sub: String? = null, danger: Boolean = false, tag: String? = null, onClick: () -> Unit) {
-            add(rowOf(texts(t, sub, if (danger) RED else AMBER, tag), null, onClick))
+        fun action(t: String, sub: String? = null, danger: Boolean = false, tag: String? = null, help: String? = null, onClick: () -> Unit) {
+            add(rowOf(texts(t, sub, if (danger) RED else AMBER, tag, help), null, onClick))
         }
 
         /** a line of information (a value shown, nothing to touch) */

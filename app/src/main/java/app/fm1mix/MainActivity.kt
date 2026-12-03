@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.68.4"
+const val APP_VERSION = "0.69.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -312,6 +312,13 @@ class MainActivity : ComponentActivity() {
         }
     }
     private var passage: android.app.Dialog? = null
+    private val ble by lazy { BleScan(this, ui) }
+    private var bleShown = false
+    private val askBle = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        if (r.values.all { it }) { val e = ble.start(); if (e.isNotEmpty()) notify(e, long = true) }
+        else notify(tr("Sans l'autorisation Bluetooth, le contrôleur ne peut pas être cherché.", "Without the Bluetooth permission the controller cannot be looked for."), long = true)
+        sheet?.refresh()
+    }
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (running) { audio.stop(); audioMsg = audio.start(ok) }
     }
@@ -618,8 +625,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(s)
         freshInstall = prefs.all.isEmpty()      // (before anything is written: a reinstallation starts with no setting)
         catchCrashes()
+        TestLog.init(filesDir, prefs.getBoolean("testLog", false))
         crumbReport = Crumb.begin(filesDir)
         Crumb.mark("onCreate")
+        if (TestLog.enabled()) {
+            TestLog.add("=== FM1 Mix $APP_VERSION · ${perfDevice()} · ${Perf.cores()}")
+            crumbReport?.let { TestLog.block("Le dernier démarrage ne s'est pas terminé ; dernière étape : " + Crumb.lastOf(it), it) }
+            val seen = prefs.getLong("logExitSeen", 0L)
+            TestLog.exitReasons(this, seen).forEach { TestLog.add("Android, fin du lancement précédent : $it") }
+            prefs.edit().putLong("logExitSeen", System.currentTimeMillis()).apply()
+        }
         // (the last start stopped in the engine or the audio: this one leaves the engine off, see onStart)
         safeStart = crumbReport?.let { Crumb.lastOf(it).let { m -> m.startsWith("Native.start") || m.startsWith("audio") || m.startsWith("powerOn") } } == true
         Native.loadError?.let { showFatal(tr("Le moteur de l'app (libfm1mix.so) ne se charge pas sur ce téléphone.", "The app's engine (libfm1mix.so) does not load on this phone."), it); return }
@@ -637,6 +652,7 @@ class MainActivity : ComponentActivity() {
         lowLatency = prefs.getBoolean("lowLatency", false)
         offsetMs = prefs.getInt("offsetMs", 0)
         limiter = prefs.getBoolean("limiter", true)
+        recorder.voiceGain = prefs.getFloat("recVoice", 0f)
         setMicExternal(prefs.getBoolean("recMicExt", false))
         recorder.fm1InputId = { runCatching { audio.usbInput()?.id }.getOrNull() }
         recorder.sources = if (prefs.contains("recSrc")) prefs.getInt("recSrc", Recorder.SRC_MIX)
@@ -778,6 +794,7 @@ class MainActivity : ComponentActivity() {
                 e.printStackTrace(java.io.PrintWriter(sw))
                 file.writeText("FM1 Mix ${APP_VERSION}, Android ${android.os.Build.VERSION.RELEASE} " +
                     tr("(${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}), fil ${t.name}\n$sw", "(${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}), thread ${t.name}\n$sw"))
+                TestLog.block("PLANTAGE Java (fil ${t.name})", sw.toString().lines().take(25).joinToString("\n"))
             }
             next?.uncaughtException(t, e)
         }
@@ -908,7 +925,7 @@ class MainActivity : ComponentActivity() {
         bar.addView(TextView(this).apply {
             text = "⋮"; textSize = 22f * k; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             contentDescription = tr("Réglages", "Settings")
-            setOnClickListener { openSettings() }
+            setOnClickListener { settingsShortcuts() }
         }, lp(26, 48))
         showSwitches()
         showRec()
@@ -933,6 +950,9 @@ class MainActivity : ComponentActivity() {
         maybeRemind()
         midi.onDevice = { names -> recognizeKeyboard(names) }
         if (prefs.getBoolean("fadersOn", false)) midi.faders = { i, v -> ui.post { Faders.list[i].value = v; fadersView.invalidate(); saveFaders() }; sendFader(i, v) }
+        midi.ignored = prefs.getStringSet("midiIgnore", emptySet())!!.toSet()
+        midi.bleSaved = prefs.getStringSet("bleMidi", emptySet())!!.toSet()
+        midi.onChange = { ui.post { if (sheet != null && bleShown) sheet?.refresh() } }
         midi.connect(ui)
         midi.paused = fwHeld
         if (!fwHeld) panelRemote.start()
@@ -1158,6 +1178,7 @@ class MainActivity : ComponentActivity() {
                 refreshCatalog(false)
                 give?.let { restoreIntoEmu(it) }
                 Crumb.mark("ready")
+                TestLog.block("Machine prête", perfContext().joinToString("\n"))
             }
         }.start()
     }
@@ -1227,6 +1248,7 @@ class MainActivity : ComponentActivity() {
             padsView.releaseAll()
             for (t in 0 until FxState.TRACKS) Native.fxTouch(t, 0.5f, 0.5f, false)
             running = false
+            TestLog.add("Machine éteinte")
             audio.stop()
             Native.stop()?.let { f -> flashFile?.let { writeState(it, f) } }
         }
@@ -2789,7 +2811,7 @@ class MainActivity : ComponentActivity() {
         if (!recorder.recording) {
             if (!running) { notify(tr("Allume d'abord la machine (⏻)", "Turn the machine on first (⏻)")); return }
             recorder.micTrigger = prefs.getInt("recTrig", 0) == 7
-            if ((recorder.sources and Recorder.SRC_MIC != 0 || recorder.micTrigger) && !micGranted()) { needMic(); return }
+            if ((recorder.sources and Recorder.SRC_MIC != 0 || recorder.micTrigger || recorder.voiceGain > 0f) && !micGranted()) { needMic(); return }
             val err = recorder.start()
             if (err.isNotEmpty()) notify(tr("Enregistrement impossible : $err", "Cannot record: $err"), long = true)
             else notify(
@@ -3120,6 +3142,36 @@ class MainActivity : ComponentActivity() {
     private fun clockName() = if (mhz == MHZ_AUTO) "Auto · ${clockFor(firmware)} MHz" else "$mhz MHz"
 
     /** The settings, grouped; [midiOnly]: straight to the MIDI page (the MIDI light in the bar) */
+    /**
+     * 0.68.6: the settings icon opens first a light window of shortcuts, one per category, straight to its page;
+     * "Tout ouvrir" at the bottom is the whole settings menu as before.
+     */
+    private fun settingsShortcuts() {
+        val sh = Sheet(this).onClose { sheet = null; catalogList = null; fwm.closed(); midi.learner = null; teaching = null }
+        sheet = sh
+        migrateSessionProfiles()
+        sh.show(tr("Réglages", "Settings")) {
+            group(tr("Aller directement à", "Jump straight to"))
+            nav(tr("Firmware de l'émulé", "Emulated FM-1's firmware")) { sh.push("Firmwares") { catalogPage(sh) } }
+            nav(tr("Flasher le FM-1", "Flash the FM-1")) { fwm.open(sh) }
+            nav(tr("Projets", "Projects")) { sh.push(tr("Projets", "Projects")) { projectsMenuPage(sh) } }
+            nav(tr("Mes fichiers", "My files")) { sh.push(tr("Mes fichiers", "My files")) { filesPage(sh) } }
+            nav(tr("Sortie du son", "Sound output")) { sh.push(tr("Sortie du son", "Sound output")) { outputPage() } }
+            nav(tr("Mixeur et EQ", "Mixer and EQ")) { sh.push(tr("Mixeur et EQ", "Mixer and EQ")) { mixerPage() } }
+            nav(tr("Enregistreur", "Recorder")) { sh.push(tr("Enregistreur", "Recorder")) { recorderPage() } }
+            nav(tr("Contrôleurs MIDI", "MIDI controllers")) { sh.push(tr("Contrôleurs MIDI", "MIDI controllers")) { midiPage() } }
+            nav(tr("Sources et tempo", "Sources and tempo")) { sh.push(tr("Sources et tempo", "Sources and tempo")) { sourcesTempoPage() } }
+            nav(tr("Gestes", "Gestures")) { sh.push(tr("Gestes", "Gestures")) { gesturesPage() } }
+            nav(tr("Ma session", "My session")) { sh.push(tr("Ma session", "My session")) { interfacePage() } }
+            nav(tr("Avancé (vitesse, options bêta)", "Advanced (speed, beta options)")) { sh.push(tr("Avancé", "Advanced")) { advancedPage() } }
+            nav(tr("À propos et licences", "About and licences")) { sh.push(tr("À propos", "About")) { aboutPage() } }
+            group()
+            action(tr("Tout ouvrir", "Open everything"), tr("Le menu complet des réglages, avec les valeurs en cours", "The whole settings menu, with the current values")) {
+                sh.close(); openSettings()
+            }
+        }
+    }
+
     private fun openSettings(midiOnly: Boolean = false) {
         val sh = Sheet(this).onClose { sheet = null; catalogList = null; fwm.closed(); midi.learner = null; teaching = null }
         sheet = sh
@@ -3201,6 +3253,62 @@ class MainActivity : ComponentActivity() {
         if (ifOn("fx")) nav(tr("Retour à l'origine des effets", "Effects' return to rest"), fxReturnName()) { sh?.push(tr("Retour à l'origine", "Return to rest")) { fxReturnPage() } }
     }
 
+    private fun betaCount() = listOf("inlinePair", "keepFlags", "core1Busy", "core1Thread").count { prefs.getBoolean(it, false) }
+
+    /**
+     * 0.68.6: the beta performance options, by expected gain (measured on PC; the phone's figures come from "Mesurer 10 s").
+     * Each has its "?" with a plain explanation; the first three do not change the sound and add up; the last is apart.
+     */
+    private fun Sheet.Page.betaPage() {
+        val sh = sheet
+        group(tr("Comment lire cette page", "How to read this page"))
+        text(tr("Les options sont rangées de la plus utile à la moins utile. Les trois premières ne changent pas le son (même son au bit près) et se cumulent : tu peux les mettre ensemble. La dernière est à part : essaie-la seule. Touche « ? » pour comprendre chacune.",
+            "The options are sorted from the most to the least useful. The first three do not change the sound (the same, bit for bit) and add up: you can turn them on together. The last one is apart: try it alone. Tap \"?\" to understand each."), 14f)
+        action(tr("Activer les trois sûres ensemble", "Turn the three safe ones on together"), tr("Recommandé pour essayer ; redémarre l'émulé", "Recommended to try; restarts the emulated FM-1"), tag = TAG_RESTART) {
+            prefs.edit().putBoolean("inlinePair", true).putBoolean("keepFlags", true).putBoolean("core1Busy", true).putBoolean("core1Thread", false).apply()
+            Native.setInlinePair(true); Native.setKeepFlags(true); Native.setCore1Busy(true); Native.setCore1Thread(false); restart(); sh?.refresh()
+        }
+        action(tr("Tout couper", "Turn everything off"), tr("Retour au fonctionnement normal", "Back to normal running"), tag = TAG_RESTART) {
+            prefs.edit().putBoolean("inlinePair", false).putBoolean("keepFlags", false).putBoolean("core1Busy", false).putBoolean("core1Thread", false).apply()
+            Native.setInlinePair(false); Native.setKeepFlags(false); Native.setCore1Busy(false); Native.setCore1Thread(false); restart(); sh?.refresh()
+        }
+        group(tr("Sûres : même son, elles se cumulent", "Safe: same sound, they add up"))
+        toggle(tr("1 · Filtres 64 bits compilés", "1 · Compiled 64-bit filters"),
+            tr("Gain attendu : le plus fort des trois (environ −15 % de calcul sur PC)", "Expected gain: the biggest of the three (about −15 % work on PC)"),
+            prefs.getBoolean("inlinePair", false), tag = TAG_RESTART,
+            help = tr("Les filtres de Shrub font des milliers de multiplications sur 64 bits par seconde. Normalement l'émulateur sort du code rapide pour chacune. Ici elles sont traduites directement : moins de temps perdu, même résultat exact (vérifié sur PC, et le code ARM sur 44 800 cas). Si rien ne change à la mesure, coupe-la.",
+                "Shrub's filters do thousands of 64-bit multiplications a second. Normally the emulator leaves the fast code for each one. Here they are translated directly: less time lost, the exact same result (checked on PC, and the ARM code on 44,800 cases). If the measure shows no change, turn it off.")) {
+            prefs.edit().putBoolean("inlinePair", it).apply(); Native.setInlinePair(it); restart(); sheet?.refresh()
+        }
+        toggle(tr("2 · Calcul 64 bits accéléré", "2 · Faster 64-bit maths"),
+            tr("Gain attendu : moyen (environ −9 % sur PC)", "Expected gain: medium (about −9 % on PC)"),
+            prefs.getBoolean("keepFlags", false), tag = TAG_RESTART,
+            help = tr("Avant, un calcul 64 bits obligeait l'émulateur à repasser par un mode lent pour garder les « drapeaux » du processeur à jour. Cette option les garde dans le code rapide. Même son au bit près. Elle s'additionne à la 1.",
+                "Before, a 64-bit calculation made the emulator fall back to a slow mode to keep the processor's \"flags\" up to date. This keeps them in the fast code. The same sound, bit for bit. It adds up with 1.")) {
+            prefs.edit().putBoolean("keepFlags", it).apply(); Native.setKeepFlags(it); restart(); sheet?.refresh()
+        }
+        toggle(tr("3 · Cœur 1 accéléré", "3 · Faster core 1"),
+            tr("Gain attendu : petit, surtout sur Shrub", "Expected gain: small, mostly on Shrub"),
+            prefs.getBoolean("core1Busy", false), tag = tr("bêta", "beta"),
+            help = tr("Le second cœur du firmware attend parfois en tournant à vide. Cette option lui évite les frais inutiles pendant cette attente. Même son au bit près, s'applique tout de suite.",
+                "The firmware's second core sometimes waits by spinning. This spares it the useless overhead during that wait. The same sound, bit for bit, acts at once.")) {
+            prefs.edit().putBoolean("core1Busy", it).apply(); Native.setCore1Busy(it); sheet?.refresh()
+        }
+        group(tr("À part : essaie-la seule", "Apart: try it alone"))
+        toggle(tr("4 · Cœur 1 sur son propre fil", "4 · Core 1 on its own thread"),
+            tr("Gain attendu : fort si le téléphone suit, mais le téléphone chauffe plus", "Expected gain: big if the phone keeps up, but it gets hotter"),
+            prefs.getBoolean("core1Thread", false), tag = tr("bêta", "beta"),
+            help = tr("Le second cœur du FM-1 émulé tourne sur un second cœur du téléphone, un peu en retard sur le premier. C'est le plus rapide sur le papier, mais le son n'est plus identique au bit près (pareil à l'oreille) et, mesuré à 120 et 240 MHz, il fait moins bien quand on le combine avec les autres. Essaie-la seule, avec « Mesurer 10 s », et coupe-la si le son craque.",
+                "The emulated FM-1's second core runs on a second phone core, a little behind the first. It is the fastest on paper, but the sound is no longer identical bit for bit (the same to the ear) and, measured at 120 and 240 MHz, it does worse when combined with the others. Try it alone with \"Measure 10 s\", and turn it off if the sound crackles.")) {
+            prefs.edit().putBoolean("core1Thread", it).apply(); Native.setCore1Thread(it); sheet?.refresh()
+        }
+        if (prefs.getBoolean("core1Thread", false) && (prefs.getBoolean("inlinePair", false) || prefs.getBoolean("keepFlags", false) || prefs.getBoolean("core1Busy", false)))
+            note(tr("⚠ La 4 est active avec d'autres : à 120 et 240 MHz, cette combinaison était plus lente que chacune seule. Coupe la 4 ou les autres.",
+                "⚠ Option 4 is on with others: at 120 and 240 MHz that combination was slower than each alone. Turn off 4 or the others."))
+        else note(tr("Pour comparer : « Mesurer 10 s » (Avancé › Mesurer) avant et après, sur le même firmware et la même vitesse.",
+            "To compare: \"Measure 10 s\" (Advanced › Measure) before and after, on the same firmware and speed."))
+    }
+
     private fun Sheet.Page.advancedPage() {
         val sh = sheet
         group(tr("L'émulateur", "The emulator"))
@@ -3211,30 +3319,9 @@ class MainActivity : ComponentActivity() {
             prefs.getBoolean("adpf", false), tag = TAG_RESTART) {
             prefs.edit().putBoolean("adpf", it).apply(); Native.setHint(it); restart()
         }
-        toggle(tr("Cœur 1 accéléré (bêta)", "Faster core 1 (beta)"),
-            tr("Moins de frais quand le second cœur du firmware tourne en boucle (Shrub). Même son au bit près ; à comparer avec « Mesurer 10 s »",
-                "Less overhead while the firmware's second core loops (Shrub). The same sound, bit for bit; compare with \"Measure 10 s\""),
-            prefs.getBoolean("core1Busy", false), tag = tr("bêta", "beta")) {
-            prefs.edit().putBoolean("core1Busy", it).apply(); Native.setCore1Busy(it)
-        }
-        toggle(tr("Cœur 1 sur son propre fil (bêta)", "Core 1 on its own thread (beta)"),
-            tr("Le second cœur du FM-1 émulé tourne sur un second cœur du téléphone, un peu en retard sur le premier : bien plus rapide si ce cœur est assez rapide, mais le son n'est plus identique au bit près (même son à l'oreille) et le téléphone chauffe plus. À comparer avec « Mesurer 10 s » ; coupe-le si le son craque",
-                "The emulated FM-1's second core runs on a second phone core, a little behind the first: much faster if that core is fast enough, but the sound is no longer identical bit for bit (the same to the ear) and the phone gets hotter. Compare with \"Measure 10 s\"; turn it off if the sound crackles"),
-            prefs.getBoolean("core1Thread", false), tag = tr("bêta", "beta")) {
-            prefs.edit().putBoolean("core1Thread", it).apply(); Native.setCore1Thread(it)
-        }
-        toggle(tr("Calcul 64 bits accéléré (bêta)", "Faster 64-bit maths (beta)"),
-            tr("Les calculs 64 bits de certains firmwares (Shrub) restent dans le code compilé au lieu de repasser par le mode lent. Même son au bit près (vérifié sur PC) ; redémarre l'émulateur. À comparer avec « Mesurer 10 s » : si ça ne change rien, laisse coupé",
-                "Some firmwares' (Shrub) 64-bit maths stay in the compiled code instead of falling back to the slow mode. The same sound, bit for bit (checked on PC); restarts the emulator. Compare with \"Measure 10 s\": if nothing changes, leave it off"),
-            prefs.getBoolean("keepFlags", false), tag = TAG_RESTART) {
-            prefs.edit().putBoolean("keepFlags", it).apply(); Native.setKeepFlags(it); restart()
-        }
-        toggle(tr("Filtres 64 bits compilés (bêta)", "Compiled 64-bit filters (beta)"),
-            tr("Les multiplications-accumulations 64 bits des filtres (Shrub) sont traduites directement au lieu d'appeler l'émulateur pour chacune. Même son au bit près (vérifié sur PC, et le code ARM sur 44 800 cas) ; redémarre l'émulateur. À comparer avec « Mesurer 10 s »",
-                "The filters' 64-bit multiply-accumulates (Shrub) are translated directly instead of calling the emulator for each one. The same sound, bit for bit (checked on PC, and the ARM code on 44,800 cases); restarts the emulator. Compare with \"Measure 10 s\""),
-            prefs.getBoolean("inlinePair", false), tag = TAG_RESTART) {
-            prefs.edit().putBoolean("inlinePair", it).apply(); Native.setInlinePair(it); restart()
-        }
+        nav(tr("Options bêta de performance", "Beta performance options"), betaCount().let { if (it == 0) tr("aucune", "none") else tr("$it active${if (it > 1) "s" else ""}", "$it on") },
+            tr("Accélérer les firmwares gourmands (Shrub) : classées par gain attendu, avec ce qui se combine", "Speed up the heavy firmwares (Shrub): sorted by expected gain, with what combines")) {
+            sh?.push(tr("Options bêta", "Beta options")) { betaPage() } }
         toggle(tr("Puce flash récente", "Recent flash chip"), tr("UC25HQ80, des FM-1 récents", "UC25HQ80, on recent FM-1s"), newChip, tag = TAG_RESTART) {
             newChip = it; prefs.edit().putBoolean("newChip", it).apply(); restart()
         }
@@ -3400,6 +3487,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun Sheet.Page.midiPage() {
+        group(tr("Appareils MIDI", "MIDI devices"))
+        nav(tr("Appareils et Bluetooth", "Devices and Bluetooth"), midi.devicesNow().count { it.listening }.let { if (it == 0) tr("aucun", "none") else "$it" },
+            tr("Qui est branché (USB, hub, Bluetooth) ; chercher un contrôleur Bluetooth ; en ignorer un", "What is plugged in (USB, hub, Bluetooth); look for a Bluetooth controller; ignore one"),
+            tag = tr("bêta", "beta"),
+            help = tr("Cette page montre tous les appareils MIDI que le téléphone te prête : un clavier ou un contrôleur en USB (même plusieurs, par un hub), un FM-1, ou un contrôleur Bluetooth que tu connectes ici. Les faders, le clavier et le contrôle du panneau les écoutent tous.",
+                "This page shows every MIDI device the phone lends: a keyboard or controller over USB (even several, through a hub), an FM-1, or a Bluetooth controller you connect here. The faders, the keyboard and the panel control listen to all of them.")) {
+            sheet?.push(tr("Appareils MIDI", "MIDI devices")) { devicesPage() } }
         group(tr("Contrôles du FM-1 branché", "Plugged FM-1's controls"))
         when (panelRemote.state) {
             null -> note(tr("Aucun FM-1 avec PANEL MIDI branché en USB : ses contrôles restent à lui. (LOOM-8 ou Skiff dans leur version PANEL MIDI, installable depuis la page de LOOM8-Remote.)",
@@ -3414,11 +3508,11 @@ class MainActivity : ComponentActivity() {
             "Unless the emulated FM-1 is the master (Settings › Who keeps time), it gets the plugged FM-1's clock, Start and Stop, evened out (each tick's arrival put back on the tempo): set its firmware to the external clock (clock in) for it to follow."))
         group(tr("Ce que fait le MIDI reçu", "What received MIDI does"))
         for ((t, sub, k) in MIDI_MODES) choice(t, sub, midiMode == k) { midiMode = k; fwPut("midiMode", k); applyMidiMode() }
-        group(tr("Profil du contrôleur (« Piloter le panneau »)", "Controller profile (\"Play the panel\")"))
+        group(tr("Contrôleur et claviers · profil (« Piloter le panneau »)", "Controller and keyboards · profile (\"Play the panel\")"))
         val names = (assets.list("profiles")?.toList() ?: emptyList()) + (File(filesDir, "profiles").list()?.toList() ?: emptyList())
         for (nm in names) choice(nm.removeSuffix(".json"), null, nm == profileName) { profileName = nm; fwPutStr("profile", nm); applyMidiMode() }
         action(tr("Charger un profil JSON…", "Load a JSON profile…")) { pickProfile.launch(arrayOf("*/*")) }
-        group(tr("Faders et claviers", "Faders and keyboards"))
+        group(tr("Contrôleur et claviers · faders et apprentissage", "Controller and keyboards · faders and teaching"))
         nav(tr("Profils de faders", "Faders profiles"), prefs.getString(fwKey("faderProfile"), null),
             tag = if (prefs.getString(fwKey("faderProfile"), null) == null && suggestedFaders().isNotEmpty()) tr("profils conseillés pour ce firmware", "profiles advised for this firmware") else null) {
             sheet?.push(tr("Profils de faders", "Faders profiles")) { faderProfilesPage() } }
@@ -3430,6 +3524,69 @@ class MainActivity : ComponentActivity() {
             tr("Un clavier dont un profil existe est réglé dès qu'il est branché", "A keyboard with a profile is set up as soon as it is plugged in"), prefs.getBoolean("autoProfile", true)) {
             prefs.edit().putBoolean("autoProfile", it).apply() }
         note(tr("remotefm1-panel : choisi tout seul quand le FM-1 prête ses contrôles, l'ancien réglage revient après.", "remotefm1-panel: chosen on its own when the FM-1 lends its controls, the previous setting comes back after."))
+    }
+
+    /**
+     * 0.69.0 (beta): the MIDI devices the phone lends (USB, also several through a hub, and Bluetooth), each one to listen to
+     * or to ignore, and a search for Bluetooth MIDI controllers (BleScan.kt).
+     */
+    private fun Sheet.Page.devicesPage() {
+        val sh = sheet
+        bleShown = true
+        group(tr("Branchés maintenant", "Plugged in now"))
+        val devs = midi.devicesNow()
+        if (devs.isEmpty()) text(tr("Aucun appareil MIDI. Branche un clavier ou un contrôleur en USB (ou par un hub), ou connecte un contrôleur Bluetooth plus bas.",
+            "No MIDI device. Plug a keyboard or controller over USB (or through a hub), or connect a Bluetooth controller below."), 14f)
+        for (d in devs) {
+            toggle(d.name, d.kind + (if (d.listening) tr(" · écouté", " · listened to") else tr(" · ignoré", " · ignored")), d.listening,
+                help = tr("Décoche pour que ce contrôleur ne soit plus écouté : utile quand plusieurs sont sur un hub et que l'un d'eux gêne (il joue des notes ou déplace des faders sans que tu le veuilles). Il reste branché, il est seulement ignoré.",
+                    "Untick to stop listening to this controller: handy when several share a hub and one gets in the way (it plays notes or moves faders you do not want). It stays plugged in, it is only ignored.")) { on ->
+                val set = prefs.getStringSet("midiIgnore", emptySet())!!.toMutableSet()
+                if (on) set.remove(d.name) else set.add(d.name)
+                prefs.edit().putStringSet("midiIgnore", set).apply()
+                midi.ignored = set; midi.connect(ui); sh?.refresh()
+            }
+        }
+        note(tr("Par un hub USB, plusieurs contrôleurs marchent en même temps. Le téléphone alimente peu : un hub avec son alimentation est plus sûr. Un FM-1 reste géré par ses propres réglages (horloge, panneau).",
+            "Through a USB hub, several controllers work at once. The phone powers little: a hub with its own supply is safer. An FM-1 stays handled by its own settings (clock, panel)."))
+        group(tr("Contrôleur Bluetooth (bêta)", "Bluetooth controller (beta)"))
+        toggle(tr("Chercher un contrôleur Bluetooth", "Look for a Bluetooth controller"),
+            if (ble.running) tr("Recherche en cours (30 s)… allume ton contrôleur et mets-le en mode Bluetooth", "Looking (30 s)… turn your controller on and put it in Bluetooth mode") else tr("Pour un contrôleur MIDI Bluetooth (BLE MIDI)", "For a Bluetooth MIDI controller (BLE MIDI)"),
+            ble.running,
+            help = tr("Android ne donne pas aux applications un contrôleur Bluetooth juste parce qu'il est associé dans ses réglages : l'application doit l'ouvrir elle-même. Allume ton contrôleur, mets-le en mode Bluetooth, active la recherche ; touche-le dans la liste pour le connecter. Il est ensuite retenu et se reconnecte à l'ouverture de l'application.",
+                "Android does not hand a Bluetooth controller to apps just because it is paired in its settings: the app has to open it itself. Turn your controller on, put it in Bluetooth mode, switch the search on; tap it in the list to connect it. It is then remembered and reconnects when the app opens.")) { on ->
+            if (!on) ble.stop()
+            else if (!BleScan.allowed(this@MainActivity)) askBle.launch(BleScan.PERMS)
+            else { val e = ble.start(); if (e.isNotEmpty()) notify(e, long = true) }
+            ble.onFound = { sh?.refresh() }
+            sh?.refresh()
+        }
+        ble.onFound = { sh?.refresh() }
+        val saved = midi.bleSaved
+        for ((addr, bd) in ble.found) {
+            val nm = ble.nameOf(bd)
+            if (addr in saved) continue
+            action(nm, tr("Trouvé : touche pour le connecter", "Found: tap to connect it"),
+                help = tr("Connecte ce contrôleur et le retient. S'il demande un code ou une association, accepte-la.", "Connects this controller and remembers it. If it asks for a code or a pairing, accept it.")) {
+                midi.openBle(bd, ui) { ok ->
+                    ui.post {
+                        if (ok) { prefs.edit().putStringSet("bleMidi", saved + addr).apply(); midi.bleSaved = saved + addr; notify(tr("$nm connecté", "$nm connected")) }
+                        else notify(tr("$nm : connexion impossible (allumé, en mode Bluetooth, pas déjà pris par une autre application ?)", "$nm: could not connect (on, in Bluetooth mode, not already taken by another app?)"), long = true)
+                        sh?.refresh()
+                    }
+                }
+            }
+        }
+        for (addr in saved) {
+            val bd = ble.found[addr]
+            action(tr("Oublier ", "Forget ") + (bd?.let { ble.nameOf(it) } ?: addr), tr("Ne plus le reconnecter tout seul", "Stop reconnecting it on its own"), danger = true) {
+                val rest = saved - addr
+                prefs.edit().putStringSet("bleMidi", rest).apply(); midi.bleSaved = rest; midi.connect(ui); sh?.refresh()
+            }
+        }
+        if (saved.isEmpty() && ble.found.isEmpty() && !ble.running) note(tr("Aucun contrôleur Bluetooth retenu.", "No Bluetooth controller remembered."))
+        note(tr("La latence du Bluetooth est un peu plus haute qu'en USB : sans gêne pour des faders et des potards, moins pour jouer en rythme. Un contrôleur déjà connecté à une autre application (ou à un autre appareil) ne peut pas être pris.",
+            "Bluetooth latency is a little higher than over USB: fine for faders and knobs, less so for playing in time. A controller already connected to another app (or device) cannot be taken."))
     }
 
     private fun Sheet.Page.recContentPage() {
@@ -3461,6 +3618,18 @@ class MainActivity : ComponentActivity() {
                 else { recorder.sources = now; prefs.edit().putInt("recSrc", now).apply(); refreshRecChips() }
                 sheet?.refresh()
             }
+        // 0.68.6: the voice in the mix's file (heard nowhere else: no feedback)
+        group(tr("Ma voix dans le mix enregistré", "My voice in the recorded mix"))
+        for ((g, title, sub) in listOf(
+            Triple(0f, tr("Sans ma voix", "Without my voice"), tr("Le mix ne garde que ce que joue le téléphone", "The mix keeps only what the phone plays")),
+            Triple(1.5f, tr("Voix normale", "Normal voice"), tr("Ta voix et les sons autour, mêlés au mix enregistré", "Your voice and the sounds around, mixed into the recorded mix")),
+            Triple(3f, tr("Voix forte", "Loud voice"), tr("Pour un micro faible ou une voix douce (le limiteur protège contre la saturation)", "For a weak microphone or a soft voice (the limiter guards against clipping)"))))
+            choice(title, sub, recorder.voiceGain == g, tag = TAG_REC) {
+                if (g > 0f) needMic()
+                recorder.voiceGain = g; prefs.edit().putFloat("recVoice", g).apply(); sheet?.refresh()
+            }
+        note(tr("Tu t'entends seulement dans le fichier, jamais dans le casque ni les haut-parleurs. Avec un casque ou un micro branché, choisis-le plus haut (« Un micro branché »). Garde le limiteur de l'enregistreur actif pour éviter la saturation.",
+            "You hear yourself only in the file, never in the headphones or speakers. With a headset or plugged mic, pick it above (\"A plugged microphone\"). Keep the recorder's limiter on to avoid clipping."))
         note(tr("Le micro n'est ouvert que pendant un enregistrement qui le prend. Selon les téléphones, il ne peut pas tourner en même temps que l'entrée USB du FM-1.",
             "The microphone is opened only during a recording that takes it. On some phones it cannot run at the same time as the FM-1's USB input."))
     }
@@ -4397,6 +4566,14 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putFloat(fwKey("perfMhz"), blend).putFloat("perfMhz", blend).putFloat("perfEmu", live.emu).putFloat("perfAudio", live.audio).apply()
             }
             val verdict = live.add(v[Perf.EMU], v[Perf.BLOCK], du, fastCores(), thermal(), headroom())
+            if (TestLog.enabled() && ++logTick % 6 == 0) {
+                // (every half minute: the speed, the load, where the emulator runs, the heat, the dropouts)
+                val core = (0 until 16).maxByOrNull { v[Perf.HOST + it] }?.takeIf { v[Perf.HOST + it] >= 0.5f }
+                TestLog.add("fenêtre : vitesse " + "%.2f×".format(v[Perf.SPEED]).replace('.', ',') + " (bas " + "%.2f×".format(v[Perf.SPEED + 1]).replace('.', ',') + ")" +
+                    " · émulateur ${Perf.pct(v[Perf.EMU])} · cœur 1 ${Perf.pct(v[Perf.CORE1])} · fil audio ${Perf.pct(v[Perf.BLOCK])}" +
+                    (core?.let { " · sur le cœur $it" } ?: "") + (if (v[Perf.WORKER] > 0f) " · fil du cœur 1 ${Perf.pct(v[Perf.WORKER])}" else "") +
+                    " · chaleur ${thermal()} (marge ${"%.2f".format(headroom())}) · coupures +$du · verdict ${verdict.level}")
+            }
             lastVerdict = verdict
             if (verdict.level != said) {
                 // said when it changes (the first time, only if not green: a phone that copes needs no message)
@@ -4418,6 +4595,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private var lastVerdict: Feasibility.Verdict? = null
+    private var logTick = 0
 
     /** what loading [fw] instead of the firmware playing would ask; null when nothing was measured yet */
     private fun predictFor(fw: String): Feasibility.Verdict? {
@@ -4481,16 +4659,25 @@ class MainActivity : ComponentActivity() {
         if (measuring) return
         measuring = true
         val v = FloatArray(Perf.SIZE)
+        Crumb.mark("measure: start"); TestLog.add("Mesure ${secs} s : début")
         Native.perfProfile(true)
+        Crumb.mark("measure: profiling on")
         Native.perfTake(v)          // (from now)
+        Crumb.mark("measure: counters taken")
         notify(tr("Mesure pendant $secs s : joue comme d'habitude…", "Measuring for $secs s: play as usual…"), true)
         sheet?.refresh()
         ui.postDelayed({
             measuring = false
+            Crumb.mark("measure: end")
             Native.perfProfile(false)
+            Crumb.mark("measure: profiling off")
             if (!running) { sheet?.refresh(); return@postDelayed }
             Native.perfTake(v)
+            Crumb.mark("measure: counters read")
             val txt = Perf.report(v, audio.outLatencyMs(), perfContext(), perfDevice())
+            Crumb.mark("measure: report made")
+            TestLog.block("MESURE ${secs} s", txt)
+            Crumb.mark("ready")
             prefs.edit().putString("perfLast", txt).putFloat("perfEmu", v[Perf.EMU]).putFloat("perfAudio", v[Perf.BLOCK]).apply()
             notify(tr("Mesure faite : émulateur ${Perf.pct(v[Perf.EMU])}, fil audio ${Perf.pct(v[Perf.BLOCK])}.", "Measured: emulator ${Perf.pct(v[Perf.EMU])}, audio thread ${Perf.pct(v[Perf.BLOCK])}."), true)
             sheet?.refresh()
@@ -4516,6 +4703,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun Sheet.Page.perfPage() {
+        group(tr("Journal de test", "Test journal"))
+        toggle(tr("Enregistrer le journal", "Record the journal"),
+            tr("Tant que c'est activé, l'app note toute seule, ligne après ligne, ce qu'il faut pour un test : démarrages et options, vitesse et chaleur toutes les 30 s, chaque mesure en entier, et la cause d'un plantage. À la fin de ta séquence : « Copier le journal », puis colle-le ici.",
+                "While it is on, the app notes by itself, line by line, what a test needs: starts and options, speed and heat every 30 s, each measure in full, and the cause of a crash. At the end of your sequence: \"Copy the journal\", then paste it here."),
+            TestLog.enabled()) {
+            prefs.edit().putBoolean("testLog", it).apply(); TestLog.setEnabled(it)
+            if (it) { TestLog.add("=== Journal activé · FM1 Mix $APP_VERSION · ${perfDevice()} · ${Perf.cores()}"); if (running) TestLog.block("Machine en marche", perfContext().joinToString("\n")) }
+            sheet?.refresh()
+        }
+        if (TestLog.size() > 0) {
+            info(tr("Journal", "Journal"), "${TestLog.size() / 1024 + 1} Ko")
+            action(tr("Copier le journal", "Copy the journal")) { copyText("FM1 Mix journal", TestLog.text()) }
+            action(tr("Effacer le journal", "Clear the journal"), danger = true) { TestLog.clear(); sheet?.refresh() }
+        }
         group(tr("Ce que coûte ce qui joue", "What what plays costs"))
         note(tr("Lance la machine, mets ce que tu joues d'habitude (effets, boucles, enregistrement), puis mesure. Les chiffres sont la part d'un cœur du processeur : au-delà de 100 %, le son craque.",
             "Start the machine, play what you usually play (effects, loops, recording), then measure. The figures are a share of one CPU core: above 100 %, the sound crackles."))

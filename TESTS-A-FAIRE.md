@@ -817,3 +817,19 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 - Shrub préset gourmand, 120 MHz, « Mesurer 10 s » dans 4 réglages, 3–5 min de repos entre deux, émulateur sur le cœur 8 : A aucune option ; B « Filtres 64 bits compilés » ; C B + « Calcul 64 bits accéléré » ; D C + « Cœur 1 sur son propre fil ». Note la vitesse (×) de chacun.
 - À l'oreille, même son ; essaie aussi Loom et Skiff avec B et C : pas de craquement, pas de note fausse. Au moindre doute : coupe l'option et dis-moi le firmware.
 - Si C ou D atteint 1,00× sur le préset gourmand : test de 10 min (chaleur) avec ce réglage.
+
+## 0.68.5 — journal de test
+- Réglages › Mesurer : active « Enregistrer le journal » AVANT ta séquence. Puis fais tes essais comme d'habitude (démarrer la machine, changer d'option, « Mesurer pendant 10 s »…). À la fin : « Copier le journal », colle-le dans la conversation.
+- Si « Mesurer 10 s » plante encore : rouvre l'app, active le journal si besoin, relance : au démarrage il note « Android, fin du lancement précédent : CRASH NATIF … » et la dernière étape de la mesure. Envoie-le.
+- Le journal n'écrit rien tant que l'option est coupée ; « Effacer le journal » le vide.
+
+## 0.68.6
+1. Enregistreur › Ma voix dans le mix : « Voix normale », enregistrer en jouant un firmware en parlant ; vérifier le fichier mix (voix + son, pas de saturation, pas de larsen dans le casque). Essayer « Voix forte ».
+2. Avancé › Options bêta : lire les « ? », essayer « Activer les trois sûres », mesurer.
+3. Icône ⋮ : fenêtre de raccourcis, « Tout ouvrir ».
+4. Effets : choisir un effet ferme la fenêtre ; bouger le pad, lâcher, activer HOLD : effet instantané ; couper HOLD : retour lent ; changer d'effet avec HOLD : instantané.
+
+## 0.69.0 — Bluetooth MIDI et hub
+1. Réglages › MIDI › Appareils et Bluetooth : accepter les autorisations Bluetooth, allumer le contrôleur en mode Bluetooth, « Chercher », le toucher dans la liste ; bouger un fader de contrôleur : le fader à l'écran suit (panneau de faders actif, profil chargé).
+2. Fermer et rouvrir l'app : le contrôleur se reconnecte seul ; « Oublier » le retire.
+3. Hub USB avec 2 contrôleurs : les deux apparaissent ; décocher l'un : il n'est plus écouté ; le recocher.

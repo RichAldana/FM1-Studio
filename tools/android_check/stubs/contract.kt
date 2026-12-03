@@ -21,6 +21,10 @@ class ActivityResultContracts {
         override fun createIntent(context: Context, input: String): Intent = Intent()
         override fun parseResult(resultCode: Int, intent: Intent?): Boolean = false
     }
+    class RequestMultiplePermissions : ActivityResultContract<Array<String>, Map<String, Boolean>>() {
+        override fun createIntent(context: Context, input: Array<String>): Intent = Intent()
+        override fun parseResult(resultCode: Int, intent: Intent?): Map<String, Boolean> = emptyMap()
+    }
     open class OpenDocumentTree : ActivityResultContract<Uri?, Uri?>() {
         override fun createIntent(context: Context, input: Uri?): Intent = Intent()
         override fun parseResult(resultCode: Int, intent: Intent?): Uri? = null

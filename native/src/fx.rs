@@ -524,6 +524,9 @@ struct Slot {
     quiet: usize,       // frames under -90 dB in a row
     touching: bool,
     latched: bool,
+    snap: bool,         // 0.68.6: applied at once where the pad last was (HOLD turned on, or another effect with HOLD on)
+    hold_seen: bool,    // HOLD as the last block saw it
+    slow: bool,         // HOLD just released: it goes back slowly
     acting: bool,       // the action ("action" gesture) on, as last told to the effect
 }
 
@@ -624,7 +627,7 @@ impl FxEngine {
         for (d, &v) in l.drives.iter().zip(&vals) {
             if d.idx == WET { wet = v.clamp(0.0, 1.0) } else if d.idx >= 0 { unsafe { fx_set_param(l.h, d.idx, v) } }
         }
-        Slot { fx: i, env: 0.0, vals, cells, wet, leaving: false, quiet: 0, touching: false, latched: false, acting: false }
+        Slot { fx: i, env: 0.0, vals, cells, wet, leaving: false, quiet: 0, touching: false, latched: false, snap: false, hold_seen: false, slow: false, acting: false }
     }
 
     /// The bus (interleaved stereo, i16 scale) through the pad's effect, in place.
@@ -666,6 +669,7 @@ impl FxEngine {
                 } else {
                     let mut s = self.new_slot(w);
                     s.latched = carry_latched;
+                    if HOLD[t].load(Relaxed) { s.hold_seen = true; s.snap = true; s.latched = true; }   // (checked against the pad below)
                     self.active = Some(s);
                 }
             }
@@ -703,6 +707,21 @@ impl FxEngine {
             // HOLD turned on while the finger is down (a second finger) keeps it too when the finger lifts
             if s.touching && hold { s.latched = true; }
             if !hold && !p.latch { s.latched = false; }
+            // 0.68.6: HOLD turned on (or another effect chosen with HOLD on) while the pad is away from its origin: the effect
+            // applies at once, where the pad was; HOLD turned off: it goes back slowly
+            if hold && !s.hold_seen && !s.touching { s.snap = true; s.latched = true; }
+            if !hold && s.hold_seen && !p.latch { s.slow = true; }
+            s.hold_seen = hold;
+            if s.touching { s.slow = false; }
+            if s.snap {
+                s.snap = false;
+                let [ox, oy] = p.rest_at.unwrap_or([0.5, 0.5]);
+                if (tx - ox).abs() > 0.02 || (ty - oy).abs() > 0.02 {
+                    targets(l, &mut s.cells, tx, ty, bpm as f32, &mut self.targets);
+                    for k in 0..l.drives.len() { s.vals[k] = self.targets[k]; }
+                    s.env = 1.0;
+                } else if !s.touching { s.latched = hold || p.latch; }
+            }
             if p.gesture == "action" {
                 let act = if p.action_on.as_deref() == Some("hold") { (s.touching || s.latched) && hold } else { s.touching };
                 if act != s.acting { unsafe { fx_on_touch(l.h, act as c_int) } s.acting = act; }
@@ -713,7 +732,8 @@ impl FxEngine {
                 if ms <= 0.0 { target } else { target + (cur - target) * (-dt / ms).exp() }
             };
             let back = !s.touching && p.gesture == "return" && !s.latched;
-            let back_ms = |ms: f32| match RETURN_MODE.load(Relaxed) { 1 => 0.0, 2 => ms * 3.0, _ => ms };
+            let slow = s.slow;
+            let back_ms = |ms: f32| { let ms = if slow { ms.max(400.0) } else { ms }; match RETURN_MODE.load(Relaxed) { 1 if !slow => 0.0, 2 => ms * 3.0, _ => ms } };
             if s.touching || (back && p.rest_at.is_some()) {
                 let (x, y) = if s.touching { (tx, ty) } else { let [x, y] = p.rest_at.unwrap(); (x, y) };
                 targets(l, &mut s.cells, x, y, bpm as f32, &mut self.targets);
@@ -733,7 +753,7 @@ impl FxEngine {
             let target = if s.touching || s.latched { 1.0 } else { 0.0 };
             let send = p.send();
             let rate_up = 1.0 / (p.attack_ms.max(1.0) * SR / 1000.0);
-            let rate_down = 1.0 / (p.release_ms.max(1.0) * SR / 1000.0);
+            let rate_down = 1.0 / (p.release_ms.max(if s.slow { 400.0 } else { 1.0 }) * SR / 1000.0);
             let listen = p.listen;
             let sleeping = s.env <= 0.0 && target == 0.0 && !send && !listen;
             if !sleeping {

@@ -15,6 +15,12 @@ use std::sync::Mutex;
 /// frames kept at most (stereo): 0.25 s
 pub const CAP: usize = 11_025;
 
+/// how much of the microphone goes into the recorded mix (f32 bits; 0 = none, the default): the voice on the mix's
+/// file only, never in what is heard (so no feedback)
+static MIX_GAIN: AtomicU32 = AtomicU32::new(0);
+pub fn set_mix_gain(g: f32) { MIX_GAIN.store(g.clamp(0.0, 16.0).to_bits(), Relaxed) }
+pub fn mix_gain() -> f32 { f32::from_bits(MIX_GAIN.load(Relaxed)) }
+
 /// its level since the last look (peak, 0..1, f32 bits), for the app's meter
 static PEAK: AtomicU32 = AtomicU32::new(0);
 

@@ -977,6 +977,11 @@ pub extern "system" fn Java_app_fm1mix_Native_micPush(env: JNIEnv, _c: JClass, p
 
 /// The recorder takes from the microphone (true) or not.
 #[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_micMixGain(_e: JNIEnv, _c: JClass, g: jni::sys::jfloat) {
+    crate::mic::set_mix_gain(g);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_micOn(_e: JNIEnv, _c: JClass, on: jni::sys::jboolean) {
     crate::mic::set_on(on != 0);
 }

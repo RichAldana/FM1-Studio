@@ -228,10 +228,11 @@ impl Track {
 
     fn push(&mut self, emu: &[i16], ext: &[i16], loops: &[f32], radio: &[f32], mic: &[i16], mix: &[f32]) -> std::io::Result<()> {
         let n = emu.len().min(ext.len()) & !1;
+        let mg = if self.src == Source::Mix && !mic.is_empty() { crate::mic::mix_gain() } else { 0.0 };
         self.tmp.clear();
         for i in 0..n {
             let v = match self.src {
-                Source::Mix => mix[i],
+                Source::Mix => if mg > 0.0 { mix[i] + mg * mic.get(i).copied().unwrap_or(0) as f32 } else { mix[i] },
                 Source::Emu => emu[i] as f32,
                 Source::Ext => ext[i] as f32,
                 Source::Loops => loops.get(i).copied().unwrap_or(0.0),
@@ -893,6 +894,28 @@ mod tests {
         std::fs::File::open(&p).unwrap().read_to_end(&mut b).unwrap();
         let first = i16::from_le_bytes([b[44], b[45]]);
         assert_eq!(first, 9000);
+    }
+
+    #[test]
+    fn the_voice_goes_into_the_mix_file_only_when_asked() {
+        let _g = crate::mic::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let first = |gain: f32| {
+            crate::mic::set_on(true);
+            crate::mic::set_mix_gain(gain);
+            let p = tmp("voice.wav");
+            let r = Recorder::start_with(vec![(open_rw(&p), Source::Mix)], Quality::CD, false).unwrap();
+            crate::mic::push(&vec![1000i16; 4410], 1);
+            r.feed_gated_l(&vec![0; 8820], &vec![0; 8820], Vec::new(), Vec::new(), vec![2000.0; 8820], (0.0, 2.0 / 44_100.0), false);
+            r.stop().unwrap();
+            crate::mic::set_on(false);
+            crate::mic::set_mix_gain(0.0);
+            let mut b = Vec::new();
+            std::fs::File::open(&p).unwrap().read_to_end(&mut b).unwrap();
+            i16::from_le_bytes([b[44], b[45]])
+        };
+        assert_eq!(first(0.0), 2000);
+        let v = first(2.0);
+        assert!((v - 4000).abs() <= 2, "{v}");
     }
 
     #[test]

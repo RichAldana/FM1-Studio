@@ -1,0 +1,4 @@
+fm1mix-faders 1
+Clipper - enveloppes et LFO
+73:1:0:0:ATTACK|75:1:0:0:DECAY|72:1:0:0:RELEAS|74:1:0:0:CUTOFF|71:1:0:0:RES|76:1:0:0:LFORT|77:1:64:0:LFOPCH|78:1:0:0:FADE
+source: Clipper 1.3.1 (isod89), docs/midi.md, Received table (github.com/isod89/clipper-fm1); channel 1 assumed (the firmware's MIDI channel setting decides); ATTACK 73, DECAY 75, RELEASE 72, CUTOFF 74, RESONANCE 71, LFO RATE 76, LFO PITCH DEPTH 77 (64 = none, so its origin is 64), LFO FADE-IN 78

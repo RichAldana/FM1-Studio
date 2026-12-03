@@ -292,7 +292,7 @@ class FxPadView(ctx: Context) : View(ctx) {
                 s.onChange?.invoke(); open(2)
             })
         } else cat.ofType(s.type[t]).map { e ->
-            Triple(cat.shown(e.label), e.index == s.selected[t], { s.pick(t, if (s.selected[t] == e.index) -1 else e.index); Unit })  // (a second tap: no effect)
+            Triple(cat.shown(e.label), e.index == s.selected[t], { s.pick(t, if (s.selected[t] == e.index) -1 else e.index); shut() })  // (a second tap: no effect; 0.68.6: the choice shuts the window)
         }
         p.typeface = Typeface.DEFAULT; p.textSize = 15f * d
         val widest = items.maxOfOrNull { p.measureText(it.first) } ?: 0f
