@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.69.2"
+const val APP_VERSION = "0.69.4"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -953,6 +953,7 @@ class MainActivity : ComponentActivity() {
         midi.ignored = prefs.getStringSet("midiIgnore", emptySet())!!.toSet()
         midi.bleSaved = prefs.getStringSet("bleMidi", emptySet())!!.toSet()
         midi.onChange = { ui.post { if (sheet != null && bleShown) sheet?.refresh() } }
+        midi.filter = { b, n -> filterMidi(b, n) }
         midi.onNewKind = { k -> if (TestLog.enabled()) TestLog.add("MIDI nouveau : $k (mode ${MIDI_MODES[midiMode].first}, panneau ${when (panelRemote.state) { true -> "prêté"; false -> "rendu"; null -> "—" }})") }
         midi.connect(ui)
         midi.paused = fwHeld
@@ -3508,6 +3509,11 @@ class MainActivity : ComponentActivity() {
         note(tr("Sauf quand l'émulé est le master (Réglages › Qui donne le tempo), l'émulé reçoit l'horloge, Start et Stop du FM-1 branché, régularisés (l'heure d'arrivée de chaque top, remise sur le tempo) : règle son firmware sur l'horloge externe (clock in) pour qu'il suive.",
             "Unless the emulated FM-1 is the master (Settings › Who keeps time), it gets the plugged FM-1's clock, Start and Stop, evened out (each tick's arrival put back on the tempo): set its firmware to the external clock (clock in) for it to follow."))
         group(tr("Ce que fait le MIDI reçu", "What received MIDI does"))
+        toggle(tr("Bloquer le volume reçu (CC 7 et 39)", "Block received volume (CC 7 and 39)"),
+            tr("Hors mode panneau, le volume d'un FM-1 ou d'un clavier ne change plus celui de l'émulé", "Outside panel mode, a plugged FM-1's or keyboard's volume no longer changes the emulated one"),
+            prefs.getBoolean("blockVolCc", true),
+            help = tr("Quand tu tournes le potard de volume de ton FM-1 (ou d'un clavier), il envoie un contrôleur de volume (CC 7). En « Tout vers l'entrée MIDI », il arrive au firmware émulé, qui change de volume. Activé : ces messages sont retenus. Désactive-le si tu veux justement piloter le volume de l'émulé ainsi. Les canaux 15 et 16 d'un FM-1 en PANEL MIDI sont aussi retenus hors du mode panneau.",
+                "Turning your FM-1's (or a keyboard's) volume knob sends a volume controller (CC 7). In \"All to the MIDI input\" it reaches the emulated firmware, which changes volume. On: these messages are held back. Turn off to drive the emulated volume that way. Channels 15 and 16 of an FM-1 in PANEL MIDI are also held back outside panel mode.")) { prefs.edit().putBoolean("blockVolCc", it).apply() }
         for ((t, sub, k) in MIDI_MODES) choice(t, sub, midiMode == k) { midiMode = k; fwPut("midiMode", k); applyMidiMode() }
         group(tr("Contrôleur et claviers · profil (« Piloter le panneau »)", "Controller and keyboards · profile (\"Play the panel\")"))
         val names = (assets.list("profiles")?.toList() ?: emptyList()) + (File(filesDir, "profiles").list()?.toList() ?: emptyList())
@@ -5162,6 +5168,29 @@ class MainActivity : ComponentActivity() {
         applyMidiMode()
         notify(if (modeMsg.isEmpty()) tr("Profil enregistré : il sera reconnu à chaque branchement.", "Profile saved: it is recognised each time it is plugged in.") else modeMsg, true)
         sheet?.refresh()
+    }
+
+    /** Outside PANEL mode: what the plugged FM-1 says to its panel (channels 15-16) stays out of the firmware,
+     *  and its volume CCs (7 and 39) too when "blockVolCc" is on. In PANEL mode everything goes to the mapper. */
+    private fun filterMidi(b: ByteArray, n: Int): Int {
+        if (midiMode == 2) return n
+        val noPanel = panelRemote.linked
+        val noVol = prefs.getBoolean("blockVolCc", true)
+        if (!noPanel && !noVol) return n
+        var o = 0; var i = 0
+        while (i < n) {
+            val st = b[i].toInt() and 0xFF
+            if (st in 0x80..0xEF) {
+                val len = if (st in 0xC0..0xDF) 2 else 3
+                if (i + len > n) { while (i < n) b[o++] = b[i++]; break }
+                val ch = st and 0x0F
+                val cc = b[i + 1].toInt() and 0x7F
+                val drop = (noPanel && ch >= 14) || (noVol && (st and 0xF0) == 0xB0 && (cc == 7 || cc == 39))
+                if (!drop) for (k in 0 until len) b[o++] = b[i + k]
+                i += len
+            } else b[o++] = b[i++]
+        }
+        return o
     }
 
     private fun applyMidiMode() {

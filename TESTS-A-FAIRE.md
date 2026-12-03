@@ -840,3 +840,11 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 
 ## 0.69.2 — journal MIDI (pour comprendre le volume et le knob 4)
 Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en notant l'heure : 1. panneau rendu, le séquenceur du FM-1 joue ; 2. panneau prêté (PANEL on) ; 3. tourner le knob 4 ; 4. bouger un fader de l'app ; 5. PANEL off ; 6. tourner le knob 4. Copier le journal.
+
+## 0.69.3
+- Basculer le panneau : le volume de l émulé ne doit plus sauter (MASTER du FM-1 retenu hors mode panneau).
+- Knob 4 du FM-1 hors panneau : le volume de l émulé ne bouge plus (option Bloquer le volume reçu, activée).
+- Désactiver l option : le volume reçu repilote l émulé.
+
+## 0.69.4
+- Panneau activé, FM-1 master à 0 : le master de l émulé ne bouge pas. Tourner le MASTER jusqu à la valeur de l émulé : il reprend la main.

@@ -237,6 +237,8 @@ struct Router {
     /// MASTER's top 7 bits from the panel profile's CC (CC 7 on channel 15), for its low 7 bits (CC 39): 14 bits
     pot_msb: Option<(u8, u8)>,
     pot_hi: u8,
+    /// 0.69.3 pickup: the panel's MASTER is heard only once it has reached the emulated pot (no jump when the panel is lent)
+    pot_armed: bool,
 }
 
 /// The knobs' speed, in quarter detents per detent turned: 1 (¼×), 2 (½×), 4 (1×), 8 (2×). It scales KNOB 1-4
@@ -272,7 +274,7 @@ fn scale_detents(clicks: i32, q: i32, frac: &mut i32) -> i32 {
 impl Router {
     fn new() -> Self {
         Router { mode: MidiMode::ClockOnly, seq_notes: false, mapper: None, parser: MidiParser::default(), outs: Vec::new(), enc_q: [0; 8], enc_due: [0; 8], enc_seen: [0; 8], enc_gap: [0; 8], now: 0, hz: 0, enc_frac: [0; 8],
-                 sync: Default::default(), t_arr: 0.0, pot_msb: None, pot_hi: 0 }
+                 sync: Default::default(), t_arr: 0.0, pot_msb: None, pot_hi: 0, pot_armed: false }
     }
 
     fn set_mode(&mut self, m: &mut Machine, mode: MidiMode, profile: Option<Box<Profile>>) {
@@ -287,6 +289,7 @@ impl Router {
         self.seq_notes = profile.as_ref().map_or(false, |p| p.name.starts_with("RemoteFM1 panel"));
         self.mapper = profile.map(|p| Mapper::new(*p));
         self.mode = mode;
+        self.pot_armed = false;
         self.parser = MidiParser::default();
     }
 
@@ -391,6 +394,21 @@ impl Router {
                 if self.seq_notes && self.outs.len() == before && is_seq_note(msg) {
                     for &b in msg { m.soc.periph.apply(&Action::Midi { b }); }
                 }
+                // pickup: the panel's MASTER pot is dropped until it comes within reach of the emulated pot's value
+                if !self.pot_armed {
+                    let cur = sh.pot_cur.load(Ordering::Relaxed) as i32;
+                    let mut i = before;
+                    while i < self.outs.len() {
+                        if let Out::Adc { ch, value } = self.outs[i] {
+                            if ch == fm1_map::POT_ADC {
+                                if (value as i32 - cur).abs() <= 32 { self.pot_armed = true; i += 1; }
+                                else { self.outs.remove(i); }
+                                continue;
+                            }
+                        }
+                        i += 1;
+                    }
+                }
                 // MASTER: what the panel sets is the screen's pot too (Native.potIn), and a CC 39 after the CC 7 that
                 // set it gives its low bits (LOOM-8's PANEL MIDI sends MASTER as CC 7 then CC 39, 14 bits)
                 let mut set = None;
@@ -412,11 +430,16 @@ impl Router {
                     self.pot_msb = if st & 0xf0 == 0xb0 && msg.len() == 3 && msg[1] < 32 { Some((st, msg[1])) } else { None };
                     if self.pot_msb.is_some() { self.pot_hi = msg[2]; }
                     sh.pot_in.store(v as u32 | 1 << 16, Ordering::Relaxed);
+                    sh.pot_cur.store(v as u32, Ordering::Relaxed);
                 } else if let (Some((s7, c7)), true) = (self.pot_msb, msg.len() == 3) {
                     if st == s7 && msg[1] == c7 + 32 {
                         let v = (((self.pot_hi as u32) << 7 | msg[2] as u32) >> 4).min(1023) as u16;
-                        self.outs.push(Out::Adc { ch: fm1_map::POT_ADC, value: v });
-                        sh.pot_in.store(v as u32 | 1 << 16, Ordering::Relaxed);
+                        let cur = sh.pot_cur.load(Ordering::Relaxed) as i32;
+                        if !self.pot_armed && (v as i32 - cur).abs() <= 32 { self.pot_armed = true; }
+                        if self.pot_armed {
+                            self.outs.push(Out::Adc { ch: fm1_map::POT_ADC, value: v });
+                            sh.pot_in.store(v as u32 | 1 << 16, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -437,6 +460,8 @@ pub struct Shared {
     usb_product: Mutex<Option<String>>,
     /// MASTER as the panel profile last set it (bit 16: new since the screen read it), for the screen's pot
     pot_in: AtomicU32,
+    /// the emulated MASTER pot as it stands (screen or panel), for the pickup
+    pot_cur: AtomicU32,
     /// the panel profile's keys and buttons held (bit = matrix id), and each encoder's detents turned (all told)
     panel_held: AtomicU64,
     panel_enc: [AtomicI32; 8],
@@ -508,6 +533,7 @@ impl Shared {
             usb_in: Mutex::new(VecDeque::new()),
             usb_product: Mutex::new(None),
             pot_in: AtomicU32::new(0),
+            pot_cur: AtomicU32::new(1023),
             panel_held: AtomicU64::new(0),
             panel_enc: [const { AtomicI32::new(0) }; 8],
             clock_info: Mutex::new([0.0; 4]),
@@ -614,6 +640,7 @@ impl Engine {
     }
     /// The MASTER pot (SARADC channel 4), 0..=1023.
     pub fn pot(&self, value: u16) {
+        self.shared.pot_cur.store(value.min(1023) as u32, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Act(Action::Adc { ch: 4, value: value.min(1023) }));
     }
     /// Raw bytes from the phone's MIDI port (any number of messages, running status allowed).

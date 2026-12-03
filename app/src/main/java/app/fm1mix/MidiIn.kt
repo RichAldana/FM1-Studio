@@ -73,6 +73,8 @@ class MidiIn(ctx: Context) {
 
     /** 0.69.2 (test journal): what kinds of message came ("CC 21 c15", "note c1"...) and how many; read and cleared by [takeSeen] */
     private val kinds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** (set by the screen) takes out of a packet what must not reach the firmware; returns the new length */
+    @Volatile var filter: ((ByteArray, Int) -> Int)? = null
     @Volatile var onNewKind: ((String) -> Unit)? = null
     fun takeSeen(): String {
         if (kinds.isEmpty()) return ""
@@ -113,6 +115,7 @@ class MidiIn(ctx: Context) {
             // the faders panel's CCs: they move the screen's faders and reach the firmware from there
             var len = n
             faders?.let { f -> len = Faders.takeOut(tmp, n, f); if (len == 0) return }
+            filter?.let { f -> len = f(tmp, len); if (len == 0) return }
             Native.midiAt(tmp, len, timestamp)     // (when it came: the clock is evened out from there)
         }
     }

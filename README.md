@@ -1,4 +1,4 @@
-# FM1 Mix (bêta, v0.69.2)
+# FM1 Mix (bêta, v0.69.4)
 
 **Un FM-1 dans ta poche, et tout ce qu'il faut autour pour en faire un vrai instrument de scène et de studio.**
 
@@ -182,6 +182,13 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
                                            +-> AudioTrack <- mixage <- sortie de l'émulateur
 
 ## Journal des versions
+
+## 0.69.4
+- Pas de saut au passage en panneau : le MASTER du FM-1 est ignoré tant que son potard n'a pas rejoint la valeur du master de l'émulé (reprise de valeur). Une fois rejoint, il le pilote normalement ; à chaque nouvelle bascule en panneau, la reprise recommence.
+
+## 0.69.3
+- Hors mode panneau, les messages que le FM-1 adresse à son panneau (canaux 15 et 16) n'atteignent plus le firmware émulé.
+- Nouvelle option « Bloquer le volume reçu (CC 7 et 39) » (activée par défaut, avec « ? ») : le potard de volume du FM-1 ou d'un clavier ne change plus le volume de l'émulé en « Tout vers l'entrée MIDI ».
 
 ## 0.69.2
 - Panneau prêté par le FM-1 : ses notes de séquenceur (canaux 1 à 14) jouent de nouveau l'émulé ; rien d'autre ne passe (0.69.1 laissait tout passer : retiré). Le journal de test note les messages MIDI reçus (canal, CC, mode, état du panneau).
