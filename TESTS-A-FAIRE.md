@@ -837,3 +837,6 @@ Réglages › MIDI › Bandeau du bas : choisir « Pads » ou « Les deux », pu
 ## 0.69.1
 1. Shrub émulé + FM-1 en PANEL actif : les faders de l'App (CC) commandent bien les paramètres de Shrub.
 2. Le séquenceur du FM-1 joue l'émulé avant et après le passage en PANEL (notes sur ses autres canaux que 15 et 16).
+
+## 0.69.2 — journal MIDI (pour comprendre le volume et le knob 4)
+Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en notant l'heure : 1. panneau rendu, le séquenceur du FM-1 joue ; 2. panneau prêté (PANEL on) ; 3. tourner le knob 4 ; 4. bouger un fader de l'app ; 5. PANEL off ; 6. tourner le knob 4. Copier le journal.

@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.69.1"
+const val APP_VERSION = "0.69.2"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -953,6 +953,7 @@ class MainActivity : ComponentActivity() {
         midi.ignored = prefs.getStringSet("midiIgnore", emptySet())!!.toSet()
         midi.bleSaved = prefs.getStringSet("bleMidi", emptySet())!!.toSet()
         midi.onChange = { ui.post { if (sheet != null && bleShown) sheet?.refresh() } }
+        midi.onNewKind = { k -> if (TestLog.enabled()) TestLog.add("MIDI nouveau : $k (mode ${MIDI_MODES[midiMode].first}, panneau ${when (panelRemote.state) { true -> "prêté"; false -> "rendu"; null -> "—" }})") }
         midi.connect(ui)
         midi.paused = fwHeld
         if (!fwHeld) panelRemote.start()
@@ -4023,9 +4024,7 @@ class MainActivity : ComponentActivity() {
         val user = File(File(filesDir, "profiles"), name)
         val j = if (user.exists()) user.readText()
         else runCatching { assets.open("profiles/$name").use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
-        // 0.69.1: while the FM-1 lends its panel, the rest of the MIDI (faders, its sequencer) still reaches the firmware, also
-        // with a copy of this profile kept by an earlier version
-        return if (name == PANEL_PROFILE) j?.replace("\"pass_unmapped\": false", "\"pass_unmapped\": true") else j
+        return j
     }
 
     private fun togglePanel() {
@@ -4569,6 +4568,9 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putFloat(fwKey("perfMhz"), blend).putFloat("perfMhz", blend).putFloat("perfEmu", live.emu).putFloat("perfAudio", live.audio).apply()
             }
             val verdict = live.add(v[Perf.EMU], v[Perf.BLOCK], du, fastCores(), thermal(), headroom())
+            if (TestLog.enabled()) midi.takeSeen().takeIf { it.isNotEmpty() }?.let {
+                TestLog.add("MIDI reçu (mode ${MIDI_MODES[midiMode].first}, panneau ${when (panelRemote.state) { true -> "prêté"; false -> "rendu"; null -> "—" }}) : $it")
+            }
             if (TestLog.enabled() && ++logTick % 6 == 0) {
                 // (every half minute: the speed, the load, where the emulator runs, the heat, the dropouts)
                 val core = (0 until 16).maxByOrNull { v[Perf.HOST + it] }?.takeIf { v[Perf.HOST + it] >= 0.5f }

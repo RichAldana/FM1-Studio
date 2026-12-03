@@ -71,6 +71,31 @@ class MidiIn(ctx: Context) {
     @Volatile private var gen = 0
     private var callback: MidiManager.DeviceCallback? = null
 
+    /** 0.69.2 (test journal): what kinds of message came ("CC 21 c15", "note c1"...) and how many; read and cleared by [takeSeen] */
+    private val kinds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    @Volatile var onNewKind: ((String) -> Unit)? = null
+    fun takeSeen(): String {
+        if (kinds.isEmpty()) return ""
+        val l = kinds.entries.sortedBy { it.key }.joinToString(" · ") { "${it.key} ×${it.value}" }
+        kinds.clear(); return l
+    }
+    private fun note(b: ByteArray, n: Int) {
+        var i = 0
+        while (i < n) {
+            val st = b[i].toInt() and 0xFF
+            if (st in 0x80..0xEF) {
+                val ch = (st and 0x0F) + 1
+                val k = when (st and 0xF0) {
+                    0xB0 -> if (i + 1 < n) "CC ${b[i + 1].toInt() and 0x7F} c$ch" else null
+                    0x80, 0x90 -> "note c$ch"
+                    0xC0 -> "programme c$ch"; 0xE0 -> "pitch c$ch"; else -> null
+                }
+                if (k != null && kinds.merge(k, 1, Int::plus) == 1) onNewKind?.invoke(k)
+            }
+            i++
+        }
+    }
+
     private val receiver = object : MidiReceiver() {
         private val tmp = ByteArray(1024)
         override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
@@ -82,6 +107,7 @@ class MidiIn(ctx: Context) {
                 else if (tmp[i] == 0x9E.toByte() && i + 2 < n && tmp[i + 2] > 0 && (tmp[i + 1] == 0.toByte() || tmp[i + 1] == 1.toByte()))
                     onPanelOct?.invoke(if (tmp[i + 1] == 0.toByte()) -1 else 1)
             }
+            if (onNewKind != null) note(tmp, n)
             // (teaching: the control touched is taken by the screen, it does not play the panel)
             learner?.let { l -> MidiProfiles.hear(tmp, n)?.let { h -> learner = null; l(h); return } }
             // the faders panel's CCs: they move the screen's faders and reach the firmware from there

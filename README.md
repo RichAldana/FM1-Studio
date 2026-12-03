@@ -1,4 +1,4 @@
-# FM1 Mix (bêta, v0.69.1)
+# FM1 Mix (bêta, v0.69.2)
 
 **Un FM-1 dans ta poche, et tout ce qu'il faut autour pour en faire un vrai instrument de scène et de studio.**
 
@@ -183,8 +183,8 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
 
 ## Journal des versions
 
-## 0.69.1
-- Panneau prêté par le FM-1 : les faders de l'App et le MIDI du séquenceur du FM-1 atteignent de nouveau l'émulé (le profil du panneau jetait tout ce qui n'était pas le panneau).
+## 0.69.2
+- Panneau prêté par le FM-1 : ses notes de séquenceur (canaux 1 à 14) jouent de nouveau l'émulé ; rien d'autre ne passe (0.69.1 laissait tout passer : retiré). Le journal de test note les messages MIDI reçus (canal, CC, mode, état du panneau).
 ## 0.69.0
 - Contrôleurs MIDI Bluetooth (bêta) : recherche, connexion et reconnexion ; page « Appareils et Bluetooth » (USB, hub, ignorer un appareil) ; pastille « ? » sur les réglages.
 ## 0.68.x

@@ -1,6 +1,6 @@
 {
   "name": "RemoteFM1 panel (session)",
-  "pass_unmapped": true,
+  "pass_unmapped": false,
   "keys_mode": "panel",
   "bindings": [
     {

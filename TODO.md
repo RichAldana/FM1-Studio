@@ -1662,3 +1662,8 @@ Liste complète dans `docs/MULTI-SOURCES.md` § 2 (G1 à G8 : interrupteur étei
 
 ## 0.69.1
 - Bug : en mode PANEL (le FM-1 prête son panneau), les CC des faders et le MIDI du séquenceur du FM-1 n'arrivaient plus à l'émulé : le profil `remotefm1-panel.json` avait `pass_unmapped: false` (mode Panel = tout ce qui n'est pas le panneau est jeté, au lieu du mode « Tout vers l'entrée MIDI »). Passé à `true` (aussi dans `tools/gen_profiles.py`, et forcé dans `profileJson` pour une copie ancienne). Test `the_panel_profile_lets_the_rest_of_the_midi_through`. À confirmer sur téléphone avec Shrub + FM-1 en PANEL.
+
+## 0.69.2 (corrige 0.69.1)
+- 0.69.1 avait mis `pass_unmapped: true` au profil du panneau : trop large (laissait passer vers le firmware des CC du FM-1, dont possiblement son volume). Retiré. À la place : en mode Panel avec le profil « RemoteFM1 panel », seules les notes des canaux 1 à 14 (séquenceur du FM-1) vont au firmware (`Router.seq_notes`, `is_seq_note`). Tests `only_notes_on_the_first_fourteen_channels_are_the_sequencers`, `the_panel_profile_drops_what_is_not_the_panel`.
+- Les faders de l'App n'ont jamais passé par le profil : `Native.midiIn` envoie droit au firmware. Leur bug en mode PANEL reste inexpliqué : le journal note désormais chaque type de message MIDI reçu (« MIDI nouveau » et « MIDI reçu »), avec le mode et l'état du panneau.
+- Non expliqué : le volume qui change au passage en PANEL, et le knob 4 qui change le volume du firmware après le retour. Besoin du journal (séquence ci-dessous).

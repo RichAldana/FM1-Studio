@@ -121,6 +121,11 @@ impl MidiMode {
     }
 }
 
+/// a note on or off on channels 1 to 14 (the panel lent by an FM-1 uses 15 and 16)
+fn is_seq_note(msg: &[u8]) -> bool {
+    msg.len() == 3 && matches!(msg[0] & 0xf0, 0x80 | 0x90) && (msg[0] & 0x0f) < 14
+}
+
 enum Cmd {
     Act(Action),
     Midi(Vec<u8>),
@@ -209,6 +214,8 @@ const ENC_BACKLOG: i32 = 8;
 
 struct Router {
     mode: MidiMode,
+    /// 0.69.2: the profile is the plugged FM-1's panel: the notes it plays on its other channels (its sequencer) still play the firmware
+    seq_notes: bool,
     mapper: Option<Mapper>,
     parser: MidiParser,
     outs: Vec<Out>,
@@ -264,7 +271,7 @@ fn scale_detents(clicks: i32, q: i32, frac: &mut i32) -> i32 {
 
 impl Router {
     fn new() -> Self {
-        Router { mode: MidiMode::ClockOnly, mapper: None, parser: MidiParser::default(), outs: Vec::new(), enc_q: [0; 8], enc_due: [0; 8], enc_seen: [0; 8], enc_gap: [0; 8], now: 0, hz: 0, enc_frac: [0; 8],
+        Router { mode: MidiMode::ClockOnly, seq_notes: false, mapper: None, parser: MidiParser::default(), outs: Vec::new(), enc_q: [0; 8], enc_due: [0; 8], enc_seen: [0; 8], enc_gap: [0; 8], now: 0, hz: 0, enc_frac: [0; 8],
                  sync: Default::default(), t_arr: 0.0, pot_msb: None, pot_hi: 0 }
     }
 
@@ -277,6 +284,7 @@ impl Router {
         self.enc_q = [0; 8];
         self.enc_gap = [0; 8];
         self.enc_frac = [0; 8];
+        self.seq_notes = profile.as_ref().map_or(false, |p| p.name.starts_with("RemoteFM1 panel"));
         self.mapper = profile.map(|p| Mapper::new(*p));
         self.mode = mode;
         self.parser = MidiParser::default();
@@ -379,6 +387,10 @@ impl Router {
                 let before = self.outs.len();
                 let outs = &mut self.outs;
                 self.mapper.as_mut().unwrap().feed(msg, &mut |o| outs.push(o));
+                // the FM-1's sequencer notes (not the panel's own channels 15 and 16): they play the firmware as in Thru
+                if self.seq_notes && self.outs.len() == before && is_seq_note(msg) {
+                    for &b in msg { m.soc.periph.apply(&Action::Midi { b }); }
+                }
                 // MASTER: what the panel sets is the screen's pot too (Native.potIn), and a CC 39 after the CC 7 that
                 // set it gives its low bits (LOOM-8's PANEL MIDI sends MASTER as CC 7 then CC 39, 14 bits)
                 let mut set = None;
@@ -1218,21 +1230,27 @@ fn machine_loop(m: &mut Machine, sh: &Shared, rx: mpsc::Receiver<Cmd>) -> Vec<u8
 
 #[cfg(test)]
 mod tests {
-    /// 0.69.1: while an FM-1 lends its panel, what is not the panel's (the faders' CCs, the FM-1's sequencer notes on its
-    /// other channels) still reaches the emulated firmware's MIDI IN; the panel's own messages (channels 15 and 16) do not
+    /// the panel profile takes the panel's own messages and passes nothing else by itself (a stray CC of the FM-1's knobs must not
+    /// reach the firmware's volume); the sequencer's notes are let through by the router (is_seq_note)
     #[test]
-    fn the_panel_profile_lets_the_rest_of_the_midi_through() {
+    fn the_panel_profile_drops_what_is_not_the_panel() {
         let j = include_str!("../../app/src/main/assets/profiles/remotefm1-panel.json");
         let mut m = Mapper::new(Profile::from_json(j).unwrap());
         let mut run = |msg: &[u8]| { let mut v = Vec::new(); m.feed(msg, &mut |o| v.push(o)); v };
-        assert!(run(&[0xb0, 74, 90]).iter().any(|o| matches!(o, Out::Midi { bytes: [0xb0, 74, 90], .. })), "a fader's CC");
-        assert!(run(&[0x91, 60, 100]).iter().any(|o| matches!(o, Out::Midi { bytes: [0x91, 60, 100], .. })), "a sequencer note");
-        let panel = run(&[0x9e, 8, 127]);   // HOME on channel 15
-        assert!(!panel.iter().any(|o| matches!(o, Out::Midi { .. })), "{panel:?}");
+        assert!(!run(&[0xb0, 74, 90]).iter().any(|o| matches!(o, Out::Midi { .. })), "an unmapped CC");
+        assert!(!run(&[0x9e, 8, 127]).iter().any(|o| matches!(o, Out::Midi { .. })), "HOME on channel 15");
     }
 
     use super::MidiParser;
     use fm1_map::{Mapper, Out, Profile};
+
+    #[test]
+    fn only_notes_on_the_first_fourteen_channels_are_the_sequencers() {
+        use super::is_seq_note;
+        assert!(is_seq_note(&[0x90, 60, 100]) && is_seq_note(&[0x8d, 60, 0]));
+        assert!(!is_seq_note(&[0x9e, 8, 127]) && !is_seq_note(&[0x9f, 60, 100]), "the panel's channels");
+        assert!(!is_seq_note(&[0xb0, 74, 90]) && !is_seq_note(&[0xe0, 0, 64]), "no CC, no bend");
+    }
 
     #[test]
     fn detents_keep_the_pace_they_were_turned_at() {
