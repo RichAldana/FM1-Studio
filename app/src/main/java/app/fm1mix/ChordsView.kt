@@ -27,8 +27,10 @@ import android.view.View
  * MIDI notes ([send]). Drawn like the pads (square keys, a set-back zone with an LED, a raised zone for the finger).
  */
 class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
-    /** raw MIDI bytes toward the emulated firmware */
+    /** raw MIDI bytes toward the emulated firmware, and toward the plugged FM-1 (see [ChordState.out]) */
     var send: (ByteArray) -> Unit = {}
+    var sendFm: (ByteArray) -> Unit = {}
+    private fun out(b: ByteArray) { if (st.out != 1) send(b); if (st.out != 0) sendFm(b) }
     /** the state changed (the chips): the screen saves it */
     var onChange: () -> Unit = {}
     var onPickKey: () -> Unit = {}
@@ -60,11 +62,12 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
     private var joyDir = -1
     private var joyDx = 0f
     private var joyDy = 0f
+    private var joystickHeld = false           // HOLD: the stick stays where the finger left it
     private val LONG_MS = 700L
 
     // ------------------------------------------------------------------ layout
 
-    private val chipRect = Array(5) { RectF() }
+    private val chipRect = Array(6) { RectF() }
     private val keyRect = Array(7) { RectF() }
     private var jcx = 0f; private var jcy = 0f; private var jR = 0f
 
@@ -76,14 +79,14 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         val w = width.toFloat(); val h = height.toFloat()
         val m = 8f * d
         val gap = 5f * d
-        val rw = minOf(h - 2 * m, w * 0.30f)
-        val right = w - rw - 2 * m
-        jR = rw / 2f; jcx = w - m - jR; jcy = h / 2f
         val chipH = minOf(36f * d, h * 0.22f)
-        val cw = (right - m - 4 * gap) / 5f
-        for (i in 0..4) chipRect[i].set(m + i * (cw + gap), m, m + i * (cw + gap) + cw, m + chipH)
+        val cw = (w - 2 * m - 5 * gap) / 6f
+        for (i in 0..5) chipRect[i].set(m + i * (cw + gap), m, m + i * (cw + gap) + cw, m + chipH)
         val y0 = m + chipH + gap + 3f * d
         val ah = h - m - y0
+        val rw = minOf(ah, w * 0.30f)
+        val right = w - rw - 2 * m
+        jR = rw / 2f; jcx = w - m - jR; jcy = y0 + ah / 2f
         val topH = (ah - gap) * 0.38f
         val botH = ah - gap - topH
         val tw = (right - m - 2 * gap) / 3f
@@ -100,10 +103,10 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
     // ------------------------------------------------------------------ notes out
 
     private fun noteOn(n: Int) {
-        if (counts[n]++ == 0) send(byteArrayOf((0x90 or st.channel).toByte(), n.toByte(), st.vel.coerceIn(1, 127).toByte()))
+        if (counts[n]++ == 0) out(byteArrayOf((0x90 or st.channel).toByte(), n.toByte(), st.vel.coerceIn(1, 127).toByte()))
     }
     private fun noteOff(n: Int) {
-        if (counts[n] > 0 && --counts[n] == 0) send(byteArrayOf((0x80 or st.channel).toByte(), n.toByte(), 0))
+        if (counts[n] > 0 && --counts[n] == 0) out(byteArrayOf((0x80 or st.channel).toByte(), n.toByte(), 0))
     }
 
     /** the chord [h] sounds now: the notes that stop stop, the new ones start (in strum, the first time, one after the other) */
@@ -147,8 +150,8 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         for (t in touches.values.toList()) if (t is Held) stop(t) else if (t is ChipTouch) t.longRun?.let { handler.removeCallbacks(it) }
         latched?.let { stop(it) }
         touches.clear()
-        joyDir = -1; joyDx = 0f; joyDy = 0f
-        for (n in 0..127) if (counts[n] > 0) { counts[n] = 0; send(byteArrayOf((0x80 or st.channel).toByte(), n.toByte(), 0)) }
+        joyDir = -1; joyDx = 0f; joyDy = 0f; joystickHeld = false
+        for (n in 0..127) if (counts[n] > 0) { counts[n] = 0; out(byteArrayOf((0x80 or st.channel).toByte(), n.toByte(), 0)) }
         invalidate()
     }
 
@@ -202,15 +205,16 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         c.drawColor(0xFF2A2B2F.toInt())
         val dim = if (powered) 1f else 0.4f
         // the chips
-        val chipColor = intArrayOf(0xFFB8B1A6.toInt(), 0xFFE6B52E.toInt(), 0xFF7E9FA8.toInt(), 0xFFD8392B.toInt(), 0xFFEE7A2A.toInt())
-        val label = arrayOf(tr("TONALITÉ", "KEY"), tr("PROGRESS.", "PROG."), "OCTAVE", "MODE", "HOLD")
+        val chipColor = intArrayOf(0xFFB8B1A6.toInt(), 0xFFE6B52E.toInt(), 0xFF7E9FA8.toInt(), 0xFFD8392B.toInt(), 0xFFEE7A2A.toInt(), 0xFF5E9E7A.toInt())
+        val label = arrayOf(tr("TONALITÉ", "KEY"), tr("PROGRESS.", "PROG."), "OCTAVE", "MODE", "HOLD", tr("SORTIE", "OUT"))
         val value = arrayOf(
             Chords.noteName(st.key) + " " + SHORT[st.scale],
             if (st.prog in Chords.PROGS.indices) Chords.PROGS[st.prog].let { (if (Lang.fr) it.fr else it.en).substringBefore("  ") } else tr("libre", "free"),
             (if (st.oct > 0) "+" else "") + st.oct,
             MODES[st.mode],
-            if (st.hold) "ON" else "OFF")
-        for (i in 0..4) {
+            if (st.hold) "ON" else "OFF",
+            arrayOf(tr("ÉMULÉ", "EMU"), "FM-1", tr("LES 2", "BOTH"))[st.out])
+        for (i in 0..5) {
             val q = chipRect[i]
             val on = i == 4 && st.hold
             block(q, shade(chipColor[i], dim), on, q.height() * 0.34f)
@@ -297,9 +301,10 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
     }
 
     private fun down(id: Int, x: Float, y: Float) {
-        for (i in 0..4) if (chipRect[i].contains(x, y)) { chipDown(id, i, x); return }
+        for (i in 0..5) if (chipRect[i].contains(x, y)) { chipDown(id, i, x); return }
         if ((x - jcx) * (x - jcx) + (y - jcy) * (y - jcy) <= jR * jR * 1.15f) {
             parent?.requestDisallowInterceptTouchEvent(true)
+            joystickHeld = false
             touches[id] = JoyTouch(); joyMove(x, y); return
         }
         val deg = keyAt(x, y)
@@ -328,7 +333,7 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
     private fun up(id: Int) {
         when (val t = touches.remove(id)) {
             is Held -> leave(t)
-            is JoyTouch -> { joyDx = 0f; joyDy = 0f; setJoy(-1) }
+            is JoyTouch -> if (st.hold && joyDir >= 0) joystickHeld = true else { joystickHeld = false; joyDx = 0f; joyDy = 0f; setJoy(-1) }
             is ChipTouch -> chipUp(t)
         }
     }
@@ -373,7 +378,12 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
             1 -> onPickProg()
             2 -> { st.oct = (st.oct + (if (left) -1 else 1)).coerceIn(-2, 2); onChange() }
             3 -> { st.mode = (st.mode + 1) % 3; onChange() }
-            4 -> { st.hold = !st.hold; if (!st.hold) latched?.let { stop(it) }; onChange() }
+            4 -> {
+                st.hold = !st.hold
+                if (!st.hold) { latched?.let { stop(it) }; if (joystickHeld) { joystickHeld = false; joyDx = 0f; joyDy = 0f; setJoy(-1) } }
+                onChange()
+            }
+            5 -> { releaseAll(); st.out = (st.out + 1) % 3; onChange() }
         }
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }

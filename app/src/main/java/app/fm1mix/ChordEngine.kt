@@ -21,6 +21,7 @@ class ChordState {
     var strumMs = 80       // 40, 80 or 200 ms between two notes of a strum
     var channel = 0        // MIDI channel 0..15 (the firmware's)
     var vel = 100
+    var out = 0            // where the notes go: 0 the emulated firmware, 1 the plugged FM-1 (its sequencer sends them back), 2 both
     var hold = false       // the chord keeps sounding after the finger leaves, until the next one
 }
 

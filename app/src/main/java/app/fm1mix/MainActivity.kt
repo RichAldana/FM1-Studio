@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.70.1"
+const val APP_VERSION = "0.70.2"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -4997,8 +4997,10 @@ class MainActivity : ComponentActivity() {
         chordState.strumMs = prefs.getInt("chordStrum", 80)
         chordState.channel = prefs.getInt("chordChan", 0).coerceIn(0, 15)
         chordState.vel = prefs.getInt("chordVel", 100).coerceIn(1, 127)
+        chordState.out = prefs.getInt("chordOut", 0).coerceIn(0, 2)
         chordsView = ChordsView(this, chordState).apply {
             send = { b -> if (running) Native.midiIn(b, b.size) }
+            sendFm = { b -> clockOut.sendNow(b) }
             onChange = { saveChords(); invalidate() }
             onPickProg = { pickChordProg() }
             onPickKey = { pickChordKey() }
@@ -5009,7 +5011,7 @@ class MainActivity : ComponentActivity() {
 
     private fun saveChords() {
         prefs.edit().putInt("chordKey", chordState.key).putInt("chordScale", chordState.scale).putInt("chordOct", chordState.oct)
-            .putInt("chordMode", chordState.mode).putInt("chordProg", chordState.prog).apply()
+            .putInt("chordMode", chordState.mode).putInt("chordProg", chordState.prog).putInt("chordOut", chordState.out).apply()
     }
 
     private fun pickChordKey() {
@@ -5074,8 +5076,10 @@ class MainActivity : ComponentActivity() {
         group(tr("Strum", "Strum"))
         for ((ms, t) in listOf(200 to tr("Lent · 200 ms entre deux notes", "Slow · 200 ms between notes"), 80 to tr("Moyen · 80 ms", "Medium · 80 ms"), 40 to tr("Rapide · 40 ms", "Fast · 40 ms")))
             choice(t, null, chordState.strumMs == ms) { chordState.strumMs = ms; prefs.edit().putInt("chordStrum", ms).apply(); sheet?.refresh() }
-        note(tr("Les pastilles du panneau : tonalité et octave (touche un côté : un cran ; maintiens 0,7 s : le menu), progression (un guide : le prochain bouton attendu est cerclé ; maintiens pour l'enlever), mode (plein, strum, lead ; maintiens 0,7 s en strum : la vitesse), hold (l'accord continue de sonner jusqu'au suivant).",
-            "The panel's chips: key and octave (tap a side: one step; hold 0.7 s: the menu), progression (a guide: the next button expected is ringed; hold to clear it), mode (full, strum, lead; hold 0.7 s in strum: the speed), hold (the chord keeps sounding until the next)."))
+        note(tr("Sortie « FM-1 » : les notes vont au FM-1 branché (même canal que ci-dessus) et ton séquenceur peut les enregistrer puis les renvoyer à l'émulé ; « Les 2 » les envoie aux deux. Il faut un FM-1 en USB.",
+            "Output \"FM-1\": the notes go to the plugged FM-1 (same channel as above) and your sequencer can record them and send them back to the emulated one; \"Both\" sends to both. A FM-1 over USB is needed."))
+        note(tr("Les pastilles du panneau : tonalité et octave (touche un côté : un cran ; maintiens 0,7 s : le menu), progression (un guide : le prochain bouton attendu est cerclé ; maintiens pour l'enlever), mode (plein, strum, lead ; maintiens 0,7 s en strum : la vitesse), hold (l'accord continue de sonner jusqu'au suivant, le joystick reste où tu l'as laissé), sortie (émulé, FM-1 ou les deux).",
+            "The panel's chips: key and octave (tap a side: one step; hold 0.7 s: the menu), progression (a guide: the next button expected is ringed; hold to clear it), mode (full, strum, lead; hold 0.7 s in strum: the speed), hold (the chord keeps sounding until the next, the stick stays where you left it), output (emulated, FM-1 or both)."))
     }
 
     private fun Sheet.Page.faderProfilesPage() {

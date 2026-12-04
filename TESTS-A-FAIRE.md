@@ -861,3 +861,7 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 - HOLD : appuyer, relâcher : ça sonne encore ; autre bouton : remplace ; HOLD off : s arrête.
 - Maintenir 0,7 s TONALITÉ, OCTAVE, MODE (en strum) : menus.
 - Menu Interface de jeu : cocher Piano / Pads / Faders / Accords (à la prochaine ouverture).
+
+## 0.70.2 (accords)
+- SORTIE = FM-1 : jouer un accord, il doit sonner sur le FM-1 branché (canal réglé dans Réglages des accords) ; le séquenceur du FM-1 le renvoie à l émulé.
+- HOLD + joystick : relâcher le joystick le laisse en place ; HOLD off le recentre.

@@ -24,6 +24,7 @@ class ClockOut(private val ctx: Context, private val panel: PanelRemote) {
     private var device: MidiDevice? = null
     private var port: MidiInputPort? = null
     private var lastTry = 0L
+    @Volatile private var lastUser = 0L
     private val main = Handler(Looper.getMainLooper())
 
     /**
@@ -37,6 +38,28 @@ class ClockOut(private val ctx: Context, private val panel: PanelRemote) {
     private val many = mutableListOf<Pair<MidiDevice, MidiInputPort>>()
     private val manyIds = HashSet<Int>()
     private var manyAt = 0L
+
+    /** messages the user plays (the chords panel) to the plugged FM-1, sent at once; the loop below delivers them */
+    private val userQ = java.util.concurrent.ArrayBlockingQueue<ByteArray>(256)
+    fun sendNow(b: ByteArray) { userQ.offer(b) }
+
+    /** the played messages waiting: to the panel's link, else the port this opens; [first] already taken. true when any went */
+    private fun drainUser(first: ByteArray?, many: Boolean): Boolean {
+        var b = first ?: userQ.poll()
+        var any = false
+        while (b != null) {
+            any = true
+            if (many) {
+                if (panelIsTarget) panel.sendAt(b, 0L)
+                for ((_, p) in this.many) runCatching { p.send(b!!, 0, b!!.size, 0L) }
+            } else if (!panel.sendAt(b, 0L)) {
+                val p = port ?: open()
+                if (p != null && runCatching { p.send(b!!, 0, b!!.size, 0L) }.isFailure) close()
+            }
+            b = userQ.poll()
+        }
+        return any
+    }
 
     /** a byte of the leading FM-1's clock, to the others */
     fun relay(b: Byte, atNs: Long) { if (targets != null) relayQ.offer(Pair(b, atNs)) }
@@ -60,7 +83,16 @@ class ClockOut(private val ctx: Context, private val panel: PanelRemote) {
             val t = targets
             if (t != null) { stepMany(t, buf, one); continue }
             if (many.isNotEmpty()) closeMany()
-            if (!enabled) { close(); Native.extOutTake(buf); nap(50); continue }
+            drainUser(null, false)
+            if (!enabled) {
+                Native.extOutTake(buf)
+                // (idle: wait for a played message rather than sleep; the port is given back after a quiet while)
+                val u = try { userQ.poll(50, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (e: InterruptedException) { null }
+                if (u != null) lastUser = System.currentTimeMillis()
+                else if (System.currentTimeMillis() - lastUser > 3000) close()
+                drainUser(u, false)
+                continue
+            }
             val n = Native.extOutTake(buf)
             if (n == 0) { nap(3); continue }
             var k = 0
@@ -87,7 +119,7 @@ class ClockOut(private val ctx: Context, private val panel: PanelRemote) {
         if (port != null) close()
         val now = System.currentTimeMillis()
         if (now - manyAt > 1000) { manyAt = now; refreshMany(t) }
-        var busy = false
+        var busy = drainUser(null, true)
         val n = Native.extOutTake(buf)
         if (enabled) {
             var k = 0
