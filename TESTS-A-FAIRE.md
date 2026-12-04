@@ -848,3 +848,10 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 
 ## 0.69.4
 - Panneau activé, FM-1 master à 0 : le master de l émulé ne bouge pas. Tourner le MASTER jusqu à la valeur de l émulé : il reprend la main.
+
+## 0.70.0 (accords)
+- Activer Accords joystick et Accords touches (Ma session), relancer l app. Régler le canal MIDI sur celui du firmware émulé.
+- Les 7 boutons jouent C Dm Em F G Am Bdim ; tenir un bouton et pousser le joystick (ou glisser le doigt) change l accord (↑ mineur, → maj7, ↓ sus4, ← dim).
+- Mode strum : les notes s enchaînent ; lead : une note, joystick haut/bas octave.
+- Progression : le bouton attendu est cerclé, il avance quand on le joue.
+- Voir si un glissement sur un bouton change de page (il ne devrait pas).

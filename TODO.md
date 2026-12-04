@@ -1669,3 +1669,5 @@ Liste complète dans `docs/MULTI-SOURCES.md` § 2 (G1 à G8 : interrupteur étei
 - Non expliqué : le volume qui change au passage en PANEL, et le knob 4 qui change le volume du firmware après le retour. Besoin du journal (séquence ci-dessous).
 
 - 0.69.3 : faders qui ne pilotent pas les CC en mode panneau : cause encore inconnue (aucune trace dans le journal).
+
+- Idée en étude : panneau inférieur « Accords » (pads MPC). Tables de référence dans docs/ACCORDS-PADS.md.

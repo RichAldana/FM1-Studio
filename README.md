@@ -1,4 +1,4 @@
-# FM1 Mix (bêta, v0.69.4)
+# FM1 Mix (bêta, v0.70.0)
 
 **Un FM-1 dans ta poche, et tout ce qu'il faut autour pour en faire un vrai instrument de scène et de studio.**
 
@@ -182,6 +182,9 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
                                            +-> AudioTrack <- mixage <- sortie de l'émulateur
 
 ## Journal des versions
+
+## 0.70.0
+- **Panneaux d'accords (bêta)**, deux versions à comparer (Ma session › Panneaux d'accords) : *joystick* (sept boutons et un joystick à huit directions, deux doigts) et *touches* (les mêmes boutons, on glisse le doigt depuis le bouton). Sept boutons = les sept accords d'une gamme (7 gammes, 12 tonalités) ; quatre jeux de directions (par défaut, étendu, chromatique, emprunt) ; pastilles tonalité, progression (guide), octave et mode (plein, strum, lead). Les notes partent vers le firmware émulé en MIDI. Tables de référence : `docs/ACCORDS-PADS.md`.
 
 ## 0.69.4
 - Pas de saut au passage en panneau : le MASTER du FM-1 est ignoré tant que son potard n'a pas rejoint la valeur du master de l'émulé (reprise de valeur). Une fois rejoint, il le pilote normalement ; à chaque nouvelle bascule en panneau, la reprise recommence.
