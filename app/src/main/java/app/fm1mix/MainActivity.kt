@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.70.0"
+const val APP_VERSION = "0.70.1"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -40,8 +40,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var powerBtn: PowerButton
     private lateinit var keysPanel: PanelView
     private lateinit var padsView: PadsView
-    private lateinit var chordsJ: ChordsView
-    private lateinit var chordsK: ChordsView
+    private lateinit var chordsView: ChordsView
     private val chordState = ChordState()
     private lateinit var recView: RecorderView
     private lateinit var mixView: MixerView
@@ -364,15 +363,14 @@ class MainActivity : ComponentActivity() {
     private fun panelOrder() = orderOf("panelOrder", PANEL_IDS)
 
     // the bottom zone's pages: the keyboard, the pads, the mixer and EQ, the faders
-    private val BOTTOM_IDS = listOf("keys", "pads", "mix", "faders", "chordj", "chordk")
-    private fun bottomName(id: String) = when (id) { "keys" -> tr("Clavier", "Keyboard"); "pads" -> "Pads"; "mix" -> tr("Mixeur et EQ", "Mixer and EQ"); "chordj" -> tr("Accords · joystick", "Chords · stick"); "chordk" -> tr("Accords · touches", "Chords · keys"); else -> "Faders" }
+    private val BOTTOM_IDS = listOf("keys", "pads", "mix", "faders", "chords")
+    private fun bottomName(id: String) = when (id) { "keys" -> tr("Clavier", "Keyboard"); "pads" -> "Pads"; "mix" -> tr("Mixeur et EQ", "Mixer and EQ"); "chords" -> tr("Accords", "Chords"); else -> "Faders" }
     private fun bottomOrder() = orderOf("panelOrderBottom", BOTTOM_IDS)
     private fun bottomOn(id: String) = when (id) {
-        "keys" -> prefs.getInt("strip", 0) != 1
-        "pads" -> prefs.getInt("strip", 0) >= 1
+        "keys" -> prefs.getBoolean("keysOn", prefs.getInt("strip", 0) != 1)
+        "pads" -> prefs.getBoolean("padsOn", prefs.getInt("strip", 0) >= 1)
         "mix" -> true
-        "chordj" -> prefs.getBoolean("chordjOn", false)
-        "chordk" -> prefs.getBoolean("chordkOn", false)
+        "chords" -> prefs.getBoolean("chordsOn", false)
         else -> prefs.getBoolean("fadersOn", false)
     }
     private fun shownBottom() = bottomOrder().filter { bottomOn(it) }
@@ -751,7 +749,7 @@ class MainActivity : ComponentActivity() {
         val strip = prefs.getInt("strip", 0)                       // 0 piano, 1 pads, 2 both (two pages)
         val bottomAll = listOf(Triple("keys", keysPanel as View, tr("Clavier", "Keyboard")), Triple("pads", padsView as View, "Pads"),
             Triple("mix", mixView as View, tr("Mixeur et EQ", "Mixer and EQ")), Triple("faders", fadersView as View, "Faders"),
-            Triple("chordj", chordsJ as View, tr("Accords · joystick", "Chords · stick")), Triple("chordk", chordsK as View, tr("Accords · touches", "Chords · keys")))
+            Triple("chords", chordsView as View, tr("Accords", "Chords")))
         bottomViews = bottomAll.associate { it.first to it.second }
         // (in the order given in Ma session › Panneaux; "strip" and the faders' switch say which are there)
         val bottomShown = bottomAll.filter { bottomOn(it.first) }.sortedBy { bottomOrder().indexOf(it.first) }
@@ -1255,7 +1253,7 @@ class MainActivity : ComponentActivity() {
             panel.releaseAll()
             keysPanel.releaseAll()
             padsView.releaseAll()
-            chordsJ.releaseAll(); chordsK.releaseAll()
+            chordsView.releaseAll()
             for (t in 0 until FxState.TRACKS) Native.fxTouch(t, 0.5f, 0.5f, false)
             running = false
             TestLog.add("Machine éteinte")
@@ -1275,7 +1273,7 @@ class MainActivity : ComponentActivity() {
         panel.powered = running
         keysPanel.powered = running
         padsView.powered = running
-        chordsJ.powered = running; chordsK.powered = running
+        chordsView.powered = running
         powerBtn.on = on
     }
 
@@ -3749,33 +3747,25 @@ class MainActivity : ComponentActivity() {
         nav(tr("Ordre des panneaux du bas", "Order of the bottom panels"), orderSummary(true), tag = TAG_NEXT) {
             sheet?.push(tr("Panneaux du bas", "Bottom panels")) { panelOrderPage(true) } }
         nav(tr("Passer d'un panneau à l'autre", "Changing panel"), swipeSummary()) { sheet?.push(tr("Passer d'un panneau à l'autre", "Changing panel")) { swipePage() } }
-        group(tr("Disposition de l'écran", "Screen layout"))
-        for ((t, sub, k) in listOf(
-            Triple(tr("Piano", "Piano"), tr("Le clavier de 27 touches, comme aujourd'hui", "The 27-key keyboard, as now"), 0),
-            Triple(tr("Pads", "Pads"), tr("16 pads (les touches blanches) et la bande des 11 noires", "16 pads (the white keys) and the band of the 11 black keys"), 1),
-            Triple(tr("Les deux", "Both"), tr("Deux pages du bandeau : glisse pour passer de l'une à l'autre", "Two pages of the strip: swipe from one to the other"), 2)))
-            choice(t, sub, prefs.getInt("strip", 0) == k, tag = TAG_NEXT) {
-                prefs.edit().putInt("strip", k).apply(); notify(tr("Le bandeau change à la prochaine ouverture de l'app.", "The strip changes the next time the app opens."), true); sheet?.refresh() }
-        note(tr("Les pads appuient les touches du panneau, comme un doigt sur le clavier : les 16 grandes touches numérotées sont les 16 touches blanches (du fa grave au sol aigu), la bande grise du haut les 11 touches noires, avec leur note.",
-            "The pads press the panel's keys, as a finger would on the keyboard: the 16 tall numbered keys are the 16 white keys (from the low F to the high G), the grey band on top the 11 black keys, with their note."))
-        group(tr("Panneau de faders", "Faders panel"))
-        toggle(tr("Panneau de faders en bas", "Faders panel at the bottom"),
-            tr("Huit faders, une page de plus en bas (glisse vers la gauche). Maintiens un doigt 1,5 s sur un fader pour lui donner son CC ; double tap : retour à l'origine.",
-                "Eight faders, one more page at the bottom (swipe left). Hold a finger on a fader for 1.5 s to give it its CC; double tap: back to its origin."), prefs.getBoolean("fadersOn", false), tag = TAG_NEXT) {
+        group(tr("Interface de jeu", "Playing interface"))
+        note(tr("Ce qui se joue en bas de l'écran : coche ce que tu veux, chaque page se glisse de l'une à l'autre (l'ordre : « Ordre des panneaux du bas »). Le mixeur est toujours là.",
+            "What you play at the bottom of the screen: tick what you want, each page slides to the next (order: \"Order of the bottom panels\"). The mixer is always there."))
+        toggle(tr("Piano", "Piano"), tr("Le clavier de 27 touches", "The 27-key keyboard"), prefs.getBoolean("keysOn", prefs.getInt("strip", 0) != 1), tag = TAG_NEXT) {
+            prefs.edit().putBoolean("keysOn", it).apply(); notify(tr("Le bandeau change à la prochaine ouverture de l'app.", "The strip changes the next time the app opens."), true) }
+        toggle(tr("Pads", "Pads"), tr("16 pads (les touches blanches) et la bande des 11 noires", "16 pads (the white keys) and the band of the 11 black keys"), prefs.getBoolean("padsOn", prefs.getInt("strip", 0) >= 1), tag = TAG_NEXT,
+            help = tr("Les pads appuient les touches du panneau, comme un doigt sur le clavier : les 16 grandes touches numérotées sont les 16 touches blanches (du fa grave au sol aigu), la bande grise du haut les 11 touches noires, avec leur note.",
+                "The pads press the panel's keys, as a finger would on the keyboard: the 16 tall numbered keys are the 16 white keys (from the low F to the high G), the grey band on top the 11 black keys, with their note.")) {
+            prefs.edit().putBoolean("padsOn", it).apply(); notify(tr("Le bandeau change à la prochaine ouverture de l'app.", "The strip changes the next time the app opens."), true) }
+        toggle(tr("Faders", "Faders"),
+            tr("Huit faders, une page de plus en bas. Maintiens un doigt 1,5 s sur un fader pour lui donner son CC ; double tap : retour à l'origine.",
+                "Eight faders, one more page at the bottom. Hold a finger on a fader for 1.5 s to give it its CC; double tap: back to its origin."), prefs.getBoolean("fadersOn", false), tag = TAG_NEXT) {
             prefs.edit().putBoolean("fadersOn", it).apply(); notify(tr("Le panneau apparaît à la prochaine ouverture de l'app.", "The panel shows up the next time the app opens."), true) }
-        group(tr("Panneaux d'accords (bêta)", "Chords panels (beta)"))
-        toggle(tr("Accords · joystick", "Chords · stick"),
+        toggle(tr("Accords (bêta)", "Chords (beta)"),
             tr("Sept boutons d'accords et un joystick à huit directions : un doigt tient le bouton, l'autre pousse le joystick.", "Seven chord buttons and an eight-way stick: one finger holds the button, the other pushes the stick."),
-            prefs.getBoolean("chordjOn", false), tag = TAG_NEXT,
-            help = tr("Les sept boutons sont les sept accords d'une gamme (tonalité au choix) : tout s'accorde. Le joystick change l'accord tenu : sept, mineur, sus, neuvième… selon le jeu de directions choisi dans « Réglages des accords ». Les notes partent vers le firmware émulé en MIDI, sur le canal réglé.",
-                "The seven buttons are the seven chords of a scale (any key): they all fit together. The stick changes the chord you hold: seventh, minor, sus, ninth… by the set of directions chosen in \"Chord settings\". The notes go to the emulated firmware as MIDI, on the channel set.")) {
-            prefs.edit().putBoolean("chordjOn", it).apply(); notify(tr("Le panneau apparaît à la prochaine ouverture de l'app.", "The panel shows up the next time the app opens."), true) }
-        toggle(tr("Accords · touches", "Chords · keys"),
-            tr("Les mêmes boutons, sans joystick : glisse le doigt depuis le point touché, dans l'une des huit directions.", "The same buttons, without the stick: slide the finger from where it touched, in one of eight directions."),
-            prefs.getBoolean("chordkOn", false), tag = TAG_NEXT,
-            help = tr("Même idée, une seule main : pose le doigt sur un bouton, puis glisse-le vers le haut, le bas, la gauche, la droite ou en diagonale (au moins 22 dp) pour changer l'accord ; reviens au point de départ pour retrouver l'accord simple.",
-                "Same idea, one hand: put a finger on a button, then slide it up, down, left, right or diagonally (at least 22 dp) to change the chord; come back to the start for the plain chord.")) {
-            prefs.edit().putBoolean("chordkOn", it).apply(); notify(tr("Le panneau apparaît à la prochaine ouverture de l'app.", "The panel shows up the next time the app opens."), true) }
+            prefs.getBoolean("chordsOn", false), tag = TAG_NEXT,
+            help = tr("Les sept boutons sont les sept accords d'une gamme (tonalité au choix) : tout s'accorde. Le joystick change l'accord tenu : sept, mineur, sus, neuvième… selon le jeu de directions choisi dans « Réglages des accords ». Glisse le doigt d'un bouton à l'autre pour enchaîner. Les notes partent vers le firmware émulé en MIDI, sur le canal réglé.",
+                "The seven buttons are the seven chords of a scale (any key): they all fit together. The stick changes the chord you hold: seventh, minor, sus, ninth… by the set of directions chosen in \"Chord settings\". Slide a finger from one button to the next to chain. The notes go to the emulated firmware as MIDI, on the channel set.")) {
+            prefs.edit().putBoolean("chordsOn", it).apply(); notify(tr("Le panneau apparaît à la prochaine ouverture de l'app.", "The panel shows up the next time the app opens."), true) }
         nav(tr("Réglages des accords", "Chord settings"), tr("jeu de directions, canal, strum, vélocité", "set of directions, channel, strum, velocity")) {
             sheet?.push(tr("Réglages des accords", "Chord settings")) { chordsPage() } }
         note(tr("Une fonction retirée n'est plus faite par le moteur (pas de charge) et sa page disparaît à la prochaine ouverture de l'app ; ce que tu avais réglé revient quand tu la remets. Les poids viennent d'un banc de mesure sur ordinateur (deux cœurs) : ils servent à comparer les fonctions entre elles. Sur ton téléphone, « Mesurer » les met à l'échelle.",
@@ -5007,13 +4997,14 @@ class MainActivity : ComponentActivity() {
         chordState.strumMs = prefs.getInt("chordStrum", 80)
         chordState.channel = prefs.getInt("chordChan", 0).coerceIn(0, 15)
         chordState.vel = prefs.getInt("chordVel", 100).coerceIn(1, 127)
-        fun make(joy: Boolean) = ChordsView(this, joy, chordState).apply {
+        chordsView = ChordsView(this, chordState).apply {
             send = { b -> if (running) Native.midiIn(b, b.size) }
-            onChange = { saveChords(); chordsJ.invalidate(); chordsK.invalidate() }
-            onPickScale = { pickChordScale() }
+            onChange = { saveChords(); invalidate() }
             onPickProg = { pickChordProg() }
+            onPickKey = { pickChordKey() }
+            onPickOct = { pickChordOct() }
+            onPickStrum = { pickChordStrum() }
         }
-        chordsJ = make(true); chordsK = make(false)
     }
 
     private fun saveChords() {
@@ -5021,10 +5012,39 @@ class MainActivity : ComponentActivity() {
             .putInt("chordMode", chordState.mode).putInt("chordProg", chordState.prog).apply()
     }
 
-    private fun pickChordScale() {
-        val names = Chords.SCALES.map { if (Lang.fr) it.fr else it.en }.toTypedArray()
-        AlertDialog.Builder(this).setTitle(tr("Gamme des sept boutons", "Scale of the seven buttons"))
-            .setSingleChoiceItems(names, chordState.scale) { dlg, i -> chordState.scale = i; chordState.step = 0; saveChords(); chordsJ.invalidate(); chordsK.invalidate(); dlg.dismiss() }
+    private fun pickChordKey() {
+        val ctx = this
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
+        val dlg = AlertDialog.Builder(ctx).setTitle(tr("Tonalité et gamme", "Key and scale")).setView(col).setNegativeButton(tr("Fermer", "Close"), null).create()
+        val sp = android.widget.Spinner(ctx)
+        sp.adapter = android.widget.ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, Chords.SCALES.map { if (Lang.fr) it.fr else it.en })
+        sp.setSelection(chordState.scale)
+        sp.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, i: Int, id: Long) { if (i != chordState.scale) { chordState.scale = i; chordState.step = 0; saveChords(); chordsView.invalidate() } }
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
+        col.addView(sp)
+        val lv = android.widget.ListView(ctx)
+        lv.choiceMode = android.widget.ListView.CHOICE_MODE_SINGLE
+        lv.adapter = android.widget.ArrayAdapter(ctx, android.R.layout.simple_list_item_single_choice, (0..11).map { Chords.noteName(it) })
+        lv.setItemChecked(chordState.key, true)
+        lv.setOnItemClickListener { _, _, i, _ -> chordState.key = i; saveChords(); chordsView.invalidate(); dlg.dismiss() }
+        col.addView(lv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)))
+        dlg.show()
+    }
+
+    private fun pickChordOct() {
+        val names = (-2..2).map { (if (it > 0) "+" else "") + it }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(tr("Octave des accords", "Chords' octave"))
+            .setSingleChoiceItems(names, chordState.oct + 2) { dlg, i -> chordState.oct = i - 2; saveChords(); chordsView.invalidate(); dlg.dismiss() }
+            .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+    }
+
+    private fun pickChordStrum() {
+        val ms = intArrayOf(200, 80, 40)
+        val names = arrayOf(tr("Lent · 200 ms entre deux notes", "Slow · 200 ms between notes"), tr("Moyen · 80 ms", "Medium · 80 ms"), tr("Rapide · 40 ms", "Fast · 40 ms"))
+        AlertDialog.Builder(this).setTitle(tr("Vitesse du strum", "Strum speed"))
+            .setSingleChoiceItems(names, ms.indexOf(chordState.strumMs).coerceAtLeast(1)) { dlg, i -> chordState.strumMs = ms[i]; prefs.edit().putInt("chordStrum", ms[i]).apply(); dlg.dismiss() }
             .setNegativeButton(tr("Annuler", "Cancel"), null).show()
     }
 
@@ -5034,7 +5054,7 @@ class MainActivity : ComponentActivity() {
             .setSingleChoiceItems(names, chordState.prog + 1) { dlg, i ->
                 chordState.prog = i - 1; chordState.step = 0
                 if (i > 0) chordState.scale = Chords.PROGS[i - 1].scale
-                saveChords(); chordsJ.invalidate(); chordsK.invalidate(); dlg.dismiss() }
+                saveChords(); chordsView.invalidate(); dlg.dismiss() }
             .setNegativeButton(tr("Annuler", "Cancel"), null).show()
     }
 
@@ -5054,8 +5074,8 @@ class MainActivity : ComponentActivity() {
         group(tr("Strum", "Strum"))
         for ((ms, t) in listOf(200 to tr("Lent · 200 ms entre deux notes", "Slow · 200 ms between notes"), 80 to tr("Moyen · 80 ms", "Medium · 80 ms"), 40 to tr("Rapide · 40 ms", "Fast · 40 ms")))
             choice(t, null, chordState.strumMs == ms) { chordState.strumMs = ms; prefs.edit().putInt("chordStrum", ms).apply(); sheet?.refresh() }
-        note(tr("Les trois pastilles du panneau : tonalité (touche un côté : un demi-ton ; maintiens : la gamme), progression (un guide : le prochain bouton attendu est cerclé ; maintiens pour l'enlever), octave (touche un côté), mode (plein, strum, lead).",
-            "The panel's chips: key (tap a side: a semitone; hold: the scale), progression (a guide: the next button expected is ringed; hold to clear it), octave (tap a side), mode (full, strum, lead)."))
+        note(tr("Les pastilles du panneau : tonalité et octave (touche un côté : un cran ; maintiens 0,7 s : le menu), progression (un guide : le prochain bouton attendu est cerclé ; maintiens pour l'enlever), mode (plein, strum, lead ; maintiens 0,7 s en strum : la vitesse), hold (l'accord continue de sonner jusqu'au suivant).",
+            "The panel's chips: key and octave (tap a side: one step; hold 0.7 s: the menu), progression (a guide: the next button expected is ringed; hold to clear it), mode (full, strum, lead; hold 0.7 s in strum: the speed), hold (the chord keeps sounding until the next)."))
     }
 
     private fun Sheet.Page.faderProfilesPage() {

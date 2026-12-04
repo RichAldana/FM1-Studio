@@ -1,4 +1,4 @@
-# FM1 Mix (bêta, v0.70.0)
+# FM1 Mix (bêta, v0.70.1)
 
 **Un FM-1 dans ta poche, et tout ce qu'il faut autour pour en faire un vrai instrument de scène et de studio.**
 
@@ -182,6 +182,10 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
                                            +-> AudioTrack <- mixage <- sortie de l'émulateur
 
 ## Journal des versions
+
+## 0.70.1
+- Accords : on garde le **joystick** (la version « touches » est retirée). On peut **glisser le doigt d'un bouton d'accord à l'autre**. Pastille **HOLD** (l'accord continue jusqu'au suivant ; le joystick le module encore). Tonalité et octave : un côté = un cran, **maintien 0,7 s = le menu** ; en strum, maintien 0,7 s sur MODE = la vitesse. Progressions **par style** (techno, house, deep house, UK garage, nu disco, drum'n'bass, jungle, trance, ambient, drone, lo-fi…) avec la direction du joystick suggérée. Polices réduites, boutons dans le style des pads.
+- « Disposition de l'écran » devient **« Interface de jeu »** : Piano, Pads, Faders et Accords se cochent chacun.
 
 ## 0.70.0
 - **Panneaux d'accords (bêta)**, deux versions à comparer (Ma session › Panneaux d'accords) : *joystick* (sept boutons et un joystick à huit directions, deux doigts) et *touches* (les mêmes boutons, on glisse le doigt depuis le bouton). Sept boutons = les sept accords d'une gamme (7 gammes, 12 tonalités) ; quatre jeux de directions (par défaut, étendu, chromatique, emprunt) ; pastilles tonalité, progression (guide), octave et mode (plein, strum, lead). Les notes partent vers le firmware émulé en MIDI. Tables de référence : `docs/ACCORDS-PADS.md`.

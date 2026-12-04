@@ -37,7 +37,8 @@ fun main() {
     st.mode = 0
     for (s in 0..3) { st.joySet = s; for (d in 0..6) for (dir in 0..7) { val b = Chords.build(st, d, dir); check(b.notes.isNotEmpty() && b.notes.all { it in 0..127 }, "range $s $d $dir") } }
     // progression guide
-    st.prog = 0; st.step = 0
+    st.prog = Chords.PROGS.indexOfFirst { it.en.startsWith("Pop") }; st.step = 0; st.scale = 0
     check(Chords.expected(st) == 0 && Chords.stepsOf(st, 4) == listOf(2), "guide")
+    check(Chords.PROGS.all { p -> p.degrees.all { it in 1..7 } && (p.dirs.isEmpty() || p.dirs.size == p.degrees.size) }, "progs")
     println("OK")
 }

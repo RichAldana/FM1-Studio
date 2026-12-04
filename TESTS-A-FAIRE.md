@@ -855,3 +855,9 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 - Mode strum : les notes s enchaînent ; lead : une note, joystick haut/bas octave.
 - Progression : le bouton attendu est cerclé, il avance quand on le joue.
 - Voir si un glissement sur un bouton change de page (il ne devrait pas).
+
+## 0.70.1 (accords)
+- Glisser d un bouton à l autre : le premier s arrête, le second joue.
+- HOLD : appuyer, relâcher : ça sonne encore ; autre bouton : remplace ; HOLD off : s arrête.
+- Maintenir 0,7 s TONALITÉ, OCTAVE, MODE (en strum) : menus.
+- Menu Interface de jeu : cocher Piano / Pads / Faders / Accords (à la prochaine ouverture).

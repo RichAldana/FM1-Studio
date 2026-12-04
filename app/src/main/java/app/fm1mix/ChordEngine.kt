@@ -21,11 +21,13 @@ class ChordState {
     var strumMs = 80       // 40, 80 or 200 ms between two notes of a strum
     var channel = 0        // MIDI channel 0..15 (the firmware's)
     var vel = 100
+    var hold = false       // the chord keeps sounding after the finger leaves, until the next one
 }
 
 object Chords {
     class Scale(val fr: String, val en: String, val steps: IntArray)
-    class Prog(val fr: String, val en: String, val degrees: IntArray, val scale: Int)
+    /** [dirs]: the direction (default set) that gives each step its colour (7th, dominant 7th…), -1 for none; may be empty */
+    class Prog(val fr: String, val en: String, val degrees: IntArray, val scale: Int, val dirs: IntArray = IntArray(0))
     class Built(val notes: IntArray, val name: String)
 
     // only the seven modes of the major scale: every triad is major, minor or diminished
@@ -39,22 +41,44 @@ object Chords {
         Scale("Locrien", "Locrian", intArrayOf(0, 1, 3, 5, 6, 8, 10)),
     )
 
-    /** the progressions shown as a guide on the seven buttons (degrees 1..7 of the scale) */
+    /** the progressions shown as a guide on the seven buttons (degrees 1..7 of the scale). Common patterns of each style,
+     *  not rules; the little arrow says which direction of the stick gives the colour (E = 7th, NE = dominant 7th). */
     val PROGS = listOf(
+        Prog("Techno  i VII", "Techno  i VII", intArrayOf(1, 7), 1),
+        Prog("Techno sombre  i II", "Dark techno  i II", intArrayOf(1, 2), 3),
+        Prog("Minimal  i iv", "Minimal  i iv", intArrayOf(1, 4), 1),
+        Prog("Acid  i", "Acid  i", intArrayOf(1), 1),
+        Prog("House  i VI III VII", "House  i VI III VII", intArrayOf(1, 6, 3, 7), 1),
+        Prog("Deep house  ii7 V7 Imaj7 vi7", "Deep house  ii7 V7 Imaj7 vi7", intArrayOf(2, 5, 1, 6), 0, intArrayOf(4, 2, 4, 4)),
+        Prog("Deep house mineur  i7 iv7 VII III", "Minor deep house  i7 iv7 VII III", intArrayOf(1, 4, 7, 3), 1, intArrayOf(4, 4, -1, -1)),
+        Prog("UK garage  ii7 V7 Imaj7 IVmaj7", "UK garage  ii7 V7 Imaj7 IVmaj7", intArrayOf(2, 5, 1, 4), 0, intArrayOf(4, 2, 4, 4)),
+        Prog("Nu disco  IVmaj7 V7 iii7 vi7", "Nu disco  IVmaj7 V7 iii7 vi7", intArrayOf(4, 5, 3, 6), 0, intArrayOf(4, 2, 4, 4)),
+        Prog("Drum'n'bass  i VI III VII", "Drum'n'bass  i VI III VII", intArrayOf(1, 6, 3, 7), 1),
+        Prog("Liquid  IVmaj7 iii7 vi7 ii7", "Liquid  IVmaj7 iii7 vi7 ii7", intArrayOf(4, 3, 6, 2), 0, intArrayOf(4, 4, 4, 4)),
+        Prog("Neurofunk  i II", "Neurofunk  i II", intArrayOf(1, 2), 3),
+        Prog("Jungle  i VII VI VII", "Jungle  i VII VI VII", intArrayOf(1, 7, 6, 7), 1),
+        Prog("Trance  i VI iv v", "Trance  i VI iv v", intArrayOf(1, 6, 4, 5), 1),
+        Prog("Dubstep  i VI VII i", "Dubstep  i VI VII i", intArrayOf(1, 6, 7, 1), 1),
+        Prog("Synthwave  vi IV I V", "Synthwave  vi IV I V", intArrayOf(6, 4, 1, 5), 0),
+        Prog("Eurodance  i VII VI V", "Eurodance  i VII VI V", intArrayOf(1, 7, 6, 5), 1),
+        Prog("Lo-fi  iii7 vi7 ii7 V7", "Lo-fi  iii7 vi7 ii7 V7", intArrayOf(3, 6, 2, 5), 0, intArrayOf(4, 4, 4, 2)),
+        Prog("Downtempo  Imaj7 vi7 ii7 V7", "Downtempo  Imaj7 vi7 ii7 V7", intArrayOf(1, 6, 2, 5), 0, intArrayOf(4, 4, 4, 2)),
+        Prog("Ambient  Imaj7 IVmaj7", "Ambient  Imaj7 IVmaj7", intArrayOf(1, 4), 0, intArrayOf(4, 4)),
+        Prog("Ambient  Imaj7 iii7 vi7 IVmaj7", "Ambient  Imaj7 iii7 vi7 IVmaj7", intArrayOf(1, 3, 6, 4), 0, intArrayOf(4, 4, 4, 4)),
+        Prog("Drone  I", "Drone  I", intArrayOf(1), 0),
+        Prog("Drone mineur  i", "Minor drone  i", intArrayOf(1), 1),
         Prog("Pop  I V vi IV", "Pop  I V vi IV", intArrayOf(1, 5, 6, 4), 0),
-        Prog("Axis  vi IV I V", "Axis  vi IV I V", intArrayOf(6, 4, 1, 5), 0),
-        Prog("Années 50  I vi IV V", "50s  I vi IV V", intArrayOf(1, 6, 4, 5), 0),
-        Prog("Folk  I IV V I", "Folk  I IV V I", intArrayOf(1, 4, 5, 1), 0),
-        Prog("Jazz  ii V I", "Jazz  ii V I", intArrayOf(2, 5, 1), 0),
-        Prog("Retournement  I vi ii V", "Turnaround  I vi ii V", intArrayOf(1, 6, 2, 5), 0),
+        Prog("Jazz  ii V I", "Jazz  ii V I", intArrayOf(2, 5, 1), 0, intArrayOf(4, 2, 4)),
         Prog("Canon  I V vi iii IV I IV V", "Canon  I V vi iii IV I IV V", intArrayOf(1, 5, 6, 3, 4, 1, 4, 5), 0),
-        Prog("Royal road  IV V iii vi", "Royal road  IV V iii vi", intArrayOf(4, 5, 3, 6), 0),
         Prog("Andalouse  i VII VI V", "Andalusian  i VII VI V", intArrayOf(1, 7, 6, 5), 1),
-        Prog("Éolienne  i VI III VII", "Aeolian  i VI III VII", intArrayOf(1, 6, 3, 7), 1),
-        Prog("Épique  i VI VII i", "Epic  i VI VII i", intArrayOf(1, 6, 7, 1), 1),
-        Prog("Mineur  i iv v i", "Minor  i iv v i", intArrayOf(1, 4, 5, 1), 1),
-        Prog("Dorien  i IV", "Dorian  i IV", intArrayOf(1, 4), 2),
     )
+
+    /** the stick direction the progression suggests at the current step, or -1 */
+    fun hint(st: ChordState): Int {
+        if (st.prog !in PROGS.indices || st.joySet != 0) return -1
+        val p = PROGS[st.prog]
+        return if (p.dirs.isEmpty()) -1 else p.dirs[st.step % p.degrees.size]
+    }
 
     /** the joystick's four sets of eight directions */
     val SETS = listOf(tr2("Par défaut", "Default"), tr2("Étendu", "Extended"), tr2("Chromatique", "Chromatic"), tr2("Emprunt", "Borrow"))
