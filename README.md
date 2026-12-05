@@ -1,4 +1,4 @@
-# FM1 Mix (bêta, v0.70.2)
+# FM1 Mix (bêta, v0.70.6)
 
 **Un FM-1 dans ta poche, et tout ce qu'il faut autour pour en faire un vrai instrument de scène et de studio.**
 
@@ -182,6 +182,20 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
                                            +-> AudioTrack <- mixage <- sortie de l'émulateur
 
 ## Journal des versions
+
+## 0.70.6
+- **Effets** : la limite de 3 effets devient un réglage (Ma session › Effets : 3 / 5 / sans limite, par défaut sans limite). Le filet de sécurité reste actif et peut être désactivé.
+- **CC reçus hors panneau** : deux choix seulement, tout laisser passer ou retenir les CC.
+- `docs/RECHERCHES-0.70.md` : simulation du mix séparé (gain étroit, pas de profil Studio pour l'instant), LFO sur les paramètres de l'appli, Bluetooth du FM-1.
+
+## 0.70.5
+- **Delay ping-pong** : remplacé par un delay propre à l'app (retemporisation par fondu, plus de salves de craquements). **CC reçus** : trois choix (laisser passer, retenir le volume, retenir tous les CC). Recherches : `docs/RECHERCHES-0.70.md` (Bluetooth FM-1, audit du son, rack d'effets, LFO, tempo des effets).
+
+## 0.70.4
+- Accords : la pastille Progression laisse place à **GAMME**, qui change les sept accords de base : les 7 modes, mineure harmonique et mélodique, phrygien dominant, et trois ensembles d'accords (mineur avec V majeur, majeur emprunté « rock », médiantes « cinéma »). Un accord augmenté est possible dans certaines gammes.
+
+## 0.70.3
+- Accords : maintenir 0,7 s la pastille SORTIE ouvre le choix du canal MIDI (affiché dans la pastille, « c1 »).
 
 ## 0.70.2
 - Accords : pastille **SORTIE** (émulé, FM-1, les deux) : les accords peuvent partir vers le FM-1 branché (MIDI USB), dont le séquenceur les enregistre et les renvoie à l'émulé. **HOLD** garde aussi le joystick là où tu l'as laissé.

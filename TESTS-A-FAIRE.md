@@ -865,3 +865,14 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 ## 0.70.2 (accords)
 - SORTIE = FM-1 : jouer un accord, il doit sonner sur le FM-1 branché (canal réglé dans Réglages des accords) ; le séquenceur du FM-1 le renvoie à l émulé.
 - HOLD + joystick : relâcher le joystick le laisse en place ; HOLD off le recentre.
+
+## 0.70.4 (accords)
+- Pastille GAMME : choisir chaque gamme, jouer les 7 boutons, vérifier que ça sonne (harmonique : Am Bdim Caug Dm E F G#dim en la).
+
+## 0.70.5
+- Delay ping-pong : le tester sur un son tenu, en changeant le temps au pad (plus de craquements) ; écouter le caractère (retour plus sombre).
+- MIDI reçu : choisir Retenir tous les CC, tourner les potards du FM-1 : l émulé ne bouge pas, les notes passent.
+
+## 0.70.6
+- Ma session › Effets : choisir 7, lancer 4 effets ou plus, vérifier qu'ils jouent ; le filet coupe le dernier si le son sature.
+- MIDI reçu : « Retenir les CC » : tourner un potard du FM-1 hors panneau, l'émulé ne bouge pas ; en mode panneau il suit.

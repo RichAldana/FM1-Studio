@@ -26,20 +26,35 @@ class ChordState {
 }
 
 object Chords {
-    class Scale(val fr: String, val en: String, val steps: IntArray)
+    /**
+     * A set of seven chords. [steps] are the roots' semitones above the key. Without [quals] it is a scale (the chords
+     * are built by stacking thirds on its degrees); with them it is a chord set, each root with its quality
+     * (0 major, 1 minor, 2 diminished, 3 augmented) and its name in [labels].
+     */
+    class Scale(val fr: String, val en: String, val short: String, val hintFr: String, val hintEn: String, val steps: IntArray,
+                val quals: IntArray? = null, val labels: Array<String>? = null)
     /** [dirs]: the direction (default set) that gives each step its colour (7th, dominant 7th…), -1 for none; may be empty */
     class Prog(val fr: String, val en: String, val degrees: IntArray, val scale: Int, val dirs: IntArray = IntArray(0))
     class Built(val notes: IntArray, val name: String)
 
-    // only the seven modes of the major scale: every triad is major, minor or diminished
+    // the seven modes of the major scale, then the minor scales with an augmented chord, then three chord sets
     val SCALES = listOf(
-        Scale("Majeure", "Major", intArrayOf(0, 2, 4, 5, 7, 9, 11)),
-        Scale("Mineure naturelle", "Natural minor", intArrayOf(0, 2, 3, 5, 7, 8, 10)),
-        Scale("Dorien", "Dorian", intArrayOf(0, 2, 3, 5, 7, 9, 10)),
-        Scale("Phrygien", "Phrygian", intArrayOf(0, 1, 3, 5, 7, 8, 10)),
-        Scale("Lydien", "Lydian", intArrayOf(0, 2, 4, 6, 7, 9, 11)),
-        Scale("Mixolydien", "Mixolydian", intArrayOf(0, 2, 4, 5, 7, 9, 10)),
-        Scale("Locrien", "Locrian", intArrayOf(0, 1, 3, 5, 6, 8, 10)),
+        Scale("Majeure", "Major", "maj", "la gamme de base : tout s'accorde", "the base scale: everything fits", intArrayOf(0, 2, 4, 5, 7, 9, 11)),
+        Scale("Mineure naturelle", "Natural minor", "min", "sombre, pour la plupart des morceaux mineurs", "dark, for most minor tracks", intArrayOf(0, 2, 3, 5, 7, 8, 10)),
+        Scale("Dorien", "Dorian", "dor", "mineur lumineux (funk, house, deep)", "bright minor (funk, house, deep)", intArrayOf(0, 2, 3, 5, 7, 9, 10)),
+        Scale("Phrygien", "Phrygian", "phr", "mineur tendu, demi-ton au-dessus (techno sombre, métal)", "tense minor, a semitone above (dark techno, metal)", intArrayOf(0, 1, 3, 5, 7, 8, 10)),
+        Scale("Lydien", "Lydian", "lyd", "majeur rêveur (ambient, cinéma)", "dreamy major (ambient, film)", intArrayOf(0, 2, 4, 6, 7, 9, 11)),
+        Scale("Mixolydien", "Mixolydian", "mix", "majeur « rock/funk » à 7e mineure", "rock/funk major with a flat 7th", intArrayOf(0, 2, 4, 5, 7, 9, 10)),
+        Scale("Locrien", "Locrian", "loc", "instable, accord de départ diminué", "unstable, the first chord is diminished", intArrayOf(0, 1, 3, 5, 6, 8, 10)),
+        Scale("Mineure harmonique", "Harmonic minor", "har", "mineur avec V majeur (cadence forte) et un accord augmenté", "minor with a major V (strong cadence) and an augmented chord", intArrayOf(0, 2, 3, 5, 7, 8, 11)),
+        Scale("Mineure mélodique", "Melodic minor", "mél", "mineur jazz : IV et V majeurs, deux accords augmentés/diminués", "jazz minor: major IV and V, augmented and diminished chords", intArrayOf(0, 2, 3, 5, 7, 9, 11)),
+        Scale("Phrygien dominant", "Phrygian dominant", "p.d.", "couleur flamenco / orientale : I et bII majeurs", "flamenco / eastern colour: major I and bII", intArrayOf(0, 1, 4, 5, 7, 8, 10)),
+        Scale("Mineur avec V majeur", "Minor with major V", "m+V", "mineur naturel, mais V majeur : la tension qui résout", "natural minor with a major V: the tension that resolves",
+            intArrayOf(0, 2, 3, 5, 7, 8, 10), intArrayOf(1, 2, 0, 1, 0, 0, 0), arrayOf("i", "ii°", "bIII", "iv", "V", "bVI", "bVII")),
+        Scale("Majeur emprunté (rock)", "Borrowed major (rock)", "rock", "I, IV, V plus les accords bIII, bVI, bVII empruntés au mineur", "I, IV, V plus bIII, bVI, bVII borrowed from the minor",
+            intArrayOf(0, 2, 3, 5, 7, 8, 10), intArrayOf(0, 1, 0, 0, 0, 0, 0), arrayOf("I", "ii", "bIII", "IV", "V", "bVI", "bVII")),
+        Scale("Médiantes (cinéma)", "Mediants (film)", "ciné", "accords majeurs à une tierce d'écart : grand écran, trance épique", "major chords a third apart: big screen, epic trance",
+            intArrayOf(0, 3, 8, 4, 9, 5, 10), intArrayOf(0, 0, 0, 0, 0, 1, 0), arrayOf("I", "bIII", "bVI", "III", "VI", "iv", "bVII")),
     )
 
     /** the progressions shown as a guide on the seven buttons (degrees 1..7 of the scale). Common patterns of each style,
@@ -101,34 +116,32 @@ object Chords {
 
     /** Roman-numeral label of a degree (0..6) in a scale */
     fun roman(scale: Int, degree: Int): String {
-        val s = SCALES[scale].steps
-        val third = (s[(degree + 2) % 7] - s[degree] + 12) % 12
-        val fifth = (s[(degree + 4) % 7] - s[degree] + 12) % 12
+        val sc = SCALES[scale]
+        sc.labels?.let { return it[degree] }
         val r = arrayOf("I", "II", "III", "IV", "V", "VI", "VII")[degree]
-        return when {
-            third == 3 && fifth == 6 -> r.lowercase() + "°"
-            third == 3 -> r.lowercase()
-            else -> r
-        }
+        return when (quality(scale, degree)) { 2 -> r.lowercase() + "°"; 1 -> r.lowercase(); 3 -> "$r+"; else -> r }
     }
 
-    /** the triad's quality at a degree: 0 major, 1 minor, 2 diminished */
+    /** the triad's quality at a degree: 0 major, 1 minor, 2 diminished, 3 augmented */
     fun quality(scale: Int, degree: Int): Int {
-        val s = SCALES[scale].steps
+        val sc = SCALES[scale]
+        sc.quals?.let { return it[degree] }
+        val s = sc.steps
         val third = (s[(degree + 2) % 7] - s[degree] + 12) % 12
         val fifth = (s[(degree + 4) % 7] - s[degree] + 12) % 12
-        return if (third == 3 && fifth == 6) 2 else if (third == 3) 1 else 0
+        return if (third == 3 && fifth == 6) 2 else if (third == 3) 1 else if (fifth == 8) 3 else 0
     }
 
     private class Mod(val shift: Int, val suffix: String, val iv: IntArray)
     private fun m(shift: Int, suffix: String, vararg iv: Int) = Mod(shift, suffix, iv)
 
-    private val BASE = arrayOf(intArrayOf(0, 4, 7), intArrayOf(0, 3, 7), intArrayOf(0, 3, 6))
-    private val BASE_SUFFIX = arrayOf("", "m", "dim")
+    private val BASE = arrayOf(intArrayOf(0, 4, 7), intArrayOf(0, 3, 7), intArrayOf(0, 3, 6), intArrayOf(0, 4, 8))
+    private val BASE_SUFFIX = arrayOf("", "m", "dim", "aug")
 
     /** what direction [dir] of set [set] does to a chord of quality [q] (0 major, 1 minor, 2 diminished) */
-    private fun modifier(set: Int, dir: Int, q: Int): Mod {
-        val b = BASE[q]; val bs = BASE_SUFFIX[q]
+    private fun modifier(set: Int, dir: Int, q0: Int): Mod {
+        val b = BASE[q0]; val bs = BASE_SUFFIX[q0]
+        val q = if (q0 == 3) 0 else q0        // an augmented chord is changed like a major one
         return when (set) {
             0 -> when (dir) {
                 NW -> when (q) { 0 -> m(0, "aug", 0, 4, 8); 1 -> m(0, "m(#5)", 0, 3, 8); else -> m(0, "m", 0, 3, 7) }

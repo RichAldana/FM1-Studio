@@ -1201,6 +1201,47 @@ mod tests {
         set_return_mode(0);
     }
 
+    /// The ping-pong delay, alone through its C interface, on a steady tone: no click (a click is a jump far above what the
+    /// tone itself does between two samples), with the time held, changed in one step, and slid.
+    #[test]
+    fn the_ping_pong_delay_does_not_click() {
+        let id = CString::new("surge.delay").unwrap();
+        let tone = |n: usize| 0.02 * (2.0 * std::f32::consts::PI * 220.0 * n as f32 / SR).sin();
+        let run = |time_of: &dyn Fn(usize) -> f32, fb: f32, width: f32| -> f32 {
+            unsafe {
+                let f = fx_new(id.as_ptr());
+                assert!(!f.is_null());
+                fx_prepare(f, SR as f64, 64);
+                fx_set_param(f, 1, fb);
+                fx_set_param(f, 2, width);
+                let (mut worst, mut p1, mut p2) = (0f32, 0f32, 0f32);
+                let mut n = 0usize;
+                for blk in 0..(SR as usize * 4 / 64) {
+                    fx_set_param(f, 0, time_of(blk));
+                    let il: Vec<f32> = (0..64).map(|k| tone(n + k)).collect();
+                    let (mut ol, mut or) = (vec![0f32; 64], vec![0f32; 64]);
+                    fx_process(f, il.as_ptr(), il.as_ptr(), ol.as_mut_ptr(), or.as_mut_ptr(), 64, 120.0, 0.0, 1);
+                    for k in 0..64 {
+                        let v = ol[k];
+                        if n + k > SR as usize { worst = worst.max((v - 2.0 * p1 + p2).abs()); }
+                        p2 = p1; p1 = v;
+                    }
+                    n += 64;
+                }
+                fx_free(f);
+                worst
+            }
+        };
+        let bound = 0.02 * (2.0 * std::f32::consts::PI * 220.0 / SR).powi(2);
+        let held = run(&|_| 0.375, 0.9, 12.0);
+        let stepped = run(&|b| if (b / 200) % 2 == 0 { 0.125 } else { 1.0 }, 0.9, 12.0);
+        let slid = run(&|b| 0.2 + 0.4 * ((b as f32 * 0.02).sin() * 0.5 + 0.5), 0.9, 12.0);
+        eprintln!("ping-pong: the tone's own second difference {bound:.5}; held {held:.5}, stepped {stepped:.5}, slid {slid:.5}");
+        // the echoes pile up in resonance (up to 1/(1-0.9) = 10 times, so 100 in this measure) and a retime every 0.3 s
+        // with this feedback crosses them: a click is orders of magnitude above (the previous delay, Surge's, did)
+        assert!(held < bound * 150.0 && stepped < bound * 150.0 && slid < bound * 150.0);
+    }
+
     #[test]
     fn the_bench_times_every_effect() {
         let r = bench(PROFILES, 0.3).expect("bench");

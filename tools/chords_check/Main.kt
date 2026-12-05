@@ -27,6 +27,20 @@ fun main() {
     st.oct = 0; st.scale = 1; st.key = 9                        // A minor
     check((0..6).map { nm(it, -1) } == listOf("Am", "Bdim", "C", "Dm", "Em", "F", "G"), "A minor ${(0..6).map { nm(it, -1) }}")
     check(Chords.roman(1, 0) == "i" && Chords.roman(1, 1) == "ii°" && Chords.roman(1, 2) == "III", "roman minor")
+    // harmonic minor in A: Am Bdim Caug Dm E F G#dim ; phrygian dominant in C ; the chord sets
+    st.scale = 7; st.key = 9
+    check((0..6).map { nm(it, -1) } == listOf("Am", "Bdim", "Caug", "Dm", "E", "F", "Abdim"), "harmonic ${(0..6).map { nm(it, -1) }}")
+    check(nm(2, Chords.N) == "Cm" && nm(2, Chords.NE) == "C7", "aug changed like a major")
+    st.scale = 9; st.key = 0
+    check((0..6).map { nm(it, -1) } == listOf("C", "Db", "Edim", "Fm", "Gdim", "Abaug", "Bbm"), "phrygian dominant ${(0..6).map { nm(it, -1) }}")
+    st.scale = 10; st.key = 9
+    check((0..6).map { nm(it, -1) } == listOf("Am", "Bdim", "C", "Dm", "E", "F", "G"), "minor with major V ${(0..6).map { nm(it, -1) }}")
+    st.scale = 11; st.key = 0
+    check((0..6).map { nm(it, -1) } == listOf("C", "Dm", "Eb", "F", "G", "Ab", "Bb"), "borrowed ${(0..6).map { nm(it, -1) }}")
+    st.scale = 12
+    check((0..6).map { nm(it, -1) } == listOf("C", "Eb", "Ab", "E", "A", "Fm", "Bb"), "mediants ${(0..6).map { nm(it, -1) }}")
+    check(Chords.roman(8, 2) == "III+" && Chords.roman(12, 1) == "bIII", "roman")
+    st.scale = 0
     // lead mode: one note
     st.scale = 0; st.key = 0; st.mode = 2
     check(Chords.build(st, 0, -1).notes.toList() == listOf(48) && Chords.build(st, 0, Chords.N).notes.toList() == listOf(60) && Chords.build(st, 0, Chords.E).notes.toList() == listOf(49), "lead")

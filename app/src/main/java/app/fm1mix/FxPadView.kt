@@ -75,12 +75,13 @@ class FxCatalog(json: String, list: String) {
 
 /**
  * The pad's choices, per track (native/src/fx.rs: an engine per track): 0 TOUT (the whole mix), 1 ÉMU, 2 FM-1, 3-6
- * the four loops. Each track its effect, its type shown, its HOLD. Three effects at most at once ([MAX_ACTIVE]): a
- * fourth is refused, and when the phone cannot keep up the last one added is cut (MainActivity watches).
+ * the four loops. Each track its effect, its type shown, its HOLD. As many at once as [maxActive] says (a
+ * further one is refused), and when the phone cannot keep up the last one added is cut (MainActivity watches, unless told not to).
  */
 object FxState {
     const val TRACKS = 7
-    const val MAX_ACTIVE = 3
+    /** how many tracks may play an effect at once (Ma session › Effets : 3, 5 or 7); 7 = every track */
+    var maxActive = 7
     var catalog: FxCatalog? = null
     /** the track the pad shows and plays */
     var track = 1
@@ -111,9 +112,9 @@ object FxState {
 
     /** Track [t] plays effect [idx] (-1 none). False when refused: three already play. */
     fun pick(t: Int, idx: Int): Boolean {
-        if (idx >= 0 && selected[t] < 0 && active() >= MAX_ACTIVE) {
+        if (idx >= 0 && selected[t] < 0 && active() >= maxActive) {
             val who = (0 until TRACKS).filter { selected[it] >= 0 }.joinToString(", ") { name(it) }
-            onRefused?.invoke(tr("Trois effets jouent déjà ($who) : coupe-en un d'abord.", "Three effects already play ($who): turn one off first."))
+            onRefused?.invoke(tr("$maxActive effets jouent déjà ($who) : coupe-en un d'abord (ou monte la limite dans Ma session › Effets).", "$maxActive effects already play ($who): turn one off first (or raise the limit in My session › Effects)."))
             return false
         }
         if (idx >= 0 && selected[t] != idx) addedAt[t] = System.currentTimeMillis()

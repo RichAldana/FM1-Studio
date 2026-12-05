@@ -22,8 +22,8 @@ import android.view.View
 /**
  * The seven buttons are the seven chords of a scale (the engine is [Chords]); hold one with a finger and push the stick
  * with another to change the chord. A finger may slide from one button to the next. Chips above: key and octave (tap a
- * side: one step; hold 0.7 s: the menu), progression (a guide on the buttons; hold: clear it), mode (full, strum, lead;
- * hold 0.7 s in strum: its speed), hold (the chord keeps sounding until the next). The notes go to the firmware as
+ * side: one step; hold 0.7 s: the menu), scale (the seven chords: modes, harmonic minor, chord sets), mode (full, strum, lead;
+ * hold 0.7 s in strum: its speed), output (emulated, FM-1 or both; hold 0.7 s: the MIDI channel), hold (the chord keeps sounding until the next). The notes go to the firmware as
  * MIDI notes ([send]). Drawn like the pads (square keys, a set-back zone with an LED, a raised zone for the finger).
  */
 class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
@@ -35,8 +35,9 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
     var onChange: () -> Unit = {}
     var onPickKey: () -> Unit = {}
     var onPickOct: () -> Unit = {}
-    var onPickProg: () -> Unit = {}
+    var onPickScale: () -> Unit = {}
     var onPickStrum: () -> Unit = {}
+    var onPickChan: () -> Unit = {}
 
     var powered = false
         set(v) { field = v; if (!v) releaseAll(); invalidate() }
@@ -206,10 +207,10 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         val dim = if (powered) 1f else 0.4f
         // the chips
         val chipColor = intArrayOf(0xFFB8B1A6.toInt(), 0xFFE6B52E.toInt(), 0xFF7E9FA8.toInt(), 0xFFD8392B.toInt(), 0xFFEE7A2A.toInt(), 0xFF5E9E7A.toInt())
-        val label = arrayOf(tr("TONALITÉ", "KEY"), tr("PROGRESS.", "PROG."), "OCTAVE", "MODE", "HOLD", tr("SORTIE", "OUT"))
+        val label = arrayOf(tr("TONALITÉ", "KEY"), tr("GAMME", "SCALE"), "OCTAVE", "MODE", "HOLD", tr("SORTIE", "OUT") + " c" + (st.channel + 1))
         val value = arrayOf(
-            Chords.noteName(st.key) + " " + SHORT[st.scale],
-            if (st.prog in Chords.PROGS.indices) Chords.PROGS[st.prog].let { (if (Lang.fr) it.fr else it.en).substringBefore("  ") } else tr("libre", "free"),
+            Chords.noteName(st.key),
+            Chords.SCALES[st.scale].short,
             (if (st.oct > 0) "+" else "") + st.oct,
             MODES[st.mode],
             if (st.hold) "ON" else "OFF",
@@ -360,9 +361,9 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
     private fun chipDown(id: Int, i: Int, x: Float) {
         val long: (() -> Unit)? = when (i) {
             0 -> { { onPickKey() } }
-            1 -> { { st.prog = -1; st.step = 0; onChange() } }
             2 -> { { onPickOct() } }
             3 -> if (st.mode == 1) { { onPickStrum() } } else null
+            5 -> { { onPickChan() } }
             else -> null
         }
         val run = long?.let { f -> Runnable { touches.remove(id); performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); f(); invalidate() } }
@@ -375,7 +376,7 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         val left = t.x < chipRect[t.i].centerX()
         when (t.i) {
             0 -> { st.key = Math.floorMod(st.key + (if (left) -1 else 1), 12); onChange() }
-            1 -> onPickProg()
+            1 -> onPickScale()
             2 -> { st.oct = (st.oct + (if (left) -1 else 1)).coerceIn(-2, 2); onChange() }
             3 -> { st.mode = (st.mode + 1) % 3; onChange() }
             4 -> {
@@ -386,9 +387,5 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
             5 -> { releaseAll(); st.out = (st.out + 1) % 3; onChange() }
         }
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-    }
-
-    private companion object {
-        val SHORT = listOf("maj", "min", "dor", "phr", "lyd", "mix", "loc")
     }
 }

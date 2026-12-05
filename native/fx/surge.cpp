@@ -73,43 +73,73 @@ struct DelayCfg : sst::effects::core::ConcreteConfig {
 };
 using SDelay = sst::effects::delay::Delay<DelayCfg>;
 
+// 0.70.5: the app's own ping-pong. Surge's delay (sst-effects) gave clicks, with the time changed and with a long
+// feedback (the pad's tempo steps; docs/RECHERCHES-0.70.md). This one: two lines read with cubic interpolation, the time
+// retimed by a 40 ms crossfade between two taps (no pitch slide, no splice; a retime asked during a fade waits for it), the echoes crossing over from line to line, a soft limit and a
+// dark one-pole in the feedback so a long tail never piles up, a DC blocker. Allocates in prepare only.
 class DelayFx : public IEffect {
-    DelayCfg::GlobalStorage gs{44100};
-    DelayCfg::EffectStorage es;
-    SDelay* fx = nullptr;
+    static constexpr int kMax = 1 << 17;                          // 2.97 s at 44.1 kHz
+    float* line[2] = {nullptr, nullptr};
+    int w = 0;
+    double sr = 44100.0;
     float time = 0.25f, feedback = 0.5f, width = 0.f;
-    float bl alignas(16)[DelayCfg::blockSize], br alignas(16)[DelayCfg::blockSize];
+    float cur = 0.25f * 44100.f, nxt = 0.f;                        // the tap in use, and the one it fades to (samples)
+    int fadeLeft = 0, fadeLen = 1764;
+    float lp[2] = {0, 0}, dcx[2] = {0, 0}, dcy[2] = {0, 0};
+    float coefDark = 0.f;
     static constexpr const char* kNames[3] = {"time", "feedback", "width"};
-    void apply() {
-        fx->paramStorage[SDelay::dly_time_left] = std::log2(clampf(time, 0.01f, 2.5f));
-        fx->paramStorage[SDelay::dly_time_right] = std::log2(clampf(time, 0.01f, 2.5f));
-        fx->paramStorage[SDelay::dly_feedback] = 0.f;
-        fx->paramStorage[SDelay::dly_crossfeed] = clampf(feedback, 0, 0.95f);   // the ping-pong
-        fx->paramStorage[SDelay::dly_width] = clampf(width, -24, 24);
+    static float soft(float x) { const float a = std::fabs(x); return a < 0.6f ? x : std::copysign(0.6f + 0.4f * std::tanh((a - 0.6f) / 0.4f), x); }
+    float read(int c, float d) const {                             // cubic (Hermite) at `d` samples behind the write head
+        const float p = (float)w - d;
+        const int i = (int)std::floor(p);
+        const float f = p - (float)i;
+        const float* b = line[c];
+        const float y0 = b[(i - 1) & (kMax - 1)], y1 = b[i & (kMax - 1)], y2 = b[(i + 1) & (kMax - 1)], y3 = b[(i + 2) & (kMax - 1)];
+        const float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2.f * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+        return ((c3 * f + c2) * f + c1) * f + y1;
     }
 public:
     DelayFx() {}
-    ~DelayFx() override { delete fx; }
+    ~DelayFx() override { delete[] line[0]; delete[] line[1]; }
     void prepare(double s, int) override {
-        gs = DelayCfg::GlobalStorage(s);
-        delete fx;
-        fx = new SDelay(&gs, &es, nullptr);
-        for (int i = 0; i < SDelay::numParams; i++) fx->paramStorage[i] = fx->paramAt(i).defaultVal;
-        fx->paramStorage[SDelay::dly_mix] = 1.f;                 // wet only: the slot mixes
-        fx->paramStorage[SDelay::dly_input_channel] = -1.f;      // from the left: the first echo there, then across
-        fx->paramStorage[SDelay::dly_mod_depth] = 0.f;
-        apply();
-        fx->initialize();
+        sr = s;
+        if (!line[0]) { line[0] = new float[kMax](); line[1] = new float[kMax](); }
+        fadeLen = (int)(0.04 * s);
+        coefDark = 1.f - std::exp(-6.2831853f * 5500.f / (float)s);
+        reset();
     }
-    void reset() override { apply(); fx->initialize(); }
+    void reset() override {
+        for (int c = 0; c < 2; c++) { if (line[c]) std::fill(line[c], line[c] + kMax, 0.f); lp[c] = dcx[c] = dcy[c] = 0.f; }
+        w = 0; cur = clampf(time, 0.01f, 2.5f) * (float)sr; fadeLeft = 0;
+    }
     void process(const float* inL, const float* inR, float* outL, float* outR, int n, const TransportInfo&) override {
-        apply();
-        constexpr int B = DelayCfg::blockSize;
-        for (int i0 = 0; i0 < n; i0 += B) {
-            const int m = std::min(B, n - i0);
-            for (int k = 0; k < B; k++) { bl[k] = k < m ? inL[i0 + k] : 0; br[k] = k < m ? inR[i0 + k] : 0; }
-            fx->processBlock(bl, br);
-            for (int k = 0; k < m; k++) { outL[i0 + k] = bl[k]; outR[i0 + k] = br[k]; }
+        const float target = clampf(time, 0.01f, 2.5f) * (float)sr;
+        const float fb = clampf(feedback, 0.f, 0.95f);
+        const float side = std::pow(10.f, clampf(width, -24.f, 24.f) / 20.f);
+        for (int i = 0; i < n; i++) {
+            if (fadeLeft == 0 && std::fabs(target - cur) > 0.5f) { nxt = target; fadeLeft = fadeLen; }
+            float rl = read(0, cur), rr = read(1, cur);
+            if (fadeLeft > 0) {
+                const float t = 1.f - (float)fadeLeft / (float)fadeLen;       // 0 -> 1 over the fade
+                rl += (read(0, nxt) - rl) * t; rr += (read(1, nxt) - rr) * t;
+                if (--fadeLeft == 0) cur = nxt;
+            }
+            // what comes back crosses over, darkened, DC-free and softly limited
+            float fl = rr, fr = rl;
+            lp[0] += (fl - lp[0]) * coefDark; lp[1] += (fr - lp[1]) * coefDark;
+            float ol = lp[0], or_ = lp[1];
+            for (int c = 0; c < 2; c++) {
+                const float x = c == 0 ? ol : or_;
+                const float y = x - dcx[c] + 0.995f * dcy[c];
+                dcx[c] = x; dcy[c] = y;
+                (c == 0 ? ol : or_) = soft(y * fb);
+            }
+            const float in = 0.5f * (inL[i] + inR[i]);                 // the input goes in from the left line
+            line[0][w & (kMax - 1)] = in + ol;
+            line[1][w & (kMax - 1)] = or_;
+            w = (w + 1) & (kMax - 1);
+            const float m = 0.5f * (rl + rr), sd = 0.5f * (rl - rr) * side;
+            outL[i] = m + sd; outR[i] = m - sd;
         }
     }
     void setParam(int i, float v) override { if (i == 0) time = v; if (i == 1) feedback = v; if (i == 2) width = v; }

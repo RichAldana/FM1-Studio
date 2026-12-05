@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.70.2"
+const val APP_VERSION = "0.70.6"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -745,6 +745,7 @@ class MainActivity : ComponentActivity() {
             onProfiles = { quickFaderProfiles() }
         }
         loadChords()
+        FxState.maxActive = prefs.getInt("fxMax", 7).coerceIn(1, FxState.TRACKS)
         val fadersOn = prefs.getBoolean("fadersOn", false)
         val strip = prefs.getInt("strip", 0)                       // 0 piano, 1 pads, 2 both (two pages)
         val bottomAll = listOf(Triple("keys", keysPanel as View, tr("Clavier", "Keyboard")), Triple("pads", padsView as View, "Pads"),
@@ -1516,11 +1517,11 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Three effects at most play; when the phone cannot keep up anyway (the audio thread over 85 % of its time, or
+     * As many effects play as Ma session allows; when the phone cannot keep up anyway (the audio thread over 85 % of its time, or
      * the emulation over 98 %, for two seconds), the effect added last is cut, and said so.
      */
     private fun watchLoad() {
-        if (FxState.active() == 0) { overSince = 0; return }
+        if (FxState.active() == 0 || !prefs.getBoolean("fxGuard", true)) { overSince = 0; return }
         val audioLoad = Native.fxAudioLoad()
         val emuLoad = Native.load()
         val now = System.currentTimeMillis()
@@ -3466,7 +3467,7 @@ class MainActivity : ComponentActivity() {
         var n = 0
         for (t in 0 until FxState.TRACKS) {
             val sel = cat.all.firstOrNull { it.id == prefs.getString("fx.$t.id", "") }
-            FxState.selected[t] = if (sel != null && n < FxState.MAX_ACTIVE) { n++; sel.index } else -1
+            FxState.selected[t] = if (sel != null && n < FxState.maxActive) { n++; sel.index } else -1
             FxState.type[t] = sel?.type ?: prefs.getString("fx.$t.type", null) ?: cat.types.firstOrNull() ?: ""
             FxState.hold[t] = false
             FxState.addedAt[t] = prefs.getLong("fx.$t.at", 0L)
@@ -3516,11 +3517,12 @@ class MainActivity : ComponentActivity() {
         note(tr("Sauf quand l'émulé est le master (Réglages › Qui donne le tempo), l'émulé reçoit l'horloge, Start et Stop du FM-1 branché, régularisés (l'heure d'arrivée de chaque top, remise sur le tempo) : règle son firmware sur l'horloge externe (clock in) pour qu'il suive.",
             "Unless the emulated FM-1 is the master (Settings › Who keeps time), it gets the plugged FM-1's clock, Start and Stop, evened out (each tick's arrival put back on the tempo): set its firmware to the external clock (clock in) for it to follow."))
         group(tr("Ce que fait le MIDI reçu", "What received MIDI does"))
-        toggle(tr("Bloquer le volume reçu (CC 7 et 39)", "Block received volume (CC 7 and 39)"),
-            tr("Hors mode panneau, le volume d'un FM-1 ou d'un clavier ne change plus celui de l'émulé", "Outside panel mode, a plugged FM-1's or keyboard's volume no longer changes the emulated one"),
-            prefs.getBoolean("blockVolCc", true),
-            help = tr("Quand tu tournes le potard de volume de ton FM-1 (ou d'un clavier), il envoie un contrôleur de volume (CC 7). En « Tout vers l'entrée MIDI », il arrive au firmware émulé, qui change de volume. Activé : ces messages sont retenus. Désactive-le si tu veux justement piloter le volume de l'émulé ainsi. Les canaux 15 et 16 d'un FM-1 en PANEL MIDI sont aussi retenus hors du mode panneau.",
-                "Turning your FM-1's (or a keyboard's) volume knob sends a volume controller (CC 7). In \"All to the MIDI input\" it reaches the emulated firmware, which changes volume. On: these messages are held back. Turn off to drive the emulated volume that way. Channels 15 and 16 of an FM-1 in PANEL MIDI are also held back outside panel mode.")) { prefs.edit().putBoolean("blockVolCc", it).apply() }
+        for ((k, t, sub) in listOf(
+            Triple(0, tr("Laisser passer tous les CC", "Let every CC through"), tr("Les contrôleurs reçus (potards, faders) vont au firmware émulé", "Controllers received (knobs, faders) go to the emulated firmware")),
+            Triple(1, tr("Retenir les CC", "Hold back the CCs"), tr("Aucun contrôleur reçu ne touche l'émulé ; les notes passent", "No controller received touches the emulated one; notes still go through"))))
+            choice(t, sub, (if (ccBlockMode() >= 1) 1 else 0) == k) { prefs.edit().putInt("ccBlock", k).apply(); sheet?.refresh() }
+        note(tr("Quand tu tournes un potard de ton FM-1 (ou d'un clavier), il envoie des contrôleurs (CC). En « Tout vers l'entrée MIDI », ils arrivent au firmware émulé, qui change de réglage : le volume (CC 7), un filtre… Choisis ce que l'app retient hors du mode panneau. En mode panneau (PANEL MIDI), le profil du panneau prend la main : les CC du FM-1 pilotent alors l'émulé comme prévu. Les canaux 15 et 16 d'un FM-1 en PANEL MIDI sont retenus hors du mode panneau. Le panneau de faders de l'app garde ses propres CC.",
+            "Turning a knob on your FM-1 (or a keyboard) sends controllers (CC). In \"All to the MIDI input\" they reach the emulated firmware, which changes a setting: the volume (CC 7), a filter… Choose what the app holds back outside panel mode. In panel mode (PANEL MIDI) the panel's profile takes over: the FM-1's CCs then drive the emulated one as planned. Channels 15 and 16 of an FM-1 in PANEL MIDI are held back outside panel mode. The app's faders panel keeps its own CCs."))
         for ((t, sub, k) in MIDI_MODES) choice(t, sub, midiMode == k) { midiMode = k; fwPut("midiMode", k); applyMidiMode() }
         group(tr("Contrôleur et claviers · profil (« Piloter le panneau »)", "Controller and keyboards · profile (\"Play the panel\")"))
         val names = (assets.list("profiles")?.toList() ?: emptyList()) + (File(filesDir, "profiles").list()?.toList() ?: emptyList())
@@ -3768,6 +3770,15 @@ class MainActivity : ComponentActivity() {
             prefs.edit().putBoolean("chordsOn", it).apply(); notify(tr("Le panneau apparaît à la prochaine ouverture de l'app.", "The panel shows up the next time the app opens."), true) }
         nav(tr("Réglages des accords", "Chord settings"), tr("jeu de directions, canal, strum, vélocité", "set of directions, channel, strum, velocity")) {
             sheet?.push(tr("Réglages des accords", "Chord settings")) { chordsPage() } }
+        group(tr("Effets du pad", "Pad effects"))
+        for ((k, t) in listOf(3 to tr("3 effets à la fois · prudent", "3 effects at once · careful"), 5 to tr("5 effets à la fois", "5 effects at once"), 7 to tr("Sans limite · un par piste (7)", "No limit · one per track (7)")))
+            choice(t, null, FxState.maxActive == k) { FxState.maxActive = k; prefs.edit().putInt("fxMax", k).apply(); sheet?.refresh() }
+        toggle(tr("Couper le dernier effet si le téléphone ne suit plus", "Cut the last effect when the phone cannot keep up"),
+            tr("Filet de sécurité : le son charge à plus de 85 % ou l'émulation à plus de 98 % pendant 2 s", "Safety net: the sound over 85 % busy, or the emulation over 98 %, for 2 s"),
+            prefs.getBoolean("fxGuard", true),
+            help = tr("Chaque effet coûte du temps de calcul (la page « Mesurer » donne le coût de chacun). Sans limite, c'est ce filet qui protège le son : si le processeur sature deux secondes de suite, l'effet ajouté en dernier est coupé et l'app te le dit. Désactive-le si tu préfères tout garder, au risque de coupures.",
+                "Each effect costs computing time (the \"Measure\" page gives each one's cost). With no limit this net protects the sound: if the processor stays saturated for two seconds, the effect added last is cut and the app says so. Turn it off if you would rather keep everything, at the risk of drop-outs.")) {
+            prefs.edit().putBoolean("fxGuard", it).apply() }
         note(tr("Une fonction retirée n'est plus faite par le moteur (pas de charge) et sa page disparaît à la prochaine ouverture de l'app ; ce que tu avais réglé revient quand tu la remets. Les poids viennent d'un banc de mesure sur ordinateur (deux cœurs) : ils servent à comparer les fonctions entre elles. Sur ton téléphone, « Mesurer » les met à l'échelle.",
             "A function turned off is no longer made by the engine (no load) and its page goes the next time the app opens; what you had set comes back when you turn it on again. The weights come from a bench on a computer (two cores): they compare the functions with each other. On your phone, \"Measure\" scales them."))
     }
@@ -4992,7 +5003,7 @@ class MainActivity : ComponentActivity() {
         chordState.scale = prefs.getInt("chordScale", 0).coerceIn(0, Chords.SCALES.size - 1)
         chordState.oct = prefs.getInt("chordOct", 0).coerceIn(-2, 2)
         chordState.mode = prefs.getInt("chordMode", 0).coerceIn(0, 2)
-        chordState.prog = prefs.getInt("chordProg", -1).let { if (it in Chords.PROGS.indices) it else -1 }
+        chordState.prog = -1                  // (the progression guide is no longer offered; the list stays in ChordEngine)
         chordState.joySet = prefs.getInt("chordSet", 0).coerceIn(0, Chords.SETS.size - 1)
         chordState.strumMs = prefs.getInt("chordStrum", 80)
         chordState.channel = prefs.getInt("chordChan", 0).coerceIn(0, 15)
@@ -5002,10 +5013,11 @@ class MainActivity : ComponentActivity() {
             send = { b -> if (running) Native.midiIn(b, b.size) }
             sendFm = { b -> clockOut.sendNow(b) }
             onChange = { saveChords(); invalidate() }
-            onPickProg = { pickChordProg() }
+            onPickScale = { pickChordScale() }
             onPickKey = { pickChordKey() }
             onPickOct = { pickChordOct() }
             onPickStrum = { pickChordStrum() }
+            onPickChan = { pickChordChan() }
         }
     }
 
@@ -5042,6 +5054,14 @@ class MainActivity : ComponentActivity() {
             .setNegativeButton(tr("Annuler", "Cancel"), null).show()
     }
 
+    private fun pickChordChan() {
+        val names = (1..16).map { tr("Canal $it", "Channel $it") }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(tr("Canal MIDI des accords", "Chords' MIDI channel"))
+            .setSingleChoiceItems(names, chordState.channel) { dlg, i ->
+                chordsView.releaseAll(); chordState.channel = i; prefs.edit().putInt("chordChan", i).apply(); chordsView.invalidate(); dlg.dismiss() }
+            .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+    }
+
     private fun pickChordStrum() {
         val ms = intArrayOf(200, 80, 40)
         val names = arrayOf(tr("Lent · 200 ms entre deux notes", "Slow · 200 ms between notes"), tr("Moyen · 80 ms", "Medium · 80 ms"), tr("Rapide · 40 ms", "Fast · 40 ms"))
@@ -5050,13 +5070,10 @@ class MainActivity : ComponentActivity() {
             .setNegativeButton(tr("Annuler", "Cancel"), null).show()
     }
 
-    private fun pickChordProg() {
-        val names = (listOf(tr("Libre (pas de guide)", "Free (no guide)")) + Chords.PROGS.map { if (Lang.fr) it.fr else it.en }).toTypedArray()
-        AlertDialog.Builder(this).setTitle(tr("Progression : un guide sur les boutons", "Progression: a guide on the buttons"))
-            .setSingleChoiceItems(names, chordState.prog + 1) { dlg, i ->
-                chordState.prog = i - 1; chordState.step = 0
-                if (i > 0) chordState.scale = Chords.PROGS[i - 1].scale
-                saveChords(); chordsView.invalidate(); dlg.dismiss() }
+    private fun pickChordScale() {
+        val names = Chords.SCALES.map { (if (Lang.fr) it.fr else it.en) + "\n" + (if (Lang.fr) it.hintFr else it.hintEn) }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(tr("Gamme : les sept accords des boutons", "Scale: the seven buttons' chords"))
+            .setSingleChoiceItems(names, chordState.scale) { dlg, i -> chordState.scale = i; saveChords(); chordsView.releaseAll(); chordsView.invalidate(); dlg.dismiss() }
             .setNegativeButton(tr("Annuler", "Cancel"), null).show()
     }
 
@@ -5078,8 +5095,8 @@ class MainActivity : ComponentActivity() {
             choice(t, null, chordState.strumMs == ms) { chordState.strumMs = ms; prefs.edit().putInt("chordStrum", ms).apply(); sheet?.refresh() }
         note(tr("Sortie « FM-1 » : les notes vont au FM-1 branché (même canal que ci-dessus) et ton séquenceur peut les enregistrer puis les renvoyer à l'émulé ; « Les 2 » les envoie aux deux. Il faut un FM-1 en USB.",
             "Output \"FM-1\": the notes go to the plugged FM-1 (same channel as above) and your sequencer can record them and send them back to the emulated one; \"Both\" sends to both. A FM-1 over USB is needed."))
-        note(tr("Les pastilles du panneau : tonalité et octave (touche un côté : un cran ; maintiens 0,7 s : le menu), progression (un guide : le prochain bouton attendu est cerclé ; maintiens pour l'enlever), mode (plein, strum, lead ; maintiens 0,7 s en strum : la vitesse), hold (l'accord continue de sonner jusqu'au suivant, le joystick reste où tu l'as laissé), sortie (émulé, FM-1 ou les deux).",
-            "The panel's chips: key and octave (tap a side: one step; hold 0.7 s: the menu), progression (a guide: the next button expected is ringed; hold to clear it), mode (full, strum, lead; hold 0.7 s in strum: the speed), hold (the chord keeps sounding until the next, the stick stays where you left it), output (emulated, FM-1 or both)."))
+        note(tr("Les pastilles du panneau : tonalité et octave (touche un côté : un cran ; maintiens 0,7 s : le menu), gamme (les sept accords : modes, mineure harmonique, ensembles d'accords), mode (plein, strum, lead ; maintiens 0,7 s en strum : la vitesse), hold (l'accord continue de sonner jusqu'au suivant, le joystick reste où tu l'as laissé), sortie (émulé, FM-1 ou les deux ; maintiens 0,7 s : le canal MIDI).",
+            "The panel's chips: key and octave (tap a side: one step; hold 0.7 s: the menu), scale (the seven chords: modes, harmonic minor, chord sets), mode (full, strum, lead; hold 0.7 s in strum: the speed), hold (the chord keeps sounding until the next, the stick stays where you left it), output (emulated, FM-1 or both; hold 0.7 s: the MIDI channel)."))
     }
 
     private fun Sheet.Page.faderProfilesPage() {
@@ -5283,11 +5300,15 @@ class MainActivity : ComponentActivity() {
 
     /** Outside PANEL mode: what the plugged FM-1 says to its panel (channels 15-16) stays out of the firmware,
      *  and its volume CCs (7 and 39) too when "blockVolCc" is on. In PANEL mode everything goes to the mapper. */
+    /** what is held back outside PANEL mode: 0 nothing, 1 the volume (CC 7 and 39), 2 every CC */
+    private fun ccBlockMode(): Int = prefs.getInt("ccBlock", if (prefs.getBoolean("blockVolCc", true)) 1 else 0)
+
     private fun filterMidi(b: ByteArray, n: Int): Int {
         if (midiMode == 2) return n
         val noPanel = panelRemote.linked
-        val noVol = prefs.getBoolean("blockVolCc", true)
-        if (!noPanel && !noVol) return n
+        val mode = ccBlockMode()
+        val noVol = mode >= 1
+        if (!noPanel && mode == 0) return n
         var o = 0; var i = 0
         while (i < n) {
             val st = b[i].toInt() and 0xFF
@@ -5296,7 +5317,7 @@ class MainActivity : ComponentActivity() {
                 if (i + len > n) { while (i < n) b[o++] = b[i++]; break }
                 val ch = st and 0x0F
                 val cc = b[i + 1].toInt() and 0x7F
-                val drop = (noPanel && ch >= 14) || (noVol && (st and 0xF0) == 0xB0 && (cc == 7 || cc == 39))
+                val drop = (noPanel && ch >= 14) || ((st and 0xF0) == 0xB0 && (mode == 2 || (noVol && (cc == 7 || cc == 39))))
                 if (!drop) for (k in 0 until len) b[o++] = b[i + k]
                 i += len
             } else b[o++] = b[i++]
