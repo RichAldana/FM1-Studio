@@ -1080,6 +1080,12 @@ pub extern "system" fn Java_app_fm1mix_Native_sceneQueue(env: JNIEnv, _c: JClass
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_sceneStop(_e: JNIEnv, _c: JClass) { crate::scene::stop(); }
 
+/// [engine calls, calls too short, calls that found the player busy, sounds loaded] (diagnosis)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_sceneDebug(env: JNIEnv, _c: JClass, out: JFloatArray) {
+    let _ = env.set_float_array_region(&out, 0, &crate::scene::debug());
+}
+
 /// [state (0 stopped, 1 playing, 2 ended), bar, pass, scene number]
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_sceneInfo(env: JNIEnv, _c: JClass, out: JFloatArray) {

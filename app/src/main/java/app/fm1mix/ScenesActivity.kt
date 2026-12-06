@@ -43,6 +43,10 @@ class ScenesActivity : ComponentActivity() {
             onAdd = { lane, bar -> pickSound(lane, bar) }
             onOpen = { id -> clipSheet(id) }
             onLink = { id -> linkSheet(id) }
+            onSceneIcon = { k -> sceneIcon(k) }
+            onFx = { id -> fxPanel(id) }
+            onVolume = { id -> volumePanel(id) }
+            onLength = { id -> lengthPanel(id) }
             onDelete = { id -> Scenes.remove(scene, id); selected = -1; changed() }
             onPlay = { playOrStop() }
             onChanged = { changed() }
@@ -100,7 +104,30 @@ class ScenesActivity : ComponentActivity() {
         say(tr("Préparation des sons…", "Getting the sounds ready…"), short = true)
         ScenePlayer.play(this, SceneStore.current, view.bpm, ScenePlayer.WHEN_NOW) { err ->
             if (err != null) say(err)
-            else if (ScenePlayer.dryLanes > 0) say(tr("${ScenePlayer.dryLanes} ligne(s) avec effets jouent sans effet : 4 lignes à effets au plus.", "${ScenePlayer.dryLanes} row(s) with effects play dry: 4 rows with effects at most."))
+            else {
+                if (ScenePlayer.dryLanes > 0) say(tr("${ScenePlayer.dryLanes} ligne(s) avec effets jouent sans effet : 4 lignes à effets au plus.", "${ScenePlayer.dryLanes} row(s) with effects play dry: 4 rows with effects at most."))
+                // a scene that does not move, or moves without a sound: said (and the numbers, to tell what is wrong)
+                ui.postDelayed({
+                    val i = ScenePlayer.info()
+                    val d = FloatArray(4); Native.sceneDebug(d)
+                    val facts = "état ${i.state}, mesure ${"%.2f".format(i.bar)}, moteur : ${d[0].toInt()} appels (${d[1].toInt()} courts, ${d[2].toInt()} occupés), sons chargés ${d[3].toInt()}"
+                    val pr = getSharedPreferences("fm1mix", MODE_PRIVATE)
+                    val m = FloatArray(4); Native.meters(m)
+                    val why = when {
+                        i.state != 1 -> tr("La scène ne tourne pas (elle s'est arrêtée ou ne s'est pas lancée).", "The scene is not running (it stopped, or did not start).")
+                        i.bar <= 0f && d[0] < 1f -> tr("Le moteur audio ne tourne pas : allume le FM-1 (écran principal).", "The audio engine is not running: power the FM-1 on (main screen).")
+                        i.bar <= 0f -> tr("Le moteur tourne mais ne fait pas avancer la scène.", "The engine runs but does not move the scene.")
+                        pr.getBoolean("muteLoop", false) -> tr("La scène joue mais la piste « Boucles » du mélangeur est coupée.", "The scene plays but the mixer's \"Loops\" strip is off.")
+                        pr.getInt("gLoop", 100) < 5 -> tr("La scène joue mais le volume de la piste « Boucles » est à zéro.", "The scene plays but the mixer's \"Loops\" volume is at zero.")
+                        m[2] < 0.001f -> tr("La scène avance mais aucun signal ne sort : volume général, sortie ?", "The scene moves but no signal comes out: master volume, output?")
+                        else -> null
+                    }
+                    if (why != null) {
+                        if (i.state == 1) ScenePlayer.stop(this)
+                        android.app.AlertDialog.Builder(this).setTitle(tr("Pas de son", "No sound")).setMessage("$why\n\n$facts").setPositiveButton("OK", null).show()
+                    }
+                }, 1500)
+            }
         }
     }
 
@@ -189,6 +216,97 @@ class ScenesActivity : ComponentActivity() {
                 SceneStore.current = (SceneStore.current - 1).coerceAtLeast(0)
                 SceneStore.save(this@ScenesActivity); sheet.close(); show()
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ the icons: small panels (QuickPanel)
+
+    /** the icons under the title: repeat, after the scene, passing to the next, tempo */
+    private fun sceneIcon(k: Int) {
+        val s = scene
+        fun ch(t: String, on: Boolean, f: () -> Unit) = QuickPanel.Chip(t, on) { f(); changed(); quick?.refresh() }
+        quick?.close()
+        quick = QuickPanel(this).show(s.name) {
+            when (k) {
+                0 -> row(tr("Répétition de la scène", "Scene repeat"),
+                    ch(tr("Une fois", "Once"), s.repeat == Scenes.Repeat.ONCE) { s.repeat = Scenes.Repeat.ONCE },
+                    ch(tr("En boucle", "Looping"), s.repeat == Scenes.Repeat.LOOP) { s.repeat = Scenes.Repeat.LOOP },
+                    *listOf(2, 4, 8).map { n -> ch(tr("$n fois", "$n times"), s.repeat == Scenes.Repeat.TIMES && s.times == n) { s.repeat = Scenes.Repeat.TIMES; s.times = n } }.toTypedArray())
+                1 -> row(tr("Après la scène", "After the scene"),
+                    ch(tr("S'arrêter", "Stop"), s.after == Scenes.After.STOP) { s.after = Scenes.After.STOP },
+                    ch(tr("Recommencer", "Start again"), s.after == Scenes.After.RESTART) { s.after = Scenes.After.RESTART },
+                    ch(tr("Scène suivante", "Next scene"), s.after == Scenes.After.NEXT) { s.after = Scenes.After.NEXT })
+                2 -> {
+                    row(tr("Passage vers une autre scène", "Passing to another scene"),
+                        ch(tr("Fin de mesure", "End of the bar"), s.switch == Scenes.Switch.BAR) { s.switch = Scenes.Switch.BAR },
+                        ch(tr("Fin de scène", "End of the scene"), s.switch == Scenes.Switch.SCENE_END) { s.switch = Scenes.Switch.SCENE_END },
+                        ch(tr("Tout de suite", "At once"), s.switch == Scenes.Switch.NOW) { s.switch = Scenes.Switch.NOW })
+                    note(tr("Quand tu touches une autre scène pendant la lecture.", "When you touch another scene while one plays."))
+                }
+                else -> {
+                    val now = ScenePlayer.bpmOf(s, view.bpm)
+                    title(tr("Tempo · %.1f BPM", "Tempo · %.1f BPM").format(now) + if (s.bpm <= 0f) tr(" (celui de l'app)", " (the app's)") else "")
+                    fun nudge(dv: Float) = ch(if (dv > 0) "+${"%g".format(dv)}" else "%g".format(dv), false) { s.bpm = (ScenePlayer.bpmOf(s, view.bpm) + dv).coerceIn(30f, 300f) }
+                    row(null, nudge(-5f), nudge(-1f), nudge(-0.1f), nudge(0.1f), nudge(1f), nudge(5f))
+                    row(null,
+                        ch(tr("Celui de l'app", "The app's"), s.bpm <= 0f) { s.bpm = 0f },
+                        QuickPanel.Chip(tr("Saisir…", "Type…")) {
+                            askText(tr("Tempo (BPM)", "Tempo (BPM)"), "%.1f".format(now)) { t ->
+                                t.replace(',', '.').toFloatOrNull()?.takeIf { it in 30f..300f }?.let { s.bpm = it; changed(); quick?.refresh() } }
+                        })
+                }
+            }
+        }
+    }
+
+    private var quick: QuickPanel? = null
+
+    /** which part a panel works on, when the clip has several (one row of chips) */
+    private fun QuickPanel.partRow(c: Scenes.Clip, k: Int, pick: (Int) -> Unit) {
+        if (c.parts.size > 1) row(tr("Morceau", "Part"), *c.parts.mapIndexed { i, p -> QuickPanel.Chip("${i + 1}. ${p.name}".take(18), i == k) { pick(i) } }.toTypedArray())
+    }
+
+    private fun volumePanel(id: Int) {
+        val c = scene.clip(id) ?: return
+        quick?.close()
+        quick = QuickPanel(this).show(tr("Volume · ${c.name}", "Volume · ${c.name}")) {
+            row(null, *listOf(125, 100, 75, 50, 25).map { v -> QuickPanel.Chip("$v %", (c.gain * 100).toInt() == v) { c.gain = v / 100f; changed(); refresh() } }.toTypedArray())
+            note(tr("Le volume de tout le clip. Chaque morceau a le sien dans sa fiche.", "The whole clip's volume. Each part has its own in its sheet."))
+        }
+    }
+
+    private fun lengthPanel(id: Int) {
+        val c = scene.clip(id) ?: return
+        var k = 0
+        quick?.close()
+        quick = QuickPanel(this).show(tr("Durée · ${c.name}", "Length · ${c.name}")) {
+            val part = c.parts.getOrNull(k) ?: return@show
+            partRow(c, k) { k = it; refresh() }
+            row(tr("Durée d'un passage", "A pass's length"), *listOf(1, 2, 4, 8, 16).map { b ->
+                QuickPanel.Chip(tr("$b mes.", "$b bar"), part.bars == b) { part.bars = b; Scenes.settle(scene, id); changed(); refresh() } }.toTypedArray())
+            row(tr("Passages", "Passes"), *listOf(1, 2, 4, 8).map { n ->
+                QuickPanel.Chip("$n ×", part.repeats == n) { part.repeats = n; Scenes.settle(scene, id); changed(); refresh() } }.toTypedArray())
+            note(tr("Le clip dure ${c.length} mesure(s) en tout.", "The clip lasts ${c.length} bar(s) in all."))
+        }
+    }
+
+    private fun fxPanel(id: Int) {
+        val c = scene.clip(id) ?: return
+        var k = 0
+        quick?.close()
+        quick = QuickPanel(this).show(tr("Effet · ${c.name}", "Effect · ${c.name}")) {
+            val part = c.parts.getOrNull(k) ?: return@show
+            partRow(c, k) { k = it; refresh() }
+            val pts = Scenes.decodeGesture(part.gesture)
+            row(tr("Effet", "Effect"),
+                QuickPanel.Chip(fxLabel(part.fx) ?: tr("Choisir…", "Choose…"), part.fx != null) {
+                    pickFx(tr("Effet de ${part.name}", "${part.name}'s effect"), part.fx) { fx -> part.fx = fx; if (fx == null) part.gesture = null; changed(); refresh() }
+                },
+                *(if (part.fx != null) arrayOf(QuickPanel.Chip(tr("Aucun", "None"), danger = true) { part.fx = null; part.gesture = null; changed(); refresh() }) else emptyArray<QuickPanel.Chip>()))
+            row(tr("Geste au pad", "Pad gesture"),
+                QuickPanel.Chip(tr("● Enregistrer", "● Record")) { quick?.close(); recordGesture(id, k) },
+                *(if (pts.isNotEmpty()) arrayOf(QuickPanel.Chip(tr("Effacer le geste", "Clear the gesture"), danger = true) { part.gesture = null; changed(); refresh() }) else emptyArray<QuickPanel.Chip>()))
+            note(if (pts.isEmpty()) tr("Sans geste, l'effet reste au repos pendant le morceau.", "Without a gesture, the effect stays at rest over the part.") else tr("Geste enregistré : rejoué à chaque passage.", "Gesture recorded: played at each pass."))
         }
     }
 

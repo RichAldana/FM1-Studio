@@ -152,6 +152,17 @@ pub fn stop() {
     drop(old);
 }
 
+/// the engine's calls of `process`, those too short for the parts, those that found the player busy (diagnosis)
+static CALLS: AtomicU32 = AtomicU32::new(0);
+static SHORT: AtomicU32 = AtomicU32::new(0);
+static BUSY: AtomicU32 = AtomicU32::new(0);
+
+/// [calls, short, busy, sounds loaded]
+pub fn debug() -> [f32; 4] {
+    let sounds = lock().sounds.iter().filter(|s| s.is_some()).count();
+    [CALLS.load(Relaxed) as f32, SHORT.load(Relaxed) as f32, BUSY.load(Relaxed) as f32, sounds as f32]
+}
+
 /// [state, bar, pass, tag]
 pub fn info() -> [f32; 4] {
     [STATE.load(Relaxed) as f32, f32::from_bits(BAR.load(Relaxed)), PASS.load(Relaxed) as f32, TAG.load(Relaxed) as f32]
@@ -160,9 +171,15 @@ pub fn info() -> [f32; 4] {
 /// One block: each lane's parts added to `parts` (the loops' part per borrowed track, `SLOTS` the dry one), `n2`
 /// values a part (stereo interleaved, the 16-bit scale).
 pub fn process(parts: &mut [f32], n2: usize) {
+    CALLS.fetch_add(1, Relaxed);
     let n = n2 / 2;
-    if n == 0 || parts.len() < (FX_TRACKS + 1) * n2 { return; }
-    let Ok(mut g) = P.try_lock() else { return };       // (never waits: a block of silence while the app loads)
+    if n == 0 || parts.len() < (FX_TRACKS + 1) * n2 { SHORT.fetch_add(1, Relaxed); return; }
+    // (never waits: a block of silence while the app loads; a lock poisoned by an old panic is taken as it is)
+    let mut g = match P.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => { BUSY.fetch_add(1, Relaxed); return }
+    };
     if !g.playing { return; }
     let mut k = 0usize;
     while k < n && g.playing {

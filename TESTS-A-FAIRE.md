@@ -943,3 +943,23 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 ## 0.70.6
 - Ma session › Effets : choisir 7, lancer 4 effets ou plus, vérifier qu'ils jouent ; le filet coupe le dernier si le son sature.
 - MIDI reçu : « Retenir les CC » : tourner un potard du FM-1 hors panneau, l'émulé ne bouge pas ; en mode panneau il suit.
+
+## 0.76.1
+- Scènes sans FM-1 allumé : lecture › après 1,5 s le message « Pas de son : le moteur audio est éteint » apparaît et la scène s'arrête. Avec le FM-1 allumé : le son sort.
+- Scène muette ou immobile : après 1,5 s une fenêtre « Pas de son » dit pourquoi et donne des chiffres (état, mesure, appels du moteur, sons chargés).
+
+## 0.77.0 — planning : icônes et mini-volets
+- Sous le titre : 4 icônes de scène (↻ répétition, ⏭ après la scène, ⇄ passage vers une autre scène, ♩ tempo avec −5/−1/−0,1/+0,1/+1/+5). Chacune ouvre un mini-volet en bas, l'écran reste visible.
+- Carte du bloc choisi : 🔗 lier · 🎛 effet et geste au pad · 🔊 volume du clip · ⏱ durée et passages · 📄 fiche complète · 🗑 retirer. Un clip à plusieurs morceaux propose d'abord le choix du morceau.
+- Le menu « ⋯ » (renommer, supprimer la scène) et la fiche complète restent.
+- Aucun changement du moteur ni du format du projet.
+
+## 0.77.1 — icônes dessinées
+- Les icônes du planning (en-tête et carte du bloc) sont dessinées, plus d'emojis. Vérifier leur lisibilité et leur taille.
+
+## Test audio des scènes (à faire en premier)
+1. Écran principal : allumer le FM-1, volume général au milieu, piste « Boucles » du mélangeur active et à 100 %.
+2. Scènes › nouvelle scène › toucher une cellule vide › choisir un son de la banque (une boucle de 2 ou 4 mesures).
+3. Lecture. Attendu : le son sort, la tête de lecture avance. Sinon la fenêtre « Pas de son » donne la cause : noter son texte et les chiffres.
+4. Ajouter une 2e boucle sur une autre piste, lier « avec la 1re », relancer : les deux jouent ensemble en place.
+5. 🎛 effet sur un bloc › choisir un effet : audible. ● Enregistrer un geste au pad : rejoué au passage suivant.
