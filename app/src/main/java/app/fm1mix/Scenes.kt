@@ -26,6 +26,12 @@ object Scenes {
     /** where a clip starts: [offset] bars after [anchor] of clip [to] (the scene itself for SCENE) */
     data class Link(val anchor: Anchor = Anchor.SCENE, val to: Int = -1, val offset: Int = 0)
 
+    /** how a part's sound is played over its pass */
+    enum class Mode(val code: String, val engine: Int) {
+        LOOP("loop", 0), ONCE("once", 1), REVERSE("reverse", 2), RANDOM("random", 3), GLITCH("glitch", 4);
+        companion object { fun of(c: String?) = values().firstOrNull { it.code == c } ?: LOOP }
+    }
+
     /** one sound of a clip's suite */
     data class Part(
         var sound: String,                   // the sound's address (a bank file); it may be in several parts and clips
@@ -34,9 +40,24 @@ object Scenes {
         var repeats: Int = 1,                // passes
         var gain: Float = 1f,
         var fx: String? = null,              // a captured pad effect (its id), played over the whole part
-        var transpose: Int = 0,
+        var transpose: Int = 0,              // semitones, the speed unchanged
         var family: String = "",             // the bank family's folder, for its colour ("" : to sort)
         var gesture: String? = null,         // the pad gesture recorded over the part (encodeGesture), null: at rest
+        var pan: Float = 0f,                 // -1 left .. 1 right
+        var speed: Float = 1f,               // 0.25 .. 4, the pitch unchanged
+        var mode: Mode = Mode.LOOP,
+        var seed: Int = 1,                   // the draw of the random and glitch modes
+        // the envelope (seconds; sustain 0..1): over the whole part, or again at each pass; the release after its end
+        var attack: Float = 0f,
+        var decay: Float = 0f,
+        var sustain: Float = 1f,
+        var release: Float = 0f,
+        var retrig: Boolean = false,
+        // the equaliser: bass (200 Hz), middle (at eqHz), treble (4 kHz), in dB
+        var eqLow: Float = 0f,
+        var eqMid: Float = 0f,
+        var eqHz: Float = 1000f,
+        var eqHigh: Float = 0f,
     ) {
         val length get() = bars.coerceAtLeast(1) * repeats.coerceAtLeast(1)
     }
@@ -300,7 +321,9 @@ object Scenes {
     /** one part as the player plays it: clip [id]'s part [part], from bar [start], [bars] a pass, [repeats] passes,
      *  on the clip's row [lane] (its track: one effect at a time) */
     data class Play(val id: Int, val part: Int, val lane: Int, val sound: String, val start: Int, val bars: Int, val repeats: Int,
-                    val fx: String?, val gain: Float, val pan: Float, val transpose: Int, val gesture: String? = null)
+                    val fx: String?, val gain: Float, val pan: Float, val transpose: Int, val gesture: String? = null,
+                    val speed: Float = 1f, val mode: Mode = Mode.LOOP, val seed: Int = 1,
+                    val env: FloatArray = floatArrayOf(0f, 0f, 1f, 0f), val retrig: Boolean = false, val eq: FloatArray = floatArrayOf(0f, 0f, 1000f, 0f))
 
     /** the scene, resolved: every part of every clip in the order they start, and the scene's length */
     fun schedule(s: Scene): Pair<List<Play>, Int> {
@@ -308,7 +331,8 @@ object Scenes {
         val plays = s.clips.flatMap { c ->
             val ps = c.partStarts()
             c.parts.mapIndexed { k, p ->
-                Play(c.id, k, c.lane, p.sound, (st[c.id] ?: 0) + ps[k], p.bars.coerceAtLeast(1), p.repeats.coerceAtLeast(1), p.fx, c.gain * p.gain, c.pan, p.transpose, p.gesture)
+                Play(c.id, k, c.lane, p.sound, (st[c.id] ?: 0) + ps[k], p.bars.coerceAtLeast(1), p.repeats.coerceAtLeast(1), p.fx, c.gain * p.gain, (c.pan + p.pan).coerceIn(-1f, 1f), p.transpose, p.gesture, p.speed, p.mode, p.seed,
+                    floatArrayOf(p.attack, p.decay, p.sustain, p.release), p.retrig, floatArrayOf(p.eqLow, p.eqMid, p.eqHz, p.eqHigh))
             }
         }.sortedWith(compareBy({ it.start }, { it.id }, { it.part }))
         return plays to length(s, st)
@@ -324,7 +348,7 @@ object Scenes {
             val parts = c.parts.joinToString(",", "[", "]") { p ->
                 "{\"sound\":${Json.quote(p.sound)},\"name\":${Json.quote(p.name)},\"bars\":${p.bars},\"repeats\":${p.repeats},\"gain\":${p.gain}," +
                     (p.fx?.let { "\"fx\":${Json.quote(it)}," } ?: "") + (p.gesture?.let { "\"gesture\":${Json.quote(it)}," } ?: "") +
-                    "\"transpose\":${p.transpose},\"family\":${Json.quote(p.family)}}"
+                    "\"transpose\":${p.transpose},\"pan\":${p.pan},\"speed\":${p.speed},\"mode\":\"${p.mode.code}\",\"seed\":${p.seed},\"env\":[${p.attack},${p.decay},${p.sustain},${p.release}],\"retrig\":${p.retrig},\"eq\":[${p.eqLow},${p.eqMid},${p.eqHz},${p.eqHigh}],\"family\":${Json.quote(p.family)}}"
             }
             "{\"id\":${c.id},\"name\":${Json.quote(c.name)},\"anchor\":\"${c.link.anchor.code}\",\"to\":${c.link.to},\"offset\":${c.link.offset}," +
                 "\"lane\":${c.lane},\"gain\":${c.gain},\"pan\":${c.pan},\"parts\":$parts}"
@@ -348,7 +372,17 @@ object Scenes {
                 transpose = Json.num(p, "transpose")?.toInt() ?: 0,
                 family = Json.str(p, "family") ?: "",
                 gesture = Json.str(p, "gesture"),
-            )
+                pan = (Json.num(p, "pan")?.toFloat() ?: 0f).coerceIn(-1f, 1f),
+                speed = (Json.num(p, "speed")?.toFloat() ?: 1f).coerceIn(0.25f, 4f),
+                mode = Mode.of(Json.str(p, "mode")),
+                seed = Json.num(p, "seed")?.toInt() ?: 1,
+            ).also { q ->
+                val e = Json.arr(p["env"])?.mapNotNull { (it as? Number)?.toFloat() }
+                if (e != null && e.size == 4) { q.attack = e[0].coerceIn(0f, 30f); q.decay = e[1].coerceIn(0f, 30f); q.sustain = e[2].coerceIn(0f, 1f); q.release = e[3].coerceIn(0f, 60f) }
+                q.retrig = p["retrig"] == true
+                val k = Json.arr(p["eq"])?.mapNotNull { (it as? Number)?.toFloat() }
+                if (k != null && k.size == 4) { q.eqLow = k[0].coerceIn(-24f, 24f); q.eqMid = k[1].coerceIn(-24f, 24f); q.eqHz = k[2].coerceIn(80f, 12000f); q.eqHigh = k[3].coerceIn(-24f, 24f) }
+            }
             val clips = (Json.arr(m["clips"]) ?: emptyList()).mapNotNull { Json.obj(it) }.map { c ->
                 val list = Json.arr(c["parts"])?.mapNotNull { Json.obj(it) }?.map { part(it) }?.toMutableList()
                     // (0.73.0 wrote one sound per clip, its fields on the clip: one part)

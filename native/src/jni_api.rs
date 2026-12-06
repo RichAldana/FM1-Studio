@@ -1022,11 +1022,14 @@ pub extern "system" fn Java_app_fm1mix_Native_holdTempo(_e: JNIEnv, _c: JClass, 
 /// Sound `index` of the scene player: `data` interleaved by `channels` at `rate`, fitted to `target` frames (0: as it
 /// is). Off the audio thread. Its length in frames, 0 when refused.
 #[no_mangle]
-pub extern "system" fn Java_app_fm1mix_Native_sceneSound(env: JNIEnv, _c: JClass, index: jint, data: JFloatArray, channels: jint, rate: jint, target: jint) -> jint {
+pub extern "system" fn Java_app_fm1mix_Native_sceneSound(env: JNIEnv, _c: JClass, index: jint, data: JFloatArray, channels: jint, rate: jint, target: jint,
+    semis: jfloat, speed: jfloat, mode: jint, steps: jint, seed: jint,
+    eq_low: jfloat, eq_mid: jfloat, eq_hz: jfloat, eq_high: jfloat) -> jint {
     let n = env.get_array_length(&data).unwrap_or(0).max(0) as usize;
     let mut buf = vec![0f32; n];
     if env.get_float_array_region(&data, 0, &mut buf).is_err() { return 0; }
-    std::panic::catch_unwind(|| crate::scene::set_sound(index.max(0) as usize, &buf, channels.max(0) as usize, rate.max(0) as u32, target.max(0) as usize))
+    std::panic::catch_unwind(|| crate::scene::set_sound(index.max(0) as usize, &buf, channels.max(0) as usize, rate.max(0) as u32, target.max(0) as usize,
+        semis, speed, mode.clamp(0, 4) as u8, steps.max(0) as usize, seed as u32, [eq_low, eq_mid, eq_hz, eq_high]))
         .unwrap_or(0) as jint
 }
 
@@ -1034,25 +1037,29 @@ pub extern "system" fn Java_app_fm1mix_Native_sceneSound(env: JNIEnv, _c: JClass
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_sceneClearSounds(_e: JNIEnv, _c: JClass) { crate::scene::clear_sounds(); }
 
-/// A scene to play: `ints` 7 a part (sound, lane, start bar, bars, repeats, effect index or -1, borrowed track or -1),
-/// `floats` 2 a part (gain, pan), `gest` each part's pad gesture (its count, then beat, x, y, down per point); `total` bars, `passes` (0: for ever), its tempo, its number; `when` 0 at once,
+/// A scene to play: `ints` 9 a part (sound, lane, start bar, bars, repeats, effect index or -1, borrowed track or -1, mode,
+/// envelope again at each pass 0/1), `floats` 6 a part (gain, pan, attack, decay in s, sustain 0..1, release in s),
+/// `gest` each part's pad gesture (its count, then beat, x, y, down per point); `total` bars, `passes` (0: for ever), its tempo, its number; `when` 0 at once,
 /// 1 at the next bar, 2 at the scene's end (when one plays).
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_sceneQueue(env: JNIEnv, _c: JClass, ints: JIntArray, floats: JFloatArray,
-    gest: JFloatArray, total: jint, passes: jint, bpm: jdouble, tag: jint, when: jint) {
+    gest: JFloatArray, total: jint, passes: jint, bpm: jdouble, tag: jint, when: jint, from: jint, to: jint) {
     let ni = env.get_array_length(&ints).unwrap_or(0).max(0) as usize;
     let nf = env.get_array_length(&floats).unwrap_or(0).max(0) as usize;
     let mut iv = vec![0i32; ni];
     let mut fv = vec![0f32; nf];
     if env.get_int_array_region(&ints, 0, &mut iv).is_err() || env.get_float_array_region(&floats, 0, &mut fv).is_err() { return; }
-    let count = (ni / 7).min(nf / 2);
+    let count = (ni / 9).min(nf / 6);
     let plays = (0..count).map(|k| {
-        let i = &iv[7 * k..7 * k + 7];
+        let i = &iv[9 * k..9 * k + 9];
+        let fl = &fv[6 * k..6 * k + 6];
+        let fr = |sec: f32| (sec.clamp(0.0, 60.0) * 44100.0) as f32;
         crate::scene::Play {
             sound: i[0].max(0) as usize, lane: i[1].clamp(0, crate::scene::LANES as i32 - 1) as usize,
             start: i[2].max(0) as u32, bars: i[3].max(1) as u32, repeats: i[4].max(1) as u32,
             fx: i[5], track: if (0..crate::scene::FX_TRACKS as i32).contains(&i[6]) { i[6] } else { -1 },
-            gain: fv[2 * k].clamp(0.0, 2.0), pan: fv[2 * k + 1].clamp(-1.0, 1.0),
+            gain: fl[0].clamp(0.0, 2.0), pan: fl[1].clamp(-1.0, 1.0), mode: i[7].clamp(0, 4) as u8,
+            env: crate::scene::Env { a: fr(fl[2]), d: fr(fl[3]), s: fl[4].clamp(0.0, 1.0), r: fr(fl[5]), retrig: i[8] != 0 },
         }
     }).collect();
     // the gestures: per part, its count of points, then 4 values a point (beat, x, y, down 0/1)
@@ -1073,7 +1080,8 @@ pub extern "system" fn Java_app_fm1mix_Native_sceneQueue(env: JNIEnv, _c: JClass
         pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         gestures.push(pts);
     }
-    let s = crate::scene::Sched { plays, total: total.max(1) as u32, passes: passes.max(0) as u32, bpm: bpm.clamp(30.0, 300.0), tag, gestures };
+    let s = crate::scene::Sched { plays, total: total.max(1) as u32, passes: passes.max(0) as u32, bpm: bpm.clamp(30.0, 300.0), tag, gestures,
+        region: if to > from && from >= 0 { Some((from as u32, to as u32)) } else { None } };
     let _ = std::panic::catch_unwind(move || crate::scene::queue(s, when.clamp(0, 2) as u8));
 }
 

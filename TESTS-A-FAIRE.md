@@ -963,3 +963,28 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 3. Lecture. Attendu : le son sort, la tête de lecture avance. Sinon la fenêtre « Pas de son » donne la cause : noter son texte et les chiffres.
 4. Ajouter une 2e boucle sur une autre piste, lier « avec la 1re », relancer : les deux jouent ensemble en place.
 5. 🎛 effet sur un bloc › choisir un effet : audible. ● Enregistrer un geste au pad : rejoué au passage suivant.
+
+## 0.77.2 — chiffres de diagnostic en plus
+- La fenêtre « Pas de son » donne aussi : appels joués, position (en milliers d'images), appels du moteur depuis le lancement. Si « depuis le lancement » vaut 0, le moteur audio est bloqué ; sinon la scène ne progresse pas.
+
+## 0.78.0 — le son d'un morceau, l'enregistrement du geste en boucle
+- Carte du bloc : l'icône « volume » devient « son » (forme d'onde). Elle ouvre un mini-volet : morceau (si le clip en a plusieurs), volume (0 à 150 %, curseur continu), panoramique, transposition (−24 à +24 demi-tons), vitesse (×¼ à ×4, hauteur inchangée, ÷2 ×1 ×2), lecture de la boucle (Boucle, Une fois, Inversée, Au hasard, Glitch), « Autre tirage » pour Au hasard et Glitch, « Découper ce son… » (ouvre le slicer sur le son). Toucher une valeur la remet à zéro.
+- Les changements s'entendent au prochain lancement de la scène (la scène en cours ne change pas).
+- Une fois : le son garde sa longueur et ne se répète pas. Boucle : il se répète sur la durée du morceau (utile avec la vitesse ×2).
+- Enregistrer un geste (🎛 › ● Enregistrer) : la scène tourne en boucle de la mesure qui précède le morceau à sa fin ; chaque tour est une prise, « Garder » retient la dernière. « Arrêter » coupe.
+- À écouter : transposition +7 / −5 sans changer la durée ; vitesse ×2 (le son se répète deux fois) ; Inversée ; Au hasard / Glitch avec « Autre tirage » ; Une fois sur un coup de batterie.
+- Étape 2 (à faire) : enveloppe ADSR avec release long, égaliseur.
+
+## 0.79.0 — enveloppe et égaliseur par morceau (étape 2)
+- Icône « son » › trois onglets : Son, Enveloppe, Égaliseur.
+- Enveloppe : attaque et déclin (0 à 10 s), maintien (0 à 100 %), relâchement (0 à 30 s). « Sur tout le morceau » ou « À chaque passage ». Le relâchement continue le son après la fin du morceau, par-dessus ce qui suit sur la ligne.
+- Égaliseur : graves (200 Hz), médiums (fréquence réglable de 150 Hz à 6 kHz), aigus (4 kHz), ±18 dB.
+- À écouter : une attaque de 2 s sur une nappe ; un relâchement de 10 s en fin de scène ; graves −18 dB sur une batterie ; médiums +6 dB vers 2 kHz sur une voix.
+- Limite : le relâchement est coupé quand la scène repart du début ou s'arrête.
+
+## 0.80.0 — le panneau Son comme la maquette
+- Onglet Son : les 5 modes en tuiles à icône (Boucle, Une fois, Inversée, Hasard, Glitch) ; tuiles « Découper ce son… » et « Autre tirage ».
+- Onglet Enveloppe : la courbe ADSR, ses 4 points à tirer au doigt (attaque ; déclin et maintien ; maintien ; relâchement), le trait « fin du morceau » ; les curseurs suivent ; préréglages Plat, Fondu d'entrée, Coup, Longue queue.
+- Onglet Égaliseur : la courbe réelle des filtres, 3 points de couleur (haut/bas = gain ; médiums : gauche/droite = fréquence) ; 3 cartes de bandes (toucher = ses curseurs) ; préréglages Plat, Moins de boue, Présence, Téléphone.
+- Geste au pad : barre « mesure d'avant / morceau » avec la tête de lecture ; « ● Enregistrement · prise N · mesure X » ; la prise précédente reste en trace pâle sous la prise en cours.
+- Vérifier : tirer un point de courbe ne fait pas défiler le volet ; les icônes des tuiles sont lisibles.

@@ -129,6 +129,27 @@ fun main() {
     val gb = Scenes.fromJson(Scenes.toJson(listOf(gs)))[0]
     ok(gb.clips[0].parts[0].gesture == enc && Scenes.schedule(gb).first.first { it.id == gb.clips[0].id }.gesture == enc, "the gesture in the project and in the player's list")
 
+    // a part's sound settings: in the project and back, in the player's list; an older project: the defaults
+    val sp = Scenes.demo2()
+    val q = sp.clips[0].parts[0]
+    q.gain = 0.6f; q.pan = -0.4f; q.transpose = 5; q.speed = 2f; q.mode = Scenes.Mode.GLITCH; q.seed = 42
+    val sb = Scenes.fromJson(Scenes.toJson(listOf(sp)))[0].clips[0].parts[0]
+    ok(sb.gain == 0.6f && sb.pan == -0.4f && sb.transpose == 5 && sb.speed == 2f && sb.mode == Scenes.Mode.GLITCH && sb.seed == 42, "the part's volume, pan, pitch, speed, mode and draw in the project and back")
+    val pl = Scenes.schedule(sp).first.first { it.id == sp.clips[0].id }
+    ok(pl.pan == -0.4f && pl.speed == 2f && pl.mode == Scenes.Mode.GLITCH && pl.transpose == 5 && pl.seed == 42, "the player gets them")
+    sp.clips[0].pan = 0.8f
+    ok(Scenes.schedule(sp).first.first { it.id == sp.clips[0].id }.pan == 0.4f, "the clip's pan and the part's add up")
+    ok(old.parts[0].speed == 1f && old.parts[0].mode == Scenes.Mode.LOOP && old.parts[0].pan == 0f, "an older scene: speed 1, loop, centre")
+
+    // the envelope and the equaliser
+    q.attack = 0.2f; q.decay = 0.5f; q.sustain = 0.6f; q.release = 12f; q.retrig = true; q.eqLow = -6f; q.eqMid = 3f; q.eqHz = 2500f; q.eqHigh = 4.5f
+    val eb = Scenes.fromJson(Scenes.toJson(listOf(sp)))[0].clips[0].parts[0]
+    ok(eb.attack == 0.2f && eb.decay == 0.5f && eb.sustain == 0.6f && eb.release == 12f && eb.retrig && eb.eqLow == -6f && eb.eqMid == 3f && eb.eqHz == 2500f && eb.eqHigh == 4.5f,
+        "the envelope and the equaliser in the project and back")
+    val ep = Scenes.schedule(sp).first.first { it.id == sp.clips[0].id }
+    ok(ep.env.toList() == listOf(0.2f, 0.5f, 0.6f, 12f) && ep.retrig && ep.eq.toList() == listOf(-6f, 3f, 2500f, 4.5f), "the player gets them")
+    ok(old.parts[0].sustain == 1f && old.parts[0].release == 0f && old.parts[0].eqLow == 0f, "an older scene: no envelope, a flat equaliser")
+
     println(if (fails == 0) "scene_check: all ok" else "scene_check: $fails FAILED")
     if (fails > 0) kotlin.system.exitProcess(1)
 }

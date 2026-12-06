@@ -45,7 +45,7 @@ class ScenesActivity : ComponentActivity() {
             onLink = { id -> linkSheet(id) }
             onSceneIcon = { k -> sceneIcon(k) }
             onFx = { id -> fxPanel(id) }
-            onVolume = { id -> volumePanel(id) }
+            onVolume = { id -> soundPanel(id) }
             onLength = { id -> lengthPanel(id) }
             onDelete = { id -> Scenes.remove(scene, id); selected = -1; changed() }
             onPlay = { playOrStop() }
@@ -106,11 +106,12 @@ class ScenesActivity : ComponentActivity() {
             if (err != null) say(err)
             else {
                 if (ScenePlayer.dryLanes > 0) say(tr("${ScenePlayer.dryLanes} ligne(s) avec effets jouent sans effet : 4 lignes à effets au plus.", "${ScenePlayer.dryLanes} row(s) with effects play dry: 4 rows with effects at most."))
+                val calls0 = FloatArray(6).also { Native.sceneDebug(it) }[0]
                 // a scene that does not move, or moves without a sound: said (and the numbers, to tell what is wrong)
                 ui.postDelayed({
                     val i = ScenePlayer.info()
-                    val d = FloatArray(4); Native.sceneDebug(d)
-                    val facts = "état ${i.state}, mesure ${"%.2f".format(i.bar)}, moteur : ${d[0].toInt()} appels (${d[1].toInt()} courts, ${d[2].toInt()} occupés), sons chargés ${d[3].toInt()}"
+                    val d = FloatArray(6); Native.sceneDebug(d)
+                    val facts = "état ${i.state}, mesure ${"%.2f".format(i.bar)}, moteur : ${d[0].toInt()} appels (${d[1].toInt()} courts, ${d[2].toInt()} occupés), sons chargés ${d[3].toInt()}, appels joués ${d[4].toInt()}, position ${"%.1f".format(d[5])} k, appels depuis le lancement ${(d[0] - calls0).toInt()}"
                     val pr = getSharedPreferences("fm1mix", MODE_PRIVATE)
                     val m = FloatArray(4); Native.meters(m)
                     val why = when {
@@ -266,12 +267,104 @@ class ScenesActivity : ComponentActivity() {
         if (c.parts.size > 1) row(tr("Morceau", "Part"), *c.parts.mapIndexed { i, p -> QuickPanel.Chip("${i + 1}. ${p.name}".take(18), i == k) { pick(i) } }.toTypedArray())
     }
 
-    private fun volumePanel(id: Int) {
+    /** the sound of a part, in three tabs: its sound (volume, pan, pitch, speed, how it plays, its slicer), its
+     *  envelope (ADSR, the release after the part's end), its equaliser */
+    private fun soundPanel(id: Int) {
         val c = scene.clip(id) ?: return
+        var k = 0
+        var tab = 0
+        var band = 1
+        fun secs(v: Float) = if (v < 1f) "%d ms".format((v * 1000).toInt()) else "%.1f s".format(v)
         quick?.close()
-        quick = QuickPanel(this).show(tr("Volume · ${c.name}", "Volume · ${c.name}")) {
-            row(null, *listOf(125, 100, 75, 50, 25).map { v -> QuickPanel.Chip("$v %", (c.gain * 100).toInt() == v) { c.gain = v / 100f; changed(); refresh() } }.toTypedArray())
-            note(tr("Le volume de tout le clip. Chaque morceau a le sien dans sa fiche.", "The whole clip's volume. Each part has its own in its sheet."))
+        quick = QuickPanel(this).show(tr("Son · ${c.name}", "Sound · ${c.name}")) {
+            val part = c.parts.getOrNull(k) ?: return@show
+            partRow(c, k) { k = it; refresh() }
+            row(null, *listOf(tr("Son", "Sound"), tr("Enveloppe", "Envelope"), tr("Égaliseur", "EQ")).mapIndexed { i, t -> QuickPanel.Chip(t, tab == i) { tab = i; refresh() } }.toTypedArray())
+            when (tab) {
+                0 -> {
+                    slider(tr("Volume", "Volume"), part.gain, 0f, 1.5f, 1f, 150, { "%d %%".format((it * 100).toInt()) }) { part.gain = it; changed() }
+                    slider(tr("Panoramique", "Pan"), part.pan, -1f, 1f, 0f, 200,
+                        { if (kotlin.math.abs(it) < 0.02f) tr("centre", "centre") else if (it < 0) tr("G %d", "L %d").format((-it * 100).toInt()) else tr("D %d", "R %d").format((it * 100).toInt()) }) { part.pan = it; changed() }
+                    slider(tr("Transposition", "Pitch"), part.transpose.toFloat(), -24f, 24f, 0f, 48,
+                        { tr("%+d demi-tons", "%+d semitones").format(it.toInt()) }) { part.transpose = it.toInt(); changed() }
+                    // the speed: from ¼ to 4, even steps in octaves; ÷2 ×1 ×2 beside it
+                    slider(tr("Vitesse", "Speed"), (kotlin.math.ln(part.speed.toDouble()) / kotlin.math.ln(2.0)).toFloat(), -2f, 2f, 0f, 96,
+                        { "×%.2f".format(Math.pow(2.0, it.toDouble())) }) { part.speed = Math.pow(2.0, it.toDouble()).toFloat(); changed() }
+                    row(null,
+                        QuickPanel.Chip("÷2", part.speed == 0.5f) { part.speed = 0.5f; changed(); refresh() },
+                        QuickPanel.Chip("×1", part.speed == 1f) { part.speed = 1f; changed(); refresh() },
+                        QuickPanel.Chip("×2", part.speed == 2f) { part.speed = 2f; changed(); refresh() })
+                    tiles(tr("Lecture de la boucle", "How it plays"),
+                        *listOf(Triple(Scenes.Mode.LOOP, "loop", tr("Boucle", "Loop")), Triple(Scenes.Mode.ONCE, "once", tr("Une fois", "Once")),
+                            Triple(Scenes.Mode.REVERSE, "reverse", tr("Inversée", "Reversed")), Triple(Scenes.Mode.RANDOM, "random", tr("Hasard", "Random")),
+                            Triple(Scenes.Mode.GLITCH, "glitch", "Glitch")).map { (m, ic, t) ->
+                            QuickPanel.Tile(ic, t, part.mode == m) { part.mode = m; changed(); refresh() } }.toTypedArray())
+                    val drawn = part.mode == Scenes.Mode.RANDOM || part.mode == Scenes.Mode.GLITCH
+                    tiles(null,
+                        QuickPanel.Tile("scissors", tr("Découper ce son…", "Slice this sound…"), false) {
+                            startActivity(android.content.Intent(this@ScenesActivity, SlicerActivity::class.java).putExtra(SlicerActivity.EXTRA_URI, part.sound))
+                        },
+                        *(if (drawn) arrayOf(QuickPanel.Tile("dice", tr("Autre tirage", "Draw again"), false) { part.seed = (part.seed * 1103515245 + 12345) and 0x7fffffff; changed(); say(tr("Nouveau tirage : au prochain lancement.", "New draw: at the next start.")) })
+                          else emptyArray<QuickPanel.Tile>()))
+                }
+                1 -> {
+                    val ev = EnvelopeView(this@ScenesActivity).apply {
+                        a = part.attack; d = part.decay; s = part.sustain; r = part.release
+                        onChange = { part.attack = a; part.decay = d; part.sustain = s; part.release = r }
+                        onDone = { changed(); refresh() }
+                    }
+                    view(ev)
+                    // times on a square scale: fine at the short end
+                    slider(tr("Attaque", "Attack"), kotlin.math.sqrt(part.attack / 10f), 0f, 1f, 0f, 200, { secs(it * it * 10f) }) { part.attack = it * it * 10f; ev.a = part.attack; ev.invalidate(); changed() }
+                    slider(tr("Déclin", "Decay"), kotlin.math.sqrt(part.decay / 10f), 0f, 1f, 0f, 200, { secs(it * it * 10f) }) { part.decay = it * it * 10f; ev.d = part.decay; ev.invalidate(); changed() }
+                    slider(tr("Maintien", "Sustain"), part.sustain, 0f, 1f, 1f, 100, { "%d %%".format((it * 100).toInt()) }) { part.sustain = it; ev.s = it; ev.invalidate(); changed() }
+                    slider(tr("Relâchement (après la fin du morceau)", "Release (after the part's end)"), kotlin.math.sqrt(part.release / 30f), 0f, 1f, 0f, 300, { secs(it * it * 30f) }) { part.release = it * it * 30f; ev.r = part.release; ev.invalidate(); changed() }
+                    row(tr("L'enveloppe joue…", "The envelope plays…"),
+                        QuickPanel.Chip(tr("Sur tout le morceau", "Over the whole part"), !part.retrig) { part.retrig = false; changed(); refresh() },
+                        QuickPanel.Chip(tr("À chaque passage", "At each pass"), part.retrig) { part.retrig = true; changed(); refresh() })
+                    fun preset(t: String, a: Float, d: Float, s: Float, r: Float) = QuickPanel.Chip(t, part.attack == a && part.decay == d && part.sustain == s && part.release == r) {
+                        part.attack = a; part.decay = d; part.sustain = s; part.release = r; changed(); refresh() }
+                    row(tr("Préréglages", "Presets"),
+                        preset(tr("Plat", "Flat"), 0f, 0f, 1f, 0f),
+                        preset(tr("Fondu d'entrée", "Fade in"), 2f, 0f, 1f, 1f),
+                        preset(tr("Coup", "Hit"), 0.005f, 0.3f, 0f, 0.15f),
+                        preset(tr("Longue queue", "Long tail"), 0.01f, 0f, 1f, 12f))
+                    note(tr("Tire les points de la courbe, ou règle les curseurs. Le relâchement continue après la fin du morceau, par-dessus ce qui suit sur la ligne.",
+                        "Drag the curve's points, or use the sliders. The release goes on after the part's end, over what follows on the row."))
+                }
+                else -> {
+                    fun db(v: Float) = if (kotlin.math.abs(v) < 0.05f) "0 dB" else "%+.1f dB".format(v)
+                    fun hzs(v: Float) = if (v >= 1000f) "%.1f kHz".format(v / 1000f) else "%d Hz".format(v.toInt())
+                    val eqv = EqView(this@ScenesActivity).apply {
+                        low = part.eqLow; mid = part.eqMid; hz = part.eqHz; high = part.eqHigh; selected = band
+                        onChange = { part.eqLow = low; part.eqMid = mid; part.eqHz = hz; part.eqHigh = high }
+                        onDone = { band = selected; changed(); refresh() }
+                    }
+                    view(eqv)
+                    cards(
+                        QuickPanel.Card(tr("Graves", "Bass"), db(part.eqLow), "200 Hz", EqView.COLORS[0], band == 0) { band = 0; refresh() },
+                        QuickPanel.Card(tr("Médiums", "Middle"), db(part.eqMid), hzs(part.eqHz), EqView.COLORS[1], band == 1) { band = 1; refresh() },
+                        QuickPanel.Card(tr("Aigus", "Treble"), db(part.eqHigh), "4 kHz", EqView.COLORS[2], band == 2) { band = 2; refresh() })
+                    when (band) {
+                        0 -> slider(tr("Graves : gain", "Bass: gain"), part.eqLow, -18f, 18f, 0f, 72, { db(it) }) { part.eqLow = it; eqv.low = it; eqv.invalidate(); changed() }
+                        2 -> slider(tr("Aigus : gain", "Treble: gain"), part.eqHigh, -18f, 18f, 0f, 72, { db(it) }) { part.eqHigh = it; eqv.high = it; eqv.invalidate(); changed() }
+                        else -> {
+                            slider(tr("Médiums : gain", "Middle: gain"), part.eqMid, -18f, 18f, 0f, 72, { db(it) }) { part.eqMid = it; eqv.mid = it; eqv.invalidate(); changed() }
+                            // the middle's frequency, from 150 Hz to 6 kHz on a log scale
+                            slider(tr("Médiums : fréquence", "Middle: frequency"), kotlin.math.ln(part.eqHz / 150f) / kotlin.math.ln(40f), 0f, 1f, kotlin.math.ln(1000f / 150f) / kotlin.math.ln(40f), 120,
+                                { hzs(150f * Math.pow(40.0, it.toDouble()).toFloat()) }) { part.eqHz = 150f * Math.pow(40.0, it.toDouble()).toFloat(); eqv.hz = part.eqHz; eqv.invalidate(); changed() }
+                        }
+                    }
+                    fun preset(t: String, lo: Float, mi: Float, f: Float, hi: Float) = QuickPanel.Chip(t, part.eqLow == lo && part.eqMid == mi && part.eqHz == f && part.eqHigh == hi) {
+                        part.eqLow = lo; part.eqMid = mi; part.eqHz = f; part.eqHigh = hi; changed(); refresh() }
+                    row(tr("Préréglages", "Presets"),
+                        preset(tr("Plat", "Flat"), 0f, 0f, 1000f, 0f),
+                        preset(tr("Moins de boue", "Less mud"), -3f, -4f, 350f, 0f),
+                        preset(tr("Présence", "Presence"), 0f, 4f, 3000f, 2f),
+                        preset(tr("Téléphone", "Telephone"), -18f, 6f, 1500f, -18f))
+                }
+            }
+            note(tr("Touche une valeur pour la remettre à zéro. Les changements s'entendent au prochain lancement de la scène.", "Tap a value to reset it. Changes are heard the next time the scene starts."))
         }
     }
 
@@ -452,9 +545,11 @@ class ScenesActivity : ComponentActivity() {
             addView(status); addView(padV)
         }
         val got = ArrayList<Scenes.Pt>()
+        var take: List<Scenes.Pt>? = null     // the last whole lap, the one "Keep" puts in the part
+        var laps = 0
         var startBar = 0f; var lenBars = 1f
         var lastBar = -1f; var lastAt = 0L
-        var phase = 0                       // 0 waiting, 1 playing before the part, 2 recording, 3 done
+        var phase = 0                       // 0 waiting, 1 playing before the part, 2 recording, 3 stopped
         fun place() {
             val st = Scenes.starts(scene)
             startBar = ((st[id] ?: 0) + (scene.clip(id)?.partStarts()?.getOrNull(k) ?: 0)).toFloat()
@@ -462,8 +557,8 @@ class ScenesActivity : ComponentActivity() {
         }
         fun say(t: String) { status.text = t }
         place()
-        say(tr("« Enregistrer » : la scène part du début ; ton geste est gardé pendant « ${part.name} » (mesures ${startBar.toInt() + 1} à ${(startBar + lenBars).toInt()}). Le pad s'entend dès que la scène joue.",
-            "\"Record\": the scene plays from its start; your gesture is kept while \"${part.name}\" plays (bars ${startBar.toInt() + 1} to ${(startBar + lenBars).toInt()}). The pad is heard as soon as the scene plays."))
+        say(tr("« Enregistrer » : la scène joue en boucle de la mesure ${maxOf(0, startBar.toInt())} à la fin de « ${part.name} » (mesure ${(startBar + lenBars).toInt()}). Joue le pad pendant le morceau : chaque tour est une prise, « Garder » retient la dernière.",
+            "\"Record\": the scene loops from bar ${maxOf(0, startBar.toInt())} to the end of \"${part.name}\" (bar ${(startBar + lenBars).toInt()}). Play the pad over the part: each lap is a take, \"Keep\" takes the last one."))
         val lane = c.lane
         padV.onFinger = { x, y, down ->
             val heard = ScenePlayer.touch(lane, x, y, down)
@@ -480,22 +575,29 @@ class ScenesActivity : ComponentActivity() {
             override fun run() {
                 val i = ScenePlayer.info()
                 if (i.state == 1 && i.tag == sceneIdx) {
+                    // the bar went back: a lap is over, its gesture is a take
+                    if (lastBar >= 0f && i.bar < lastBar - 0.3f) endTake()
                     lastBar = i.bar; lastAt = System.currentTimeMillis()
-                    if (phase == 1 && i.bar >= startBar) { phase = 2; padV.recording = true; say(tr("● Enregistrement…", "● Recording…")) }
-                    if (phase == 1) say(tr("La scène joue : « ${part.name} » commence dans ${"%.1f".format(startBar - i.bar)} mesure(s).", "The scene plays: \"${part.name}\" starts in ${"%.1f".format(startBar - i.bar)} bar(s)."))
-                    padV.progress = if (phase == 2) (i.bar - startBar) / lenBars else -1f
-                    if (phase == 2 && i.bar >= startBar + lenBars) finish()
-                } else if (phase == 2) finish()
+                    if (phase == 1 && i.bar >= startBar) { phase = 2; got.clear(); padV.recording = true; say(tr("● Enregistrement · prise ${laps + 1}", "● Recording · take ${laps + 1}")) }
+                    val from = maxOf(0f, startBar - 1f); val to = startBar + lenBars
+                    padV.regionStart = (startBar - from) / (to - from); padV.regionPos = ((i.bar - from) / (to - from)).coerceIn(0f, 1f)
+                    if (phase == 2) say(tr("● Enregistrement · prise ${laps + 1} · mesure %.1f", "● Recording · take ${laps + 1} · bar %.1f").format(i.bar + 1))
+                    if (phase == 1 && take == null) say(tr("« ${part.name} » commence dans ${"%.1f".format(maxOf(0f, startBar - i.bar))} mesure(s).", "\"${part.name}\" starts in ${"%.1f".format(maxOf(0f, startBar - i.bar))} bar(s)."))
+                } else if (phase in 1..2) { phase = 3; padV.recording = false; padV.regionPos = -1f; say(tr("La scène s'est arrêtée.", "The scene stopped.")); dlg?.getButton(AlertDialog.BUTTON_NEUTRAL)?.text = tr("Enregistrer", "Record") }
                 if (phase in 1..2) ui.postDelayed(this, 30)
             }
-            fun finish() {
-                phase = 3; padV.recording = false; padV.progress = -1f
-                ScenePlayer.stop(this@ScenesActivity)
+            fun endTake() {
+                if (phase != 2) return
                 if (got.isNotEmpty() && got.last().down) got += Scenes.Pt(lenBars * 4f - 0.01f, got.last().x, got.last().y, false)
-                say(if (got.isEmpty()) tr("Aucun geste pendant le morceau : rien à garder. Recommence quand tu veux.", "No gesture during the part: nothing to keep. Try again when you like.")
-                    else tr("Geste enregistré (${got.size} points). « Garder » le remplace dans le morceau.", "Gesture recorded (${got.size} points). \"Keep\" puts it in the part."))
-                dlg?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = got.isNotEmpty()
-                dlg?.getButton(AlertDialog.BUTTON_NEUTRAL)?.text = tr("Recommencer", "Again")
+                laps++
+                padV.recording = false
+                if (got.isNotEmpty()) {
+                    take = ArrayList(got); padV.ghost = take!!; padV.trace = emptyList()
+                    say(tr("Prise ${laps} : ${got.size} points. « Garder » la retient ; joue encore pour la remplacer.", "Take ${laps}: ${got.size} points. \"Keep\" takes it; play again to replace it."))
+                    dlg?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
+                } else say(tr("Prise ${laps} : aucun geste. Joue pendant le morceau.", "Take ${laps}: no gesture. Play during the part."))
+                got.clear()
+                phase = 1
             }
         }
         dlg = AlertDialog.Builder(this)
@@ -508,15 +610,25 @@ class ScenesActivity : ComponentActivity() {
         dlg.setOnShowListener {
             dlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
             dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                part.gesture = Scenes.encodeGesture(got); changed(); dlg.dismiss()
-                say(tr("Geste gardé.", "Gesture kept."))
+                val t = take
+                if (t != null) { part.gesture = Scenes.encodeGesture(t); changed(); say(tr("Geste gardé.", "Gesture kept.")) }
+                dlg.dismiss()
             }
             dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                got.clear(); padV.trace = emptyList(); place()
+                if (phase in 1..2) {            // "Stop"
+                    ui.removeCallbacks(poll); phase = 3; padV.recording = false; padV.regionPos = -1f
+                    ScenePlayer.stop(this)
+                    dlg.getButton(AlertDialog.BUTTON_NEUTRAL).text = tr("Enregistrer", "Record")
+                    say(if (take != null) tr("Arrêté. « Garder » retient la dernière prise.", "Stopped. \"Keep\" takes the last take.") else tr("Arrêté.", "Stopped."))
+                    return@setOnClickListener
+                }
+                got.clear(); take = null; laps = 0; lastBar = -1f; padV.trace = emptyList(); padV.ghost = Scenes.decodeGesture(part.gesture); place()
+                dlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
                 phase = 1
+                dlg.getButton(AlertDialog.BUTTON_NEUTRAL).text = tr("Arrêter", "Stop")
                 say(tr("Préparation des sons…", "Getting the sounds ready…"))
-                ScenePlayer.play(this, sceneIdx, view.bpm, ScenePlayer.WHEN_NOW, skip = id to k) { err ->
-                    if (err != null) { phase = 0; say(err) } else ui.post(poll)
+                ScenePlayer.play(this, sceneIdx, view.bpm, ScenePlayer.WHEN_NOW, skip = id to k, region = maxOf(0, startBar.toInt() - 1) to (startBar + lenBars).toInt()) { err ->
+                    if (err != null) { phase = 0; say(err); dlg.getButton(AlertDialog.BUTTON_NEUTRAL).text = tr("Enregistrer", "Record") } else ui.post(poll)
                 }
             }
         }

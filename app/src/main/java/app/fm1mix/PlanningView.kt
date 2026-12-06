@@ -291,7 +291,7 @@ class PlanningView(ctx: Context) : View(ctx) {
         text(cv, sub, pl + g + 14f * d, cardTop + 50f * d, 12f, MUTED, false, pr - pl - 2 * g - 28f * d)
         button(cv, linkR, "link", 18f)
         button(cv, fxR, "fx", 18f)
-        button(cv, volR, "volume", 18f)
+        button(cv, volR, "sound", 18f)
         button(cv, lenR, "length", 18f)
         button(cv, openR, "sheet", 18f)
         button(cv, delR, "trash", 18f, 0xFFE5617D.toInt())
@@ -303,50 +303,12 @@ class PlanningView(ctx: Context) : View(ctx) {
         if (t in ICONS) icon(cv, rr, t, color) else center(cv, t, rr, size, color)
     }
 
-    private val ICONS = setOf("back", "repeat", "after", "switch", "tempo", "more", "link", "fx", "volume", "length", "sheet", "trash")
+    private val ICONS = Icons.NAMES
 
-    /** a drawn icon (24-unit grid, 20 dp) in the middle of [rr] */
+    /** a drawn icon (20 dp) in the middle of [rr] */
     private fun icon(cv: Canvas, rr: RectF, name: String, color: Int) {
-        val u = 20f * d / 24f
-        cv.save(); cv.translate(rr.centerX() - 12f * u, rr.centerY() - 12f * u); cv.scale(u, u)
-        p.style = Paint.Style.STROKE; p.strokeWidth = 2f; p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND; p.color = color
-        fun line(vararg v: Float) { val q = Path(); q.moveTo(v[0], v[1]); var i = 2; while (i < v.size) { q.lineTo(v[i], v[i + 1]); i += 2 }; cv.drawPath(q, p) }
-        fun shut(vararg v: Float) { val q = Path(); q.moveTo(v[0], v[1]); var i = 2; while (i < v.size) { q.lineTo(v[i], v[i + 1]); i += 2 }; q.close(); cv.drawPath(q, p) }
-        when (name) {
-            "back" -> line(15f, 5f, 8f, 12f, 15f, 19f)
-            "repeat" -> {
-                line(17f, 2f, 21f, 6f, 17f, 10f); val a = Path(); a.moveTo(3f, 11f); a.lineTo(3f, 10f); a.quadTo(3f, 6f, 7f, 6f); a.lineTo(21f, 6f); cv.drawPath(a, p)
-                line(7f, 22f, 3f, 18f, 7f, 14f); val b = Path(); b.moveTo(21f, 13f); b.lineTo(21f, 14f); b.quadTo(21f, 18f, 17f, 18f); b.lineTo(3f, 18f); cv.drawPath(b, p)
-            }
-            "after" -> { shut(5f, 4f, 15f, 12f, 5f, 20f); line(19f, 5f, 19f, 19f) }
-            "switch" -> { line(16f, 3f, 20f, 7f, 16f, 11f); line(20f, 7f, 4f, 7f); line(8f, 21f, 4f, 17f, 8f, 13f); line(4f, 17f, 20f, 17f) }
-            "tempo" -> { shut(12f, 2f, 5f, 22f, 19f, 22f); line(12f, 17f, 16f, 8f) }
-            "more" -> { p.style = Paint.Style.FILL; for (x in floatArrayOf(5f, 12f, 19f)) cv.drawCircle(x, 12f, 1.8f, p) }
-            "link" -> {
-                cv.save(); cv.rotate(-45f, 12f, 12f)
-                cv.drawRoundRect(RectF(1f, 8.5f, 13f, 15.5f), 3.5f, 3.5f, p); cv.drawRoundRect(RectF(11f, 8.5f, 23f, 15.5f), 3.5f, 3.5f, p)
-                cv.restore()
-            }
-            "fx" -> {
-                line(4f, 21f, 4f, 14f); line(4f, 10f, 4f, 3f); line(12f, 21f, 12f, 12f); line(12f, 8f, 12f, 3f); line(20f, 21f, 20f, 16f); line(20f, 12f, 20f, 3f)
-                line(1f, 14f, 7f, 14f); line(9f, 8f, 15f, 8f); line(17f, 16f, 23f, 16f)
-            }
-            "volume" -> {
-                shut(11f, 5f, 6f, 9f, 2f, 9f, 2f, 15f, 6f, 15f, 11f, 19f)
-                cv.drawArc(RectF(6f, 7f, 18f, 17f), -50f, 100f, false, p); cv.drawArc(RectF(2f, 3f, 22f, 21f), -50f, 100f, false, p)
-            }
-            "length" -> { cv.drawCircle(12f, 13f, 8f, p); line(12f, 9f, 12f, 13f, 14f, 15f); line(9f, 2f, 15f, 2f) }
-            "sheet" -> {
-                val a = Path(); a.moveTo(14f, 2f); a.lineTo(6f, 2f); a.quadTo(4f, 2f, 4f, 4f); a.lineTo(4f, 20f); a.quadTo(4f, 22f, 6f, 22f)
-                a.lineTo(18f, 22f); a.quadTo(20f, 22f, 20f, 20f); a.lineTo(20f, 8f); a.close(); cv.drawPath(a, p); line(14f, 2f, 14f, 8f, 20f, 8f)
-            }
-            "trash" -> {
-                line(3f, 6f, 21f, 6f)
-                val a = Path(); a.moveTo(19f, 6f); a.lineTo(18f, 20f); a.quadTo(18f, 22f, 16f, 22f); a.lineTo(8f, 22f); a.quadTo(6f, 22f, 6f, 20f); a.lineTo(5f, 6f); cv.drawPath(a, p)
-                line(10f, 11f, 10f, 17f); line(14f, 11f, 14f, 17f)
-            }
-        }
-        cv.restore(); p.style = Paint.Style.FILL; p.strokeCap = Paint.Cap.BUTT; p.strokeJoin = Paint.Join.MITER; p.strokeWidth = 1f * d
+        Icons.draw(cv, p, name, rr.centerX(), rr.centerY(), 20f * d, color)
+        p.strokeWidth = 1f * d
     }
 
     private fun center(cv: Canvas, t: String, rr: RectF, size: Float, color: Int, b: Boolean = false) {

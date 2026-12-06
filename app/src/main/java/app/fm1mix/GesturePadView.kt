@@ -19,6 +19,13 @@ class GesturePadView(ctx: Context) : View(ctx) {
     /** what was recorded (drawn as a trace) */
     var trace: List<Scenes.Pt> = emptyList()
         set(v) { field = v; invalidate() }
+    /** the last take kept (drawn faint under the one being played) */
+    var ghost: List<Scenes.Pt> = emptyList()
+        set(v) { field = v; invalidate() }
+    /** the loop being recorded: where the part starts in it (0..1), where it plays now (0..1, -1: not playing) */
+    var regionStart = 0f
+    var regionPos = -1f
+        set(v) { field = v; invalidate() }
     /** the part's progress 0..1 while it records, -1 outside it */
     var progress = -1f
         set(v) { field = v; invalidate() }
@@ -46,16 +53,19 @@ class GesturePadView(ctx: Context) : View(ctx) {
             val x = pad.left + pad.width() * k / 4f; val y = pad.top + pad.height() * k / 4f
             c.drawLine(x, pad.top, x, pad.bottom, p); c.drawLine(pad.left, y, pad.right, y, p)
         }
-        // the trace recorded
-        if (trace.isNotEmpty()) {
+        // the last take (faint), then the one being played
+        fun stroke(pts: List<Scenes.Pt>, color: Int, width: Float) {
+            if (pts.isEmpty()) return
             val path = Path(); var on = false
-            for (q in trace) {
+            for (q in pts) {
                 val x = pad.left + q.x * pad.width(); val y = pad.bottom - q.y * pad.height()
                 if (q.down) { if (on) path.lineTo(x, y) else path.moveTo(x, y); on = true } else on = false
             }
-            p.style = Paint.Style.STROKE; p.strokeWidth = 2f * d; p.color = 0x99F2A93B.toInt()
+            p.style = Paint.Style.STROKE; p.strokeWidth = width * d; p.strokeJoin = Paint.Join.ROUND; p.color = color
             c.drawPath(path, p); p.style = Paint.Style.FILL
         }
+        stroke(ghost, 0x8CF2A93B.toInt(), 2.5f)
+        stroke(trace, if (recording) 0xFFE5617D.toInt() else 0xCCF2A93B.toInt(), 3f)
         // the finger
         if (fx >= 0f) {
             p.color = if (recording && progress >= 0f) 0xFFE5617D.toInt() else 0xFFF2A93B.toInt()
@@ -65,7 +75,16 @@ class GesturePadView(ctx: Context) : View(ctx) {
         p.color = 0xFF9AA0AA.toInt(); p.textSize = 12f * d
         c.drawText(xLabel, pad.left + 6f * d, height - 12f * d, p)
         c.save(); c.rotate(-90f, pad.left + 18f * d, pad.bottom - 8f * d); c.drawText(yLabel, pad.left + 18f * d, pad.bottom - 8f * d, p); c.restore()
-        if (progress >= 0f) {
+        if (regionPos >= 0f) {
+            // the loop: the bar before the part (grey), the part (dark red, filled red as it plays), where it is
+            val t0 = pad.top - 7f * d; val t1 = pad.top - 2f * d
+            val xs = pad.left + pad.width() * regionStart
+            p.color = 0xFF333944.toInt(); c.drawRect(pad.left, t0, xs, t1, p)
+            p.color = 0xFF4A2A33.toInt(); c.drawRect(xs, t0, pad.right, t1, p)
+            val xp = pad.left + pad.width() * regionPos.coerceIn(0f, 1f)
+            if (xp > xs) { p.color = 0xFFE5617D.toInt(); c.drawRect(xs, t0, xp, t1, p) }
+            p.color = 0xFFE9E6DF.toInt(); c.drawRect(xp - 1f * d, t0 - 3f * d, xp + 1f * d, t1 + 3f * d, p)
+        } else if (progress >= 0f) {
             p.color = 0xFF333944.toInt(); c.drawRect(pad.left, pad.top - 6f * d, pad.right, pad.top - 2f * d, p)
             p.color = 0xFFE5617D.toInt(); c.drawRect(pad.left, pad.top - 6f * d, pad.left + pad.width() * progress.coerceIn(0f, 1f), pad.top - 2f * d, p)
         }

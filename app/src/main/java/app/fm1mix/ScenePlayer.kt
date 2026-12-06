@@ -52,7 +52,7 @@ object ScenePlayer {
     }
 
     /** [skip]: the part (clip id, part number) whose recorded gesture is left out (one being recorded again) */
-    fun play(ctx: Context, index: Int, appBpm: Float, whenCode: Int, skip: Pair<Int, Int>? = null, done: (String?) -> Unit) {
+    fun play(ctx: Context, index: Int, appBpm: Float, whenCode: Int, skip: Pair<Int, Int>? = null, region: Pair<Int, Int>? = null, done: (String?) -> Unit) {
         val scene = SceneStore.scenes.getOrNull(index) ?: return done(tr("Scène introuvable.", "No such scene."))
         val (plays, total) = Scenes.schedule(scene)
         if (plays.isEmpty()) return done(tr("La scène est vide : pose d'abord une boucle.", "The scene is empty: put a loop first."))
@@ -66,25 +66,28 @@ object ScenePlayer {
         tracks = HashMap(trackOf)
         io.execute {
             val err = runCatching {
-                val ints = IntArray(plays.size * 7)
-                val floats = FloatArray(plays.size * 2)
+                val ints = IntArray(plays.size * 9)
+                val floats = FloatArray(plays.size * 6)
                 for ((k, p) in plays.withIndex()) {
                     val target = (p.bars * fpb).toInt()
-                    val key = "${p.sound}|$target"
+                    val steps = (p.bars * if (p.mode == Scenes.Mode.GLITCH) 16 else 8).coerceIn(4, 128)
+                    val key = "${p.sound}|$target|${p.transpose}|${p.speed}|${p.mode.code}|${p.seed}|$steps|${p.eq.joinToString(",")}"
                     val snd = keys[key] ?: run {
                         val w = WavStream.open(ctx, Uri.parse(p.sound))
                         val data = w.readAll(0, minOf(w.frames, w.rate.toLong() * 120))
                         val i = keys.size
-                        if (Native.sceneSound(i, data, w.channels, w.rate, target) <= 0) throw IllegalStateException(tr("son refusé : ", "sound refused: ") + p.sound)
+                        if (Native.sceneSound(i, data, w.channels, w.rate, target, p.transpose.toFloat(), p.speed, p.mode.engine, steps, p.seed, p.eq[0], p.eq[1], p.eq[2], p.eq[3]) <= 0) throw IllegalStateException(tr("son refusé : ", "sound refused: ") + p.sound)
                         keys[key] = i
                         i
                     }
                     val track = trackOf[p.lane] ?: -1
                     val fx = if (track >= 0) fxIndex(p.fx) else -1
-                    val o = 7 * k
+                    val o = 9 * k
                     ints[o] = snd; ints[o + 1] = p.lane; ints[o + 2] = p.start; ints[o + 3] = p.bars; ints[o + 4] = p.repeats
-                    ints[o + 5] = fx; ints[o + 6] = track
-                    floats[2 * k] = p.gain; floats[2 * k + 1] = p.pan
+                    ints[o + 5] = fx; ints[o + 6] = track; ints[o + 7] = p.mode.engine; ints[o + 8] = if (p.retrig) 1 else 0
+                    val f = 6 * k
+                    floats[f] = p.gain; floats[f + 1] = p.pan
+                    floats[f + 2] = p.env[0]; floats[f + 3] = p.env[1]; floats[f + 4] = p.env[2]; floats[f + 5] = p.env[3]
                 }
                 // each part's gesture (none for the one being recorded again)
                 val gest = ArrayList<Float>()
@@ -101,7 +104,7 @@ object ScenePlayer {
                 hold(ctx, true)
                 // "after the scene": again for ever, or N times (then the end or the next scene, queued by the screen)
                 val passes = if (scene.after == Scenes.After.RESTART) 0 else Scenes.passes(scene)
-                Native.sceneQueue(ints, floats, gest.toFloatArray(), total.coerceAtLeast(1), passes, bpm.toDouble(), index, whenCode)
+                Native.sceneQueue(ints, floats, gest.toFloatArray(), total.coerceAtLeast(1), passes, bpm.toDouble(), index, whenCode, region?.first ?: 0, region?.second ?: 0)
             }.exceptionOrNull()?.let { it.message ?: it.toString() }
             ui.post { done(err) }
         }
