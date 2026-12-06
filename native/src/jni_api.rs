@@ -1,15 +1,27 @@
 //! JNI surface: Kotlin class `app.fm1mix.Native`.
 
 use crate::engine::Engine;
-use jni::objects::{JByteArray, JClass, JFloatArray, JShortArray, JString};
+use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JShortArray, JString};
 use jni::sys::{jboolean, jbyteArray, jdouble, jfloat, jint, jstring};
 use jni::JNIEnv;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
-static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+/// The engine. 0.72 (step A): a read-write lock, so the screen's many short calls and the audio callback read it
+/// side by side; only a start or a stop takes it alone (and the callback never waits for those: it plays silence).
+static ENGINE: RwLock<Option<Engine>> = RwLock::new(None);
 
 fn with<R>(f: impl FnOnce(&Engine) -> R) -> Option<R> {
-    let g = ENGINE.lock().unwrap_or_else(|p| p.into_inner());
+    let g = ENGINE.read().unwrap_or_else(|p| p.into_inner());
+    g.as_ref().map(f)
+}
+
+/// As [with], never waiting: None while a start or a stop holds the engine (the audio callback's way)
+fn with_now<R>(f: impl FnOnce(&Engine) -> R) -> Option<R> {
+    let g = match ENGINE.try_read() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
     g.as_ref().map(f)
 }
 
@@ -27,7 +39,7 @@ pub extern "system" fn Java_app_fm1mix_Native_start(
         Err(e) => return jstr(&mut env, &format!("package: {e}")),
     };
     let flash = if flash.is_null() { None } else { env.convert_byte_array(&flash).ok() };
-    let mut g = ENGINE.lock().unwrap_or_else(|p| p.into_inner());
+    let mut g = ENGINE.write().unwrap_or_else(|p| p.into_inner());
     if let Some(old) = g.take() {
         old.stop();
     }
@@ -50,7 +62,7 @@ pub extern "system" fn Java_app_fm1mix_Native_start(
 /// Stop and return the flash image (null when nothing ran).
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_stop(env: JNIEnv, _c: JClass) -> jbyteArray {
-    let e = ENGINE.lock().unwrap_or_else(|p| p.into_inner()).take();
+    let e = ENGINE.write().unwrap_or_else(|p| p.into_inner()).take();
     match e {
         Some(e) => {
             let flash = e.stop();
@@ -185,7 +197,7 @@ pub extern "system" fn Java_app_fm1mix_Native_readMixed(
 
 /// what out.rs's callback mixes with: the engine's block, or false when nothing runs
 fn mix_out(buf: &mut [i16], ge: f32, gx: f32, gr: f32) -> bool {
-    with(|e| e.read_mixed_rec(buf, ge, gx, gr)).is_some()
+    with_now(|e| e.read_mixed_rec(buf, ge, gx, gr)).is_some()
 }
 
 /// Open the phone's output on `device` (an AudioDeviceInfo id, 0: Android's choice) at its own rate. Returns
@@ -1002,4 +1014,80 @@ pub extern "system" fn Java_app_fm1mix_Native_loopPrerender(_e: JNIEnv, _c: JCla
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_holdTempo(_e: JNIEnv, _c: JClass, on: jni::sys::jboolean) {
     crate::fx::HOLD_TEMPO.store(on != 0, std::sync::atomic::Ordering::Relaxed);
+}
+
+
+// ------------------------------------------------------------------ the scene player (scene.rs, 0.74)
+
+/// Sound `index` of the scene player: `data` interleaved by `channels` at `rate`, fitted to `target` frames (0: as it
+/// is). Off the audio thread. Its length in frames, 0 when refused.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_sceneSound(env: JNIEnv, _c: JClass, index: jint, data: JFloatArray, channels: jint, rate: jint, target: jint) -> jint {
+    let n = env.get_array_length(&data).unwrap_or(0).max(0) as usize;
+    let mut buf = vec![0f32; n];
+    if env.get_float_array_region(&data, 0, &mut buf).is_err() { return 0; }
+    std::panic::catch_unwind(|| crate::scene::set_sound(index.max(0) as usize, &buf, channels.max(0) as usize, rate.max(0) as u32, target.max(0) as usize))
+        .unwrap_or(0) as jint
+}
+
+/// The scene player's sounds let go (when stopped)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_sceneClearSounds(_e: JNIEnv, _c: JClass) { crate::scene::clear_sounds(); }
+
+/// A scene to play: `ints` 7 a part (sound, lane, start bar, bars, repeats, effect index or -1, borrowed track or -1),
+/// `floats` 2 a part (gain, pan), `gest` each part's pad gesture (its count, then beat, x, y, down per point); `total` bars, `passes` (0: for ever), its tempo, its number; `when` 0 at once,
+/// 1 at the next bar, 2 at the scene's end (when one plays).
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_sceneQueue(env: JNIEnv, _c: JClass, ints: JIntArray, floats: JFloatArray,
+    gest: JFloatArray, total: jint, passes: jint, bpm: jdouble, tag: jint, when: jint) {
+    let ni = env.get_array_length(&ints).unwrap_or(0).max(0) as usize;
+    let nf = env.get_array_length(&floats).unwrap_or(0).max(0) as usize;
+    let mut iv = vec![0i32; ni];
+    let mut fv = vec![0f32; nf];
+    if env.get_int_array_region(&ints, 0, &mut iv).is_err() || env.get_float_array_region(&floats, 0, &mut fv).is_err() { return; }
+    let count = (ni / 7).min(nf / 2);
+    let plays = (0..count).map(|k| {
+        let i = &iv[7 * k..7 * k + 7];
+        crate::scene::Play {
+            sound: i[0].max(0) as usize, lane: i[1].clamp(0, crate::scene::LANES as i32 - 1) as usize,
+            start: i[2].max(0) as u32, bars: i[3].max(1) as u32, repeats: i[4].max(1) as u32,
+            fx: i[5], track: if (0..crate::scene::FX_TRACKS as i32).contains(&i[6]) { i[6] } else { -1 },
+            gain: fv[2 * k].clamp(0.0, 2.0), pan: fv[2 * k + 1].clamp(-1.0, 1.0),
+        }
+    }).collect();
+    // the gestures: per part, its count of points, then 4 values a point (beat, x, y, down 0/1)
+    let ng = env.get_array_length(&gest).unwrap_or(0).max(0) as usize;
+    let mut gv = vec![0f32; ng];
+    let _ = env.get_float_array_region(&gest, 0, &mut gv);
+    let mut gestures = Vec::with_capacity(count);
+    let mut at = 0usize;
+    for _ in 0..count {
+        let c = gv.get(at).map_or(0, |&v| v.max(0.0) as usize);
+        at += 1;
+        let mut pts = Vec::with_capacity(c.min(4096));
+        for _ in 0..c {
+            if at + 4 > gv.len() { break; }
+            pts.push((gv[at], gv[at + 1].clamp(0.0, 1.0), gv[at + 2].clamp(0.0, 1.0), gv[at + 3] > 0.5));
+            at += 4;
+        }
+        pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        gestures.push(pts);
+    }
+    let s = crate::scene::Sched { plays, total: total.max(1) as u32, passes: passes.max(0) as u32, bpm: bpm.clamp(30.0, 300.0), tag, gestures };
+    let _ = std::panic::catch_unwind(move || crate::scene::queue(s, when.clamp(0, 2) as u8));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_sceneStop(_e: JNIEnv, _c: JClass) { crate::scene::stop(); }
+
+/// [state (0 stopped, 1 playing, 2 ended), bar, pass, scene number]
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_sceneInfo(env: JNIEnv, _c: JClass, out: JFloatArray) {
+    let _ = env.set_float_array_region(&out, 0, &crate::scene::info());
+}
+
+/// Effect `index` made ready on track `track` without choosing it (the scene player picks it at its bar)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_fxPrepare(_e: JNIEnv, _c: JClass, track: jint, index: jint) {
+    let _ = std::panic::catch_unwind(|| crate::fx::prepare(track.max(0) as usize, index));
 }

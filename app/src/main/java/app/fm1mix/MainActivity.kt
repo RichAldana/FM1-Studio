@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.70.6"
+const val APP_VERSION = "0.76.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -106,7 +106,15 @@ class MainActivity : ComponentActivity() {
     /** the functions turned off in Réglages › Mon interface (InterfaceChoices.kt): their pages are not there, their sound is not made */
     private var ifOffSet: Set<String>? = null      // (read at first use: prefs needs the Activity attached, not yet in its constructor)
     private var ifOff: Set<String>
-        get() = ifOffSet ?: InterfaceChoices.offOf(prefs.getString("ifOff", null)).also { ifOffSet = it }
+        get() = ifOffSet ?: run {
+            var off = InterfaceChoices.offOf(prefs.getString("ifOff", null))
+            // (0.71.2: Motion is off unless asked for in Ma session: turned off once for what was kept before)
+            if (!prefs.getBoolean("motionOffDone", false)) {
+                off = off + "motion"
+                prefs.edit().putBoolean("motionOffDone", true).putString("ifOff", InterfaceChoices.offText(off)).apply()
+            }
+            off
+        }.also { ifOffSet = it }
         set(v) { ifOffSet = v }
     private fun ifOn(id: String) = id !in ifOff
     /** the firmware manager (FirmwareManager.kt): the real FM-1 flashed, backed up, the bank */
@@ -536,6 +544,10 @@ class MainActivity : ComponentActivity() {
         nav(tr("Reprendre mes anciens fichiers", "Take back my old files"), null, tr("Enregistrements, projets, firmwares, set-ups", "Recordings, projects, firmwares, set-ups")) {
             sh.push(tr("Reprendre mes anciens fichiers", "Take back my old files")) { recoveryPage() } }
         group(tr("Audio", "Audio"))
+        nav(tr("Scènes", "Scenes"), null, tr("Assembler des boucles de la banque en scènes (planning). Le panneau des 4 boucles n'est pas touché", "Put sounds of the bank together in scenes (planning). The 4 loops' panel is not touched")) {
+            sh.close(); startActivity(android.content.Intent(this@MainActivity, ScenesActivity::class.java).putExtra(ScenesActivity.EXTRA_BPM, loopBank.tempo)) }
+        nav(tr("Banque de sons", "Sound bank"), null, tr("Tes sons classés par famille : chercher, renommer, reclasser", "Your sounds filed by family: search, rename, refile")) {
+            fmLoad(); bankQuery = ""; sh.push(tr("Banque de sons", "Sound bank")) { bankPage(sh) } }
         nav(tr("Fichiers audio", "Audio files"), null, tr("Voir et supprimer les enregistrements et les découpes", "See and delete the recordings and the slices")) {
             fmLoad(); fmSel.clear(); sh.push(tr("Fichiers audio", "Audio files")) { audioFilesPage(sh) } }
     }
@@ -580,6 +592,108 @@ class MainActivity : ComponentActivity() {
         }
         if (fmList.size > shown.size) note(tr("${fmList.size - shown.size} fichiers plus anciens non montrés.", "${fmList.size - shown.size} older files not shown."))
         note(tr("Un fichier joué par une boucle est repéré : la boucle l'oubliera s'il est supprimé.", "A file a loop plays is marked: the loop loses it if it is deleted."))
+    }
+
+    // ------------------------------------------------------------------ the sound bank (0.71.0)
+
+    private var bankQuery = ""
+
+    /** a one-line question with a text field: [then] gets the text typed */
+    private fun askText(title: String, start: String, then: (String) -> Unit) {
+        val f = EditText(this).apply { setText(start); setSelectAllOnFocus(true); isSingleLine = true }
+        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(f) }
+        AlertDialog.Builder(this).setTitle(title).setView(box)
+            .setPositiveButton("OK") { _, _ -> then(f.text.toString()) }
+            .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+        f.requestFocus()
+    }
+
+    private fun bankWavs() = fmList.filter { it.name.lowercase().endsWith(".wav") }
+
+    private fun bankDur(ms: Long) = if (ms <= 0) "" else if (ms < 60_000) "%.1f s".format(ms / 1000.0) else "%d:%02d".format(ms / 60_000, ms / 1000 % 60)
+
+    /** the families, how many sounds each holds, and a search by name across them */
+    private fun Sheet.Page.bankPage(sh: Sheet) {
+        val q = bankQuery.trim().lowercase()
+        val wavs = bankWavs()
+        group()
+        info(tr("Sons", "Sounds"), "${wavs.size}")
+        if (!FileTools.audioGranted(this@MainActivity))
+            action(tr("Voir aussi les enregistrements d'avant", "Also see the earlier recordings"),
+                tr("Autorise la lecture des fichiers audio (réinstallation)", "Allow reading audio files (after a reinstall)")) { askAudio.launch(FileTools.AUDIO_PERMISSION) }
+        action(tr("Chercher", "Search"), if (q.isEmpty()) tr("Par nom, dans toutes les familles", "By name, in every family") else "« ${bankQuery.trim()} »") {
+            askText(tr("Chercher un son", "Search a sound"), bankQuery) { bankQuery = it; sh.refresh() } }
+        if (q.isNotEmpty()) {
+            action(tr("Effacer la recherche", "Clear the search")) { bankQuery = ""; sh.refresh() }
+            group(tr("Résultats", "Results"))
+            val hits = wavs.filter { it.name.lowercase().contains(q) }
+            if (hits.isEmpty()) note(tr("Aucun son ne porte ce nom.", "No sound has that name."))
+            for (a in hits.take(100)) soundRow(sh, a)
+            return
+        }
+        group(tr("Familles", "Families"))
+        for (f in SoundBank.Family.values()) {
+            val n = wavs.count { SoundBank.familyOf(it.folder) == f }
+            nav(f.label, "$n") { sh.push(f.label) { bankFamilyPage(sh, f) } }
+        }
+        val loose = wavs.count { SoundBank.familyOf(it.folder) == null }
+        nav(tr("À classer", "To sort"), "$loose", tr("Les enregistrements d'avant et les découpes", "Earlier recordings and slices")) {
+            sh.push(tr("À classer", "To sort")) { bankFamilyPage(sh, null) } }
+        note(tr("Chaque son vit dans un dossier de sa famille, sous Musique/${Recorder.FOLDER} : un gestionnaire de fichiers le montre aussi. Le choix de la famille se fait à chaque enregistrement.",
+            "Each sound lives in a folder of its family under Music/${Recorder.FOLDER}: a file manager shows it too. The family is chosen at every recording."))
+    }
+
+    private fun Sheet.Page.bankFamilyPage(sh: Sheet, f: SoundBank.Family?) {
+        val list = bankWavs().filter { SoundBank.familyOf(it.folder) == f }
+        group()
+        if (list.isEmpty()) note(tr("Aucun son ici pour l'instant.", "No sound here yet."))
+        for (a in list.take(300)) soundRow(sh, a)
+        if (list.size > 300) note(tr("${list.size - 300} sons plus anciens non montrés : la recherche les trouve.", "${list.size - 300} older sounds not shown: the search finds them."))
+    }
+
+    private fun Sheet.Page.soundRow(sh: Sheet, a: FileTools.Audio) {
+        val m = SoundBank.metaOf(this@MainActivity, a.folder, a.name)
+        val sub = listOfNotNull(bankDur(a.ms).ifEmpty { null }, m?.takeIf { it.bpm > 0f }?.let { "%.0f BPM".format(it.bpm) },
+            m?.takeIf { it.bars > 0 }?.let { tr("${it.bars} mesure(s)", "${it.bars} bar(s)") }).joinToString(" · ").ifEmpty { null }
+        val fam = SoundBank.familyOf(a.folder)
+        val title = SoundBank.stem(a.name)
+        nav(title, sub, null, tag = fam?.label) { sh.push(title) { soundPage(sh, a) } }
+    }
+
+    /** one sound: what it is, which family it is filed under, rename, delete */
+    private fun Sheet.Page.soundPage(sh: Sheet, a: FileTools.Audio) {
+        val m = SoundBank.metaOf(this@MainActivity, a.folder, a.name)
+        val fam = SoundBank.familyOf(a.folder)
+        val used = loopBank.slots.indexOfFirst { it.uri == a.uri.toString() }
+        group()
+        info(tr("Famille", "Family"), fam?.label ?: tr("à classer", "to sort"))
+        if (a.ms > 0) info(tr("Durée", "Length"), bankDur(a.ms))
+        info(tr("Taille", "Size"), mb(a.size))
+        if (m != null && m.bpm > 0f) info(tr("Tempo", "Tempo"), "%.1f BPM".format(m.bpm).replace('.', ','))
+        if (m != null && m.bars > 0) info(tr("Mesures", "Bars"), "${m.bars}")
+        if (used >= 0) info(tr("Joué par", "Played by"), tr("la boucle ${used + 1}", "loop ${used + 1}"))
+        group(tr("Classer dans", "File under"))
+        for (f in SoundBank.Family.values()) {
+            choice(f.label, null, fam == f) {
+                if (fam == f) return@choice
+                if (SoundBank.move(this@MainActivity, a.uri, f)) { notify(tr("Rangé dans ${f.label}.", "Filed under ${f.label}.")); fmLoad(); sh.pop(); sh.refresh() }
+                else notify(tr("Ce son vient d'une ancienne installation : Android ne laisse pas l'app le déplacer.", "This sound comes from an earlier installation: Android does not let the app move it."), long = true)
+            }
+        }
+        group()
+        action(tr("Renommer", "Rename")) {
+            askText(tr("Nom du son", "Sound name"), SoundBank.stem(a.name)) { n ->
+                if (n.isNotBlank() && SoundBank.rename(this@MainActivity, a.uri, n)) { fmLoad(); sh.pop(); sh.refresh() }
+                else notify(tr("Renommage impossible.", "Cannot rename."), long = true)
+            }
+        }
+        action(tr("Supprimer", "Delete"), danger = true, sub = null) {
+            val res = FileTools.delete(this@MainActivity, listOf(a.uri))
+            if (used >= 0) loopBank.slots[used].missing = true
+            if (res.ask.isNotEmpty()) runCatching { confirmDelete.launch(androidx.activity.result.IntentSenderRequest.Builder(FileTools.deleteRequest(this@MainActivity, res.ask)).build()) }
+            else notify(tr("Son supprimé.", "Sound deleted."))
+            fmLoad(); sh.pop(); sh.refresh()
+        }
     }
 
     private fun Sheet.Page.confirmDeletePage(sh: Sheet, used: Map<String, Int>) {
@@ -958,6 +1072,7 @@ class MainActivity : ComponentActivity() {
         if (prefs.getBoolean("fadersOn", false)) midi.faders = { i, v -> ui.post { Faders.list[i].value = v; fadersView.invalidate(); saveFaders() }; sendFader(i, v) }
         midi.ignored = prefs.getStringSet("midiIgnore", emptySet())!!.toSet()
         midi.bleSaved = prefs.getStringSet("bleMidi", emptySet())!!.toSet()
+        panelRemote.ble = prefs.getBoolean("panelBle", false)
         midi.onChange = { ui.post { if (sheet != null && bleShown) sheet?.refresh() } }
         midi.filter = { b, n -> filterMidi(b, n) }
         midi.onNewKind = { k -> if (TestLog.enabled()) TestLog.add("MIDI nouveau : $k (mode ${MIDI_MODES[midiMode].first}, panneau ${when (panelRemote.state) { true -> "prêté"; false -> "rendu"; null -> "—" }})") }
@@ -1245,7 +1360,7 @@ class MainActivity : ComponentActivity() {
             recorder.stop(); recorder.discard(); showRec()
         } else if (recorder.recording) {             // (the sound stops with the machine: keep what was recorded)
             recorder.stop()
-            val where = recorder.keep(recorder.defaultName)
+            val where = keepTake(recorder.defaultName, lastFamily())
             notify(tr("Enregistré : $where", "Saved: $where"), long = true)
             recView.hasTake = true
             showRec()
@@ -2101,7 +2216,7 @@ class MainActivity : ComponentActivity() {
                     val rel = (c.getString(2) ?: "").trimEnd('/')
                     val f = Found(n.removeSuffix(".wav").removeSuffix(".WAV"), android.content.ContentUris.withAppendedId(coll, c.getLong(0)),
                         rel.removePrefix(root).trim('/'), c.getLong(3))
-                    if (f.folder.isEmpty()) recs += f else cuts += f
+                    if (f.folder.isEmpty() || SoundBank.familyOf(f.folder) != null) recs += f else cuts += f
                 }
             }
         }
@@ -2114,8 +2229,17 @@ class MainActivity : ComponentActivity() {
                 note(tr("Rien encore dans Musique/FM1 Mix : enregistre ou découpe d'abord, ou prends un autre fichier.",
                     "Nothing in Music/FM1 Mix yet: record or slice first, or take another file."))
             if (recs.isNotEmpty()) {
-                group(tr("Enregistrements", "Recordings"))
-                for (f in recs) nav(f.name, dur(f.ms), hint(f.ms)) { sh.close(); pickedLoop(i, f.uri) }
+                // (the sound bank's families first, in their order, then the loose recordings)
+                val byFam = recs.groupBy { SoundBank.familyOf(it.folder) }
+                for (fam in SoundBank.Family.values()) {
+                    val l = byFam[fam] ?: continue
+                    group(fam.label)
+                    for (f in l) nav(f.name, dur(f.ms), hint(f.ms)) { sh.close(); pickedLoop(i, f.uri) }
+                }
+                byFam[null]?.let { l ->
+                    group(tr("Enregistrements", "Recordings"))
+                    for (f in l) nav(f.name, dur(f.ms), hint(f.ms)) { sh.close(); pickedLoop(i, f.uri) }
+                }
             }
             if (cuts.isNotEmpty()) {
                 group(tr("Découpes", "Slices"))
@@ -2336,6 +2460,7 @@ class MainActivity : ComponentActivity() {
         val loops = org.json.JSONArray()
         for (i in 0 until 4) loops.put(if (loopBank.slots[i].uri != null) loopBank.toJson(i) else org.json.JSONObject().put("label", loopBank.slots[i].label).put("empty", true))
         json.put("loops", loops)
+        json.put("scenes", org.json.JSONArray(SceneStore.json(this)))
         saver.execute {
             then(runCatching {
                 if (running) Native.savedIfChanged()?.let { writeState(stateFile(fw), it) }
@@ -2535,6 +2660,8 @@ class MainActivity : ComponentActivity() {
         applyGains()
         applyMix()
         syncMixer()
+        // the scenes (none in an older project: the ones being worked on stay)
+        p.json.optJSONArray("scenes")?.let { SceneStore.replace(this, it.toString()) }
         // the loops
         val loops = p.json.optJSONArray("loops")
         for (i in 0 until 4) {
@@ -2842,24 +2969,49 @@ class MainActivity : ComponentActivity() {
         val field = EditText(this).apply {
             setText(recorder.defaultName); setSelectAllOnFocus(true); isSingleLine = true
         }
-        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) }
+        val fams = SoundBank.Family.values()
+        val famBox = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, fams.map { it.label })
+            setSelection(lastFamily().ordinal)
+            contentDescription = tr("Famille du son", "Sound family")
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0)
+            addView(field)
+            addView(TextView(this@MainActivity).apply { text = tr("Famille", "Family"); setPadding(0, dp(12), 0, 0) })
+            addView(famBox)
+        }
+        fun fam() = fams[famBox.selectedItemPosition.coerceIn(0, fams.size - 1)]
         AlertDialog.Builder(this)
             .setTitle(if (err.isEmpty()) tr("Nom de l'enregistrement", "Recording name") else tr("Enregistrement interrompu ($err)", "Recording interrupted ($err)"))
             .setMessage(Recorder.listOf(recorder.sources).let { l -> if (l.size > 1) tr("${l.size} fichiers : ", "${l.size} files: ") + l.joinToString(", ") { "« nom - ${Recorder.sourceName(it)} »" } else null })
             .setView(box)
             .setPositiveButton(tr("Enregistrer", "Record")) { _, _ ->
-                notify(tr("Enregistré : ", "Saved: ") + recorder.keep(field.text.toString()), long = true)
+                notify(tr("Enregistré : ", "Saved: ") + keepTake(field.text.toString(), fam()), long = true)
                 recView.hasTake = true
             }
             .setNeutralButton(tr("Enregistrer et découper", "Save and slice")) { _, _ ->
-                recorder.keep(field.text.toString())
+                keepTake(field.text.toString(), fam())
                 recView.hasTake = true
                 openSlicer(recorder.lastKept.firstOrNull())
             }
             .setNegativeButton(tr("Supprimer", "Remove")) { _, _ -> recorder.discard() }
-            .setOnCancelListener { recorder.keep(recorder.defaultName); recView.hasTake = true }
+            .setOnCancelListener { keepTake(recorder.defaultName, fam()); recView.hasTake = true }
             .show()
         field.requestFocus()
+    }
+
+    /** the family the last recording was filed under (the next one starts there) */
+    private fun lastFamily(): SoundBank.Family =
+        SoundBank.byFolder(prefs.getString("bankFamName", null)) ?: SoundBank.Family.OTHER
+
+    /** keep the take in [fam]'s folder of the sound bank, with its tempo and bars noted */
+    private fun keepTake(name: String, fam: SoundBank.Family): String {
+        val bars = recorder.bars
+        val where = recorder.keep(name, fam)
+        prefs.edit().putString("bankFamName", fam.folder).apply()
+        for (u in recorder.lastKept) SoundBank.where(this, u)?.let { SoundBank.remember(this, it.second, it.first, loopBank.tempo, bars) }
+        return where
     }
 
     /** The slicer, on [uri] (a recording) or with its list of recordings. */
@@ -3506,8 +3658,8 @@ class MainActivity : ComponentActivity() {
             sheet?.push(tr("Appareils MIDI", "MIDI devices")) { devicesPage() } }
         group(tr("Contrôles du FM-1 branché", "Plugged FM-1's controls"))
         when (panelRemote.state) {
-            null -> note(tr("Aucun FM-1 avec PANEL MIDI branché en USB : ses contrôles restent à lui. (LOOM-8 ou Skiff dans leur version PANEL MIDI, installable depuis la page de LOOM8-Remote.)",
-                "No FM-1 with PANEL MIDI plugged over USB: its controls stay its own. (LOOM-8 or Skiff in their PANEL MIDI version, from LOOM8-Remote's install page.)"))
+            null -> note(tr("Aucun FM-1 avec PANEL MIDI branché en USB : ses contrôles restent à lui. (LOOM-8 ou Skiff dans leur version PANEL MIDI, installable depuis les pages d'installation de LOOM8-Remote et de Skiff-Remote.)",
+                "No FM-1 with PANEL MIDI plugged over USB: its controls stay its own. (LOOM-8 or Skiff in their PANEL MIDI version, from the install pages of LOOM8-Remote and Skiff-Remote.)"))
             else -> toggle(tr("Piloter l'émulé", "Play the emulated one"), panelSub(), panelRemote.state == true) { panelRemote.set(it) }
         }
         group(tr("Horloge du FM-1 maître", "The clock master FM-1"))
@@ -3601,6 +3753,16 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (saved.isEmpty() && ble.found.isEmpty() && !ble.running) note(tr("Aucun contrôleur Bluetooth retenu.", "No Bluetooth controller remembered."))
+        toggle(tr("PANEL MIDI par Bluetooth", "PANEL MIDI over Bluetooth"),
+            tr("Chercher aussi un FM-1 avec PANEL MIDI parmi les appareils Bluetooth connectés", "Also look for an FM-1 with PANEL MIDI among the connected Bluetooth devices"),
+            prefs.getBoolean("panelBle", false),
+            help = tr("Par défaut, seul un FM-1 branché en USB peut prêter son panneau. Activé, l'App envoie aussi son bonjour PANEL MIDI aux appareils MIDI Bluetooth que tu as connectés ci-dessus ; seul un FM-1 avec PANEL MIDI répond, les autres contrôleurs l'ignorent. Un FM-1 doit être connecté d'abord (recherche ci-dessus).",
+                "By default only an FM-1 plugged over USB can lend its panel. On, the app also sends its PANEL MIDI hello to the Bluetooth MIDI devices you connected above; only an FM-1 with PANEL MIDI answers, other controllers ignore it. An FM-1 must be connected first (search above).")) { on ->
+            prefs.edit().putBoolean("panelBle", on).apply()
+            panelRemote.ble = on
+            panelRemote.stop(); panelRemote.start()
+            sh?.refresh()
+        }
         note(tr("La latence du Bluetooth est un peu plus haute qu'en USB : sans gêne pour des faders et des potards, moins pour jouer en rythme. Un contrôleur déjà connecté à une autre application (ou à un autre appareil) ne peut pas être pris.",
             "Bluetooth latency is a little higher than over USB: fine for faders and knobs, less so for playing in time. A controller already connected to another app (or device) cannot be taken."))
     }
@@ -3717,7 +3879,7 @@ class MainActivity : ComponentActivity() {
         val pagesWere = ifOff.filter { InterfaceChoices.fn(it)?.page == true }.toSet()
         ifOff = c.off - "limiter"
         Native.fxAllow(ifOn("fx")); Native.loopsAllow(ifOn("loops"))
-        if (!ifOn("motion")) Motion.stopAll()
+        // (0.71.3: "motion" is only the management page now: the pad's motions keep playing and recording)
         if (!ifOn("radio") && radio.state != RadioPlayer.STOPPED) radio.stop()
         refreshRecChips()
         limiter = c.on("limiter"); Native.setLimiter(limiter)

@@ -454,6 +454,20 @@ impl Router {
 }
 
 /// State shared between the machine thread, the audio threads and the UI (through JNI).
+/// The mixer's working buffers: sized at the first block and kept (their capacity stays), so a block allocates
+/// nothing while no recording is running.
+#[derive(Default)]
+struct Scratch {
+    emu: Vec<i16>, ext: Vec<i16>, extf: Vec<f32>, f2: Vec<f32>, ef: Vec<f32>, xf: Vec<f32>, parts: Vec<f32>,
+    eb: Vec<f32>, xb: Vec<f32>, lp: Vec<f32>, rd: Vec<f32>, mix: Vec<f32>, lrec: Vec<f32>, rec: Vec<f32>,
+}
+
+/// `v` made `n` zeros long, its capacity kept
+fn fit<T: Copy + Default>(v: &mut Vec<T>, n: usize) {
+    v.clear();
+    v.resize(n, T::default());
+}
+
 pub struct Shared {
     /// what the emulated FM-1 sent over its USB-MIDI (EMU_USB), and its product once enumerated
     usb_in: Mutex<VecDeque<Vec<u8>>>,
@@ -513,6 +527,8 @@ pub struct Shared {
     ext_relearn: AtomicBool,
     ext_reader: Mutex<crate::dsp::DriftReader>,
     limiter: Mutex<crate::dsp::Limiter>,
+    /// the mixer's working buffers, kept from block to block (0.72, step A: no allocation in the audio thread)
+    scratch: Mutex<Scratch>,
     /// the EQs: the emulated FM-1, the real one, the master of what plays, the master of what is recorded, the loops
     eq: Mutex<[crate::dsp::Eq3; 10]>,
     /// peaks of what plays (before the limiter) and of what is recorded, as the other peaks
@@ -572,6 +588,7 @@ impl Shared {
             ext_relearn: AtomicBool::new(false),
             ext_reader: Mutex::new(crate::dsp::DriftReader::default()),
             limiter: Mutex::new(crate::dsp::Limiter::default()),
+            scratch: Mutex::new(Scratch::default()),
             eq: Mutex::new([crate::dsp::Eq3::default(); 10]),
             peak_out: AtomicU32::new(0),
             peak_rec: AtomicU32::new(0),
@@ -770,8 +787,10 @@ impl Engine {
         let mut laps = crate::perf::Laps::new();
         let sh = &self.shared;
         let n = out.len();
-        let mut emu = vec![0i16; n];
-        let mut ext = vec![0i16; n];
+        let mut scratch = sh.scratch.lock().unwrap_or_else(|p| p.into_inner());
+        let Scratch { emu, ext, extf, f2, ef, xf, parts, eb, xb, lp, rd, mix, lrec, rec } = &mut *scratch;
+        fit(emu, n);
+        fit(ext, n);
         {
             let mut q = sh.emu.lock().unwrap();
             let take = q.len().min(n);
@@ -789,7 +808,7 @@ impl Engine {
         let ext_late;
         {
             // the real FM-1, read at the phone's clock however its own drifts (dsp.rs): no cut, no repeat
-            let mut extf = vec![0f32; n & !1];
+            fit(extf, n & !1);
             // its queue: the setting is the most it keeps; under it, what the USB's unevenness needs (learned in the
             // first seconds), the alignment delay on top
             let fpm = SAMPLES_PER_MS / 2.0;
@@ -802,7 +821,7 @@ impl Engine {
             let relearn = sh.ext_relearn.swap(false, Ordering::Relaxed);
             if relearn { r.relearn(); }
             let was = r.underruns;
-            r.read_adaptive(&mut q, &mut extf, cap, extra, margin as usize, floor as usize);
+            r.read_adaptive(&mut q, &mut extf[..], cap, extra, margin as usize, floor as usize);
             ext_late = r.latency_frames(&q);
             crate::clock::EXT_LATE.store(ext_late.to_bits(), Ordering::Relaxed);
             if r.underruns != was {
@@ -812,12 +831,12 @@ impl Engine {
             drop(q);
             // (several FM-1s, beta: the second one, on its own clock, joins the first's strip; off, never looked at)
             if sh.ext2_on.load(Ordering::Relaxed) {
-                let mut f2 = vec![0f32; extf.len()];
+                fit(f2, extf.len());
                 let mut q2 = sh.ext2.lock().unwrap();
                 let mut r2 = sh.ext2_reader.lock().unwrap();
                 if relearn { r2.relearn(); }
                 let was2 = r2.underruns;
-                r2.read_adaptive(&mut q2, &mut f2, cap, extra, margin as usize, floor as usize);
+                r2.read_adaptive(&mut q2, &mut f2[..], cap, extra, margin as usize, floor as usize);
                 if r2.underruns != was2 { sh.ext2_underruns.fetch_add(1, Ordering::Relaxed); }
                 let g2 = f32::from_bits(sh.ext2_gain.load(Ordering::Relaxed));
                 for i in 0..extf.len() { extf[i] += f2[i] * g2; }
@@ -832,8 +851,9 @@ impl Engine {
         let ge = lr(g_emu, be, gm);
         let gx = lr(g_ext, bx, gm);
         let gxr = lr(g_ext_rec, bx, gm);
-        let mut ef: Vec<f32> = emu.iter().map(|&v| v as f32).collect();
-        let mut xf: Vec<f32> = ext.iter().map(|&v| v as f32).collect();
+        fit(ef, n);
+        fit(xf, n);
+        for i in 0..n { ef[i] = emu[i] as f32; xf[i] = ext[i] as f32; }
         let mut eq = sh.eq.lock().unwrap();
         let m_db = eq_db(EQ_MASTER);
         eq[0].set(eq_db(EQ_EMU));
@@ -842,19 +862,20 @@ impl Engine {
         eq[3].set(m_db);
         // the loop player (loops.rs): a part per slot (each its track's effect), and the passage screen's preview
         let n2 = n & !1;
-        let mut parts = vec![0f32; crate::loops::PARTS * n2];
+        fit(parts, crate::loops::PARTS * n2);
         laps.skip();
-        crate::loops::process_split(&mut parts, n2, &xf, ext_late);
+        crate::loops::process_split(&mut parts[..], n2, &xf[..], ext_late);
+        crate::scene::process(&mut parts[..], n2);           // the scene player (scene.rs): into the same parts
         laps.lap(crate::perf::LOOPS);
-        eq[0].process(&mut ef);
-        eq[1].process(&mut xf);
+        eq[0].process(&mut ef[..]);
+        eq[1].process(&mut xf[..]);
         // the tracks (fx.rs), each through its effect: the emulated FM-1 (1), the real one (2: only when it plays from
         // the phone; played on the FM-1, its sound does not pass here and the recording keeps it dry), the loops
         // (3-6); then the whole mix (0, "TOUT")
         let phone = gx == gxr;
         let (mut pe, mut px, mut pl) = (0u32, 0u32, 0u32);
-        let mut eb = vec![0f32; n];
-        let mut xb = vec![0f32; n];
+        fit(eb, n);
+        fit(xb, n);
         for i in 0..n {
             eb[i] = ef[i] * ge[i & 1];
             xb[i] = xf[i] * gx[i & 1];
@@ -865,9 +886,9 @@ impl Engine {
         let mut fxb = crate::fx::ENGINE.try_lock().ok();
         if let Some(bank) = fxb.as_mut().and_then(|g| g.as_mut()) {
             laps.skip();
-            bank.process(1, &mut eb);
+            bank.process(1, &mut eb[..]);
             laps.lap(crate::perf::FX0 + 1);
-            if phone { bank.process(2, &mut xb); }
+            if phone { bank.process(2, &mut xb[..]); }
             laps.lap(crate::perf::FX0 + 2);
             for k in 0..crate::loops::SLOTS { bank.process(3 + k, &mut parts[k * n2..(k + 1) * n2]); laps.lap(crate::perf::FX0 + 3 + k); }
         }
@@ -877,41 +898,41 @@ impl Engine {
             eq[5 + k].set(eq_db(crate::dsp::EQ_SLOT0 + k));
             eq[5 + k].process(&mut parts[k * n2..(k + 1) * n2]);
         }
-        let mut lp = vec![0f32; n2];
+        fit(lp, n2);
         for p in 0..crate::loops::PARTS {
             for k in 0..n2 { lp[k] += parts[p * n2 + k]; }
         }
         eq[4].set(eq_db(EQ_LOOP));
-        eq[4].process(&mut lp);
+        eq[4].process(&mut lp[..]);
         let lg = f32::from_bits(crate::loops::GAIN.load(Ordering::Relaxed));
         let gl = lr(lg, get_f(&crate::dsp::BAL_LOOP), gm);
-        let mut rd = crate::radio::pull(n);                  // the web radio's strip (empty when off)
+        crate::radio::pull_into(rd, n);                      // the web radio's strip (empty when off)
         eq[9].set(eq_db(crate::dsp::EQ_RADIO));             // its EQ (off while flat)
-        if !rd.is_empty() { eq[9].process(&mut rd); }
+        if !rd.is_empty() { eq[9].process(&mut rd[..]); }
         let pr = rd.iter().fold(0f32, |m, v| m.max(v.abs())) as u32;
-        let mut mix = vec![0f32; n];
-        let mut lrec = vec![0f32; n];                       // the loops' strip as it plays: a file of its own for the recorder
+        fit(mix, n);
+        fit(lrec, n);                                       // the loops' strip as it plays: a file of its own for the recorder
         for i in 0..n {
             let l = if i < n2 { lp[i] * gl[i & 1] } else { 0.0 };
             pl = pl.max(l.abs() as u32);
             lrec[i] = l;
             mix[i] = eb[i] + xb[i] + l + rd.get(i).copied().unwrap_or(0.0);
         }
-        if let Some(bank) = fxb.as_mut().and_then(|g| g.as_mut()) { laps.skip(); bank.process(0, &mut mix); laps.lap(crate::perf::FX0); }
+        if let Some(bank) = fxb.as_mut().and_then(|g| g.as_mut()) { laps.skip(); bank.process(0, &mut mix[..]); laps.lap(crate::perf::FX0); }
         drop(fxb);
-        let mut rec = vec![0f32; n];
+        fit(rec, n);
         for i in 0..n {
             // what is recorded: what plays, and the real FM-1 when it plays on the FM-1 itself (not in `mix` then)
             rec[i] = mix[i] + xf[i] * (gxr[i & 1] - gx[i & 1]);
         }
-        eq[2].process(&mut mix);
-        eq[3].process(&mut rec);
+        eq[2].process(&mut mix[..]);
+        eq[3].process(&mut rec[..]);
         drop(eq);
         sh.peak_out.fetch_max(mix.iter().fold(0f32, |m, v| m.max(v.abs())) as u32, Ordering::Relaxed);
         sh.peak_rec.fetch_max(rec.iter().fold(0f32, |m, v| m.max(v.abs())) as u32, Ordering::Relaxed);
         if crate::dsp::LIMIT.load(Ordering::Relaxed) {
             laps.skip();
-            sh.limiter.lock().unwrap().process(&mut mix);
+            sh.limiter.lock().unwrap().process(&mut mix[..]);
             laps.lap(crate::perf::LIMITER);
         }
         {
@@ -927,7 +948,11 @@ impl Engine {
         sh.peak_loop.fetch_max(pl, Ordering::Relaxed);
         sh.peak_radio.fetch_max(pr, Ordering::Relaxed);
         laps.skip();
-        crate::recorder::feed_mix_lr(&emu, &ext, lrec, rd, rec);
+        // (the recorder's writer takes its own copy: allocated only while a recording runs)
+        if crate::recorder::active() {
+            crate::recorder::feed_mix_lr(&emu[..], &ext[..], lrec.clone(), rd.clone(), rec.clone());
+        }
+        drop(scratch);
         laps.lap(crate::perf::RECORDER);
         // the audio thread's load: this block's work against its length (the peak, falling 2 % a block)
         let spent = t_start.elapsed().as_secs_f64();

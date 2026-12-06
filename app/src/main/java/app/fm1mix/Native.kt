@@ -203,6 +203,18 @@ object Native {
     /** Réglages › Mon interface: the pad's effects and the loop player may play or not (off: no cost at all) */
     external fun fxAllow(on: Boolean)
     external fun loopsAllow(on: Boolean)
+
+    // the scene player (native/src/scene.rs, 0.74)
+    /** sound [index]: [data] interleaved by [channels] at [rate], fitted to [target] frames at 44.1 kHz (0: as it is); its frames, 0 refused */
+    external fun sceneSound(index: Int, data: FloatArray, channels: Int, rate: Int, target: Int): Int
+    external fun sceneClearSounds()
+    /** a scene: [ints] 7 a part (sound, lane, start bar, bars, repeats, effect index or -1, borrowed track 0-3 or -1), [floats] 2 a part (gain, pan), [gest] each part's pad gesture (count, then beat, x, y, down per point); [whenCode] 0 now, 1 next bar, 2 scene's end */
+    external fun sceneQueue(ints: IntArray, floats: FloatArray, gest: FloatArray, total: Int, passes: Int, bpm: Double, tag: Int, whenCode: Int)
+    external fun sceneStop()
+    /** out (4) = [state (0 stopped, 1 playing, 2 ended), bar, pass, scene number] */
+    external fun sceneInfo(out: FloatArray)
+    /** effect [index] made ready on [track] without choosing it */
+    external fun fxPrepare(track: Int, index: Int)
     /** the next note heard becomes [slot]'s (-1: stop listening) */
     external fun loopLearn(slot: Int)
     /** out (16) = per slot [state (0 empty 1 ready 2 armed 3 playing 4 stopping), where it plays 0..1, length s, note] */

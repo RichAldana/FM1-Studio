@@ -873,6 +873,73 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 - Delay ping-pong : le tester sur un son tenu, en changeant le temps au pad (plus de craquements) ; écouter le caractère (retour plus sombre).
 - MIDI reçu : choisir Retenir tous les CC, tourner les potards du FM-1 : l émulé ne bouge pas, les notes passent.
 
+## 0.76.0
+- Fiche du break (effet choisi) › « Jouer l'effet au pad et l'enregistrer » › Enregistrer : la scène part ; le pad s'entend ; le message compte les mesures jusqu'au break ; pendant le break, barre rouge et point rouge ; à la fin du break, la scène s'arrête et « Garder » s'allume.
+- Garder, puis lecture : l'effet bouge comme le geste, à chaque passage du break, et pas ailleurs.
+- Rouvrir le pad : la trace du geste est dessinée. « Effacer le geste » : l'effet revient au repos.
+- Un morceau sans effet : le pad demande d'abord l'effet.
+- Enregistrer le projet et le rouvrir : le geste est toujours là.
+
+## 0.75.0
+- Onglet Logigramme : la scène du planning y est (cartes par niveaux, flèches avec leurs mots) ; revenir au Planning : rien n'a bougé.
+- Tirer la carte Pad sur la carte Basse › « à la fin de Basse » › tout de suite : la flèche change ; dans le planning, le Pad est maintenant collé à la fin de la Basse.
+- Tirer Batterie sur une carte qui l'attend : refusé avec le message.
+- Choisir Pad, « + Boucle après » : la nouvelle carte arrive sous le Pad, liée « à la fin de Pad » ; dans le planning, elle suit.
+- Lecture depuis le logigramme : les cartes qui jouent sont entourées.
+
+## 0.74.0
+- Scène avec Batterie (mes. 1-8) et Basse (mes. 3-8) : lecture ; la barre avance ; on entend la basse entrer à la mesure 3, au tempo ; pas de clic aux débuts et fins.
+- Pendant la lecture, revenir au jam (bouton retour) : la scène s'arrête, les 4 boucles se relancent normalement, leurs effets reviennent.
+- Un clip Batterie en 4 morceaux, break avec un effet : l'effet s'entend sur le break seul, puis s'éteint avec sa queue.
+- 5 lignes avec effets : message « 1 ligne joue sans effet ».
+- Scène 1 « 2 fois » + « Passer à la scène suivante », scène 2 non vide : après deux passages, la 2 enchaîne sans trou ; la puce de la scène 2 s'allume.
+- Pendant la scène 1, toucher la puce de la scène 2 avec « Passage : fin de mesure » : elle prend la suite à la mesure suivante ; avec « Tout de suite » : immédiatement.
+- Une boucle de 7 s posée sur 4 mesures à 120 BPM (8 s) : jouée étirée ; une boucle de 2 s sur 4 mesures : jouée telle quelle puis silence.
+- Mixeur : le volume de la tranche Boucles agit sur la scène ; Diagnostic : charge audio raisonnable.
+
+## 0.73.1
+- Une scène faite en 0.73.0 s'ouvre : chaque bloc est là, un seul morceau.
+- Fiche d'un clip Batterie › « + Ajouter un morceau » : un break de 1 mesure, puis une reprise, puis la batterie : le bloc montre 4 segments ; un clip lié « à la fin de » glisse d'autant.
+- Ouvrir le break : Effet › choisir un effet ; le nom de l'effet apparaît sur son segment. Monter, descendre, dupliquer, retirer un morceau.
+- « Même effet sur tous les morceaux » : chaque segment porte le même nom d'effet.
+
+## 0.73.0
+- Réglages › Audio › Scènes : l'écran s'ouvre sur « Scène 1 » vide ; le panneau des 4 boucles n'a pas bougé.
+- Toucher la case ligne 1, mesure 1 : la banque par famille ; choisir un Drum : bloc de sa couleur, durée en mesures.
+- Poser une Basse en mesure 3 ligne 2, puis Lier… › avec Batterie › 2 mesures après : elle reste en mesure 3 ; déplacer la batterie : la basse suit.
+- Tirer le bord droit d'un bloc choisi : il s'allonge ; une boucle liée « à la fin de » glisse.
+- Poser deux blocs sur la même ligne et les mêmes mesures : l'autre change de ligne.
+- « ⋯ » : renommer, 4 fois, scène suivante. « + » : une scène 2, puis revenir sur la 1.
+- Enregistrer le projet, le rouvrir (ou en ouvrir un autre puis celui-ci) : les scènes reviennent.
+- Le bouton lecture et l'onglet Logigramme disent « étape suivante ».
+
+## 0.72.0
+- Jouer 5 minutes avec l'émulé, 2 boucles et 3 effets : comparer les craquements (Diagnostic : « xruns », charge audio) avec la 0.71 sur le même réglage. On attend autant ou moins de coupures, surtout en touchant l'écran (mixeur, pad) pendant le jeu.
+- Éteindre et rallumer la machine pendant que la radio ou une boucle joue : pas de blocage, un court silence au plus.
+- Enregistrer 30 s (mix + boucles) : fichiers complets, sans trou.
+- Motion désactivé dans Ma session : sur le pad d'effets, REC enregistre une motion et elle se rejoue.
+
+## 0.71.2
+- Après la mise à jour : le panneau Motion a disparu des panneaux du haut ; Ma session › Motion est décoché ; le cocher (puis rouvrir l'app, c'est une page) le fait revenir avec ses anciens mouvements.
+
+## 0.71.1
+- La fenêtre d'enregistrement propose Brouillon, Jam et Song en plus ; un enregistrement en Jam est dans Musique/FM1 Mix/Jam ; la banque les compte.
+
+## 0.71.0
+- Enregistrer 5 s, arrêter : la fenêtre demande le nom ET une famille ; choisir Drum, enregistrer : le fichier est dans Musique/FM1 Mix/Drum (gestionnaire de fichiers). Le prochain enregistrement propose Drum d'office.
+- « Enregistrer et découper » et fermer la fenêtre (retour) gardent le son dans la famille choisie.
+- Réglages › Audio › Banque de sons : les familles comptent les sons ; ouvrir Drum, toucher le son : durée, tempo, mesures ; le reclasser dans Basse ; il apparaît sous Basse.
+- Une boucle qui joue un son : le reclasser ne l'interrompt pas, la boucle le retrouve.
+- Chercher « dru » : trouve le son quelle que soit la famille. Renommer, supprimer.
+- Un ancien enregistrement (avant 0.71) est dans « À classer » ; essayer de le ranger dans une famille (peut être refusé par Android s'il vient d'une ancienne installation).
+- Boucle › choisir un son : les sons sont groupés par famille.
+
+## 0.70.7
+- PANEL MIDI : brancher LOOM8-Remote 0.25-pm1 et Skiff-Remote en USB : le panneau est prêté comme avant (et plus vite pour LOOM-8).
+- Bluetooth : activer « PANEL MIDI par Bluetooth », connecter un FM-1 PANEL MIDI en Bluetooth (si ton FM-1 le permet) : « PANEL » apparaît. Désactivé : rien ne change, un contrôleur Bluetooth ordinaire n'est pas dérangé.
+- Firmwares › Mettre à jour la liste : LOOM8-Remote 0.25-pm1 et Skiff-Remote 2.7.2-pm1 apparaissent ; chaque fiche a « L'installer sur le FM-1 » qui ouvre sa page (LOOM8-REMOTE/install, SKIFF-REMOTE/webapp/installer).
+- Flasher chacun depuis l'app ; pour LOOM-8, vérifier les kits d'usine après (sinon repasser par la page).
+
 ## 0.70.6
 - Ma session › Effets : choisir 7, lancer 4 effets ou plus, vérifier qu'ils jouent ; le filet coupe le dernier si le son sature.
 - MIDI reçu : « Retenir les CC » : tourner un potard du FM-1 hors panneau, l'émulé ne bouge pas ; en mode panneau il suit.

@@ -1,4 +1,4 @@
-# FM1 Mix (bêta, v0.70.6)
+# FM1 Mix (bêta, v0.76.0)
 
 **Un FM-1 dans ta poche, et tout ce qu'il faut autour pour en faire un vrai instrument de scène et de studio.**
 
@@ -76,7 +76,7 @@ sans jamais sortir de l'app.
 ### Le FM-1 comme contrôleur de l'émulateur (PANEL MIDI)
 Ton vrai FM-1 prête son panneau (touches, encodeurs, MASTER) à l'émulé : l'émulé s'y joue, ses voyants s'y allument.
 Cela demande **un firmware forké** : seules les versions **LOOM-8 et Skiff « PANEL MIDI »** le font. Elles s'installent
-avec l'**outil firmware de l'app**, ou par un lien à ajouter ici : [lien à venir]. Protocole ouvert : `docs/PANEL-MIDI.md`.
+avec l'**outil firmware de l'app**, ou par leurs pages d'installation : [LOOM-8](https://richaldana.github.io/LOOM8-REMOTE/install/) et [Skiff](https://richaldana.github.io/SKIFF-REMOTE/webapp/installer/). Protocole ouvert : `docs/PANEL-MIDI.md`.
 
 ### Métronome et horloge
 Une pastille dans le bandeau dit **qui mène** (Auto, FM-1, émulé ou l'App), qui suit, et lance Départ/Tout.
@@ -182,6 +182,84 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
                                            +-> AudioTrack <- mixage <- sortie de l'émulateur
 
 ## Journal des versions
+
+## 0.76.0
+- **Scènes : jouer un effet au pad et l'enregistrer** (fiche d'un morceau › « Jouer l'effet au pad et l'enregistrer »). Un pad s'ouvre par-dessus la scène, avec les deux axes de l'effet :
+  - « Enregistrer » : la scène part du début (le morceau rejoue sans son ancien geste) ; le pad s'entend tout de suite ; pendant le morceau (barre rouge), le geste est gardé, en temps de la mesure ; à la fin du morceau, la scène s'arrête.
+  - « Garder » : le geste remplace l'effet au repos ; il est rejoué à chaque passage du morceau, à chaque lecture de la scène (moteur : `scene.rs`, la position du pad suit le geste bloc par bloc). « Recommencer » pour un nouvel essai ; « Effacer le geste » revient à l'effet au repos.
+  - Le geste est gardé dans le morceau (et le projet) ; il se dessine en trace sur le pad.
+- Limites : la scène repart toujours du début pour enregistrer ; un geste ne se copie pas encore d'un morceau à l'autre (la bibliothèque de gestes viendra si tu en as besoin).
+
+## 0.75.0
+- **Scènes : le logigramme** (onglet Logigramme de l'écran Scènes). Le même modèle que le planning, dessiné autrement : ce qui change d'un côté est déjà changé de l'autre.
+  - « Début » en haut, puis une rangée par niveau de lien ; chaque clip est une carte (son nom, sa mesure de départ, sa durée, ses effets, sa suite de morceaux en petites barres de couleur).
+  - Les flèches portent leur lien en mots (« au début », « avec Batterie », « 2 mes. après le début de Batterie », « à la fin de Pad ») ; « à la fin de » en trait plein, « avec » en pointillé.
+  - Toucher une carte : la choisir (fiche rapide en bas : Lier…, Fiche, Retirer) ; la toucher encore : sa fiche.
+  - Tirer une carte sur une autre : la lier (« avec » ou « à la fin de », 0 à 8 mesures après) ; un lien qui ferait une boucle sans fin est refusé.
+  - « + Boucle après » : une boucle de la banque qui démarre à la fin de la carte choisie (sans carte choisie : au début).
+  - Pendant la lecture, les cartes qui jouent sont entourées ; glisser le fond fait défiler.
+
+## 0.74.0
+- **Le lecteur de scène** (moteur : `native/src/scene.rs`, app : `ScenePlayer.kt`). Le bouton lecture de l'écran Scènes joue la scène :
+  - chaque morceau à sa mesure, ses passages, son volume ; les sons sont ajustés à la durée de leur passage au tempo de la scène (étirés entre la moitié et le double de leur longueur ; au-delà, joués tels quels, coupés ou suivis de silence) ; fondu de 2 ms à chaque bout ;
+  - les effets par morceau : chaque ligne qui a des effets emprunte une piste d'effet des 4 boucles du jam (4 lignes à effets au plus ; les autres jouent sans effet, l'app le dit) ; l'effet change à chaque morceau, réglé au repos, sans doigt sur le pad ;
+  - la répétition (une fois, N fois, en boucle), « Recommencer » (en boucle), « Passer à la scène suivante » (mise en file pour la fin du dernier passage) ;
+  - toucher une autre scène pendant la lecture : elle prend la suite à la prochaine mesure, à la fin de la scène ou tout de suite, selon le réglage « Passage » de la scène qui joue ;
+  - la barre de lecture suit dans le planning.
+- **Le jam est bridé pendant une scène** : les 4 boucles s'arrêtent et prêtent leurs pistes d'effets ; à l'arrêt (ou en quittant l'écran Scènes), elles et leurs effets reviennent comme avant.
+- Le son passe par la tranche Boucles du mixeur (son volume, son EQ ; les lignes à effets passent aussi par l'EQ de la boucle dont elles empruntent la piste).
+- Limites : le tempo suit la scène (ou l'app), pas encore l'horloge MIDI ; une modification pendant la lecture compte au prochain lancement ; la scène s'arrête en quittant son écran.
+
+## 0.73.1
+- **Scènes : un clip est une suite de morceaux** joués l'un après l'autre sur sa ligne (batterie complète, break, reprise, batterie ; boucles de voix enchaînées). Le bloc du planning montre chaque morceau dans la couleur de sa famille, avec son nom et son effet. La durée du clip est la somme de ses morceaux ; « à la fin de » attend le dernier.
+- **Fiche du clip** : « Suite des morceaux » (chaque morceau ouvre sa fiche : effet, durée, passages, volume, monter, descendre, dupliquer, retirer), « + Ajouter un morceau à la suite » (depuis la banque), « Même effet sur tous les morceaux », volume du clip.
+- **Effets par morceau** : choisis parmi les effets du pad ; joués sur toute la durée du morceau (dès que le lecteur existe). Un clip = une piste = un effet à la fois.
+- Tirer le bord droit d'un bloc change la durée de son dernier morceau.
+- Les scènes de la 0.73.0 deviennent des clips d'un seul morceau, sans rien perdre.
+
+## 0.73.0
+- **Scènes : l'écran Planning** (Réglages › Audio › Scènes). Un espace à part : le panneau des 4 boucles n'est pas touché.
+  - Les scènes en puces (« + » pour en créer une), le menu « ⋯ » de la scène : nom, répétition (une fois, en boucle, 2/4/8 fois), après la scène (s'arrêter, recommencer, scène suivante), passage d'une scène à l'autre, tempo propre.
+  - 8 lignes, une colonne par mesure. Toucher une case vide : choisir un son de la banque par famille ; il est posé là, avec sa durée (mesures notées à l'enregistrement, ou devinées à 120 BPM). Couleur du bloc = sa famille.
+  - Toucher un bloc : la fiche rapide en bas (place, lien, effet) avec Lier…, Fiche, Retirer. Glisser un bloc : il change de mesure et de ligne, son lien est gardé ; tirer son bord droit (bloc choisi) : sa durée. Glisser le fond : les mesures défilent.
+  - Lier… : « avec » un autre clip ou « à la fin de » un autre clip, 0 à 8 mesures après ; les liens qui feraient une boucle ne sont pas proposés.
+  - Fiche : durée d'un passage, nombre de passages, volume, renommer, retirer.
+  - Les scènes sont gardées dans l'app et enregistrées dans le projet. Un projet sans scènes (plus ancien) laisse les scènes en cours telles quelles.
+  - Pas encore : le son (le lecteur de scène est l'étape suivante), le logigramme, l'ajout d'effet au pad.
+
+## 0.72.1
+- **Scènes, le modèle** (`Scenes.kt`, rien de visible encore) : une scène est une liste de clips (un son de la banque, une durée en mesures, un nombre de passages, un effet capturé au pad, volume, balance, transposition, une ligne du planning). Le début d'un clip lié n'est pas stocké : il se calcule depuis son lien (début de scène, début d'un autre clip, fin d'un autre clip, plus N mesures). Planning et logigramme sont deux dessins de cette même liste.
+  - Déplacer un bloc garde son lien et change son décalage ; les clips liés suivent. Allonger un clip fait glisser ceux liés à sa fin.
+  - Un lien qui ferait une boucle est refusé ; supprimer un clip laisse ceux qui l'attendaient à leur place.
+  - Deux clips ne se recouvrent jamais sur une ligne : celui qu'on pose garde sa ligne, l'autre se décale.
+  - Les scènes s'écrivent en JSON pour le projet ; un projet plus ancien n'en a pas et s'ouvre comme avant.
+  - Vérifié sur ordinateur : `tools/scene_check/check.sh` (26 cas).
+
+## 0.72.0
+- **Étape A audio** (moteur, sans changement de latence) :
+  - le mixeur ne fait plus aucune allocation mémoire à chaque bloc audio (tampons gardés d'un bloc à l'autre) ; seule une copie pour l'enregistreur reste, et seulement pendant un enregistrement ;
+  - le moteur est protégé par un verrou lecture/écriture : l'écran et le rappel audio le lisent en même temps, sans s'attendre. Seuls le démarrage et l'arrêt de la machine le prennent seuls, et le rappel audio n'attend jamais : il joue un bloc de silence à ce moment-là au lieu de bloquer ;
+  - la radio remplit son tampon gardé au lieu d'en créer un.
+- **Motion** : désactiver la fonction Motion ne cache plus que le panneau de gestion ; les motions du pad d'effets se jouent et s'enregistrent toujours.
+
+## 0.71.2
+- **Motion** (le panneau des mouvements sur effets) est inactif par défaut : il n'apparaît plus dans les panneaux du haut et ne joue rien. Il se réactive dans Ma session (fonction « Motion »). Une fois, au premier lancement de cette version, il est désactivé pour ta session actuelle ; ses données sont gardées.
+- La composition « Toutes les fonctions » devient « Toutes les fonctions, sauf Motion ».
+
+## 0.71.1
+- **Banque de sons** : trois familles de plus, Brouillon, Jam et Song (pour les prises entières : idée, jam, morceau). Huit familles de sons plus ces trois, plus « Autre ».
+- La dernière famille choisie est retenue par son nom de dossier (ajouter une famille ne décale plus rien).
+
+## 0.71.0
+- **Banque de sons (étape 1)** : chaque enregistrement gardé demande son nom et une famille (Drum, Basse, Lead, Voix, Pad, Drone, FX, Autre). Le son est rangé dans Musique/FM1 Mix/<Famille>/ ; la dernière famille choisie revient par défaut.
+- **Réglages › Audio › Banque de sons** : les familles et leur nombre de sons, une recherche par nom, une fiche par son (famille, durée, tempo et mesures notés à l'enregistrement, changer de famille, renommer, supprimer). « À classer » regroupe les enregistrements d'avant et les découpes.
+- Le choix d'un son pour une boucle montre les familles. Un son déplacé garde son adresse : une boucle qui le joue continue de le jouer.
+- Le tempo et les mesures sont gardés dans un petit index de l'app (perdu à la désinstallation ; la famille, elle, reste dans le dossier).
+
+## 0.70.7
+- **PANEL MIDI par Bluetooth** (option, désactivée par défaut) : Réglages › Contrôleurs MIDI › Appareils et Bluetooth › « PANEL MIDI par Bluetooth ». L'App cherche alors aussi un FM-1 PANEL MIDI parmi les appareils MIDI Bluetooth connectés. L'USB reste le chemin habituel.
+- **Nettoyage** : l'ancien dialogue SysEx de LOOM-8 0.18.2-pm1 est retiré (la 0.25-pm1 parle le protocole commun) : la connexion d'un LOOM-8 gagne 0,8 s.
+- **Firmwares PANEL MIDI** : LOOM8-Remote 0.25-pm1 et Skiff-Remote 2.7.2-pm1 (versions connues hors ligne), avec leur page d'installation propre dans la fiche (« L'installer sur le FM-1 »). Il y a une page par firmware, pas d'adresse commune : https://richaldana.github.io/LOOM8-REMOTE/install/ et https://richaldana.github.io/SKIFF-REMOTE/webapp/installer/.
 
 ## 0.70.6
 - **Effets** : la limite de 3 effets devient un réglage (Ma session › Effets : 3 / 5 / sans limite, par défaut sans limite). Le filet de sécurité reste actif et peut être désactivé.

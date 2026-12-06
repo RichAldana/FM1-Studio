@@ -14,16 +14,14 @@ import android.os.Looper
  *    (F0 7D 50 4D 01 F7) once while it stays plugged; the one that answers says its name, what it does and what it
  *    leaves aside while lent; then PANEL (02 v: 1 lend, 0 take back, 2 ask), answered and pushed by the FM-1 when it
  *    switches itself, and LEDS (03 + 41 levels);
- *  - the earlier form, LOOM-8 PANEL MIDI 0.18.2-pm1 (found by its name, confirmed by SB_PING): SB_PANEL (F0 7D 46 4C
- *    30 v F7) and SB_LEDS (31 + 41 levels), inside LOOM-8's own commands.
- * Asked every second either way (a push can be missed). The lights go when a level changed (at most 20 a second)
+ *  - USB MIDI ports always; Bluetooth MIDI ports (a controller connected in the MIDI page) only when [ble] is on.
+ *    (0.70.7: the earlier LOOM-8 0.18.2-pm1 SysEx form is gone, LOOM8-Remote 0.25 speaks protocol 1 like Skiff-Remote.)
+ * Asked every second (a push can be missed). The lights go when a level changed (at most 20 a second)
  * and every half second, as LedLevels shows them.
  * [onChange] runs on the screen's thread: null = no FM-1 with PANEL MIDI, else whether it is lent.
  */
 class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> Unit) {
     companion object {
-        const val SB_PANEL = 0x30
-        const val SB_LEDS = 0x31
         const val NLED = 41
     }
 
@@ -76,7 +74,7 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
         ui.post { onChange(s) }
     }
 
-    /** what the app talks to: the protocol, or LOOM-8's earlier form */
+    /** what the app talks to: the protocol */
     private interface Target {
         /** PANEL: v 1 lend, 0 take back, 2 ask -> the state, null when no answer */
         fun panel(v: Int, ms: Long): Boolean?
@@ -142,16 +140,6 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
         }
     }
 
-    private class Loom(private val l: LoomLink) : Target {
-        override fun panel(v: Int, ms: Long): Boolean? =
-            runCatching { l.retry(SB_PANEL, intArrayOf(v), ms, 2) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { it[0] == 1 }
-        override fun leds(levels: IntArray) = l.post(SB_LEDS, levels)
-        override fun raw(b: ByteArray, atNs: Long) = l.sendAt(b, atNs)
-        override fun pushed(): Boolean? = null
-        override val lost get() = false
-        override fun close() = l.close()
-    }
-
     /** what the FM-1 leaves aside while its panel is lent (protocol 1's HELLO), for the screen */
     @Volatile var masked: String = ""
         private set
@@ -159,24 +147,19 @@ class PanelRemote(private val ctx: Context, private val onChange: (Boolean?) -> 
     /** the USB MIDI ports asked HELLO that did not answer (asked again once unplugged and back) */
     private val quiet = HashSet<Int>()
 
-    /** several FM-1s (beta, step 1d): which USB MIDI device may lend its panel; null (the default): any, as always */
+    /** Bluetooth MIDI devices too (the MIDI page's option; off by default: USB only, as always) */
+    @Volatile var ble = false
+
+    /** several FM-1s (beta, step 1d): which MIDI device may lend its panel; null (the default): any, as always */
     @Volatile var pick: ((MidiDeviceInfo) -> Boolean)? = null
 
     @Suppress("DEPRECATION")
     private fun find(): Target? {
         val mm = ctx.getSystemService(Context.MIDI_SERVICE) as MidiManager
-        val devs = mm.devices.filter { it.type == MidiDeviceInfo.TYPE_USB && pick.let { p -> p == null || p(it) } }
+        val withBle = ble
+        val devs = mm.devices.filter { (it.type == MidiDeviceInfo.TYPE_USB || withBle && it.type == MidiDeviceInfo.TYPE_BLUETOOTH) && pick.let { p -> p == null || p(it) } }
         quiet.retainAll(devs.map { it.id }.toSet())
         for (info in devs) {
-            val n = SampleTargets.nameOf(info)
-            if (SampleTargets.Loom8.nameMatches(n)) {
-                // LOOM-8: the earlier form first (0.18.2-pm1), then protocol 1 (a later LOOM8-Remote)
-                LoomLink.open(ctx, info)?.let { l ->
-                    val r = runCatching { l.retry(SB_PANEL, intArrayOf(2), 400, 2) }.getOrNull()
-                    if (r != null && r.isNotEmpty()) { name = n; masked = ""; tell(r[0] == 1); return Loom(l) }
-                    l.close()
-                }
-            }
             if (info.id in quiet) continue
             val link = AndroidSysexLink.open(ctx, info) ?: continue
             val h = runCatching { Pm.hello(link) }.getOrNull()

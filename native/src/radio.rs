@@ -61,6 +61,19 @@ pub fn queued_ms() -> u32 { Q.lock().map(|q| (q.len() / 2 * 1000 / 44100) as u32
 
 /// `n` samples (stereo interleaved) at the volume, silence where the stream is late; never waits for the lock.
 /// Nothing (empty) when the radio is off.
+/// As [pull], into `out` (emptied when off; else made `n` long, its capacity kept: no allocation once sized)
+pub fn pull_into(out: &mut Vec<f32>, n: usize) {
+    out.clear();
+    if !ON.load(Ordering::Relaxed) { return; }
+    let g = f32::from_bits(GAIN.load(Ordering::Relaxed));
+    out.resize(n, 0.0);
+    if let Ok(mut q) = Q.try_lock() {
+        let take = q.len().min(n);
+        for (i, v) in q.drain(..take).enumerate() { out[i] = v * g; }
+        if take < n { UNDERRUNS.fetch_add(1, Ordering::Relaxed); }
+    }
+}
+
 pub fn pull(n: usize) -> Vec<f32> {
     if !ON.load(Ordering::Relaxed) { return Vec::new(); }
     let g = f32::from_bits(GAIN.load(Ordering::Relaxed));

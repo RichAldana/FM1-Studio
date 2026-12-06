@@ -122,3 +122,12 @@ Le FM-1 a son propre Bluetooth (BLE MIDI). L'appli ouvre déjà les appareils BL
 
 ### CC hors panneau
 Deux choix : tout laisser passer, ou retenir les CC. En mode panneau, le profil du panneau prend la main.
+
+
+## Mise à jour 0.72.0 : étape A faite
+
+- `engine.rs` : `Scratch` garde les 14 tampons du mixeur (émulé, FM-1, boucles, pistes, radio, mix, enregistrement) d'un bloc à l'autre ; `fit()` les remet à zéro sans réallouer. Plus aucun `vec!` par bloc hors enregistrement (l'enregistreur reçoit encore une copie par bloc, car son fil d'écriture la possède).
+- `jni_api.rs` : `ENGINE` passe de `Mutex` à `RwLock`. Les appels de l'écran (`with`) et le rappel audio (`with_now`, `try_read`) lisent en parallèle ; `start`/`stop` écrivent. Le rappel ne bloque jamais : bloc de silence pendant un démarrage ou un arrêt.
+- `radio.rs` : `pull_into` remplit le tampon gardé.
+- Restent, hors bloc courant : `fx.rs::new_slot` alloue au changement d'effet (rare, à l'événement), le verrou `INTERNAL_BEAT` des pistes (court, peu disputé).
+- Mesure à faire sur téléphone (TESTS-A-FAIRE 0.72.0) avant de décider de l'étape B.

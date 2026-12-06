@@ -295,6 +295,9 @@ pub fn touch_on(t: usize, x: f32, y: f32, down: bool) {
     if down && !DOWN[t].load(Relaxed) { TOUCHES[t].fetch_add(1, Relaxed); }
     DOWN[t].store(down, Relaxed);
 }
+/// the pad of track `t` as the engine sees it (tests)
+pub fn down_on(t: usize) -> bool { t < CTRL && DOWN[t].load(Relaxed) }
+pub fn x_on(t: usize) -> f32 { if t < CTRL { f(&TX[t]) } else { 0.0 } }
 pub fn hold_on(t: usize, on: bool) { if t < CTRL { HOLD[t].store(on, Relaxed); } }
 // (track 0's, for the tests and the bench)
 pub fn select(index: i32) { select_on(0, index) }
@@ -947,6 +950,24 @@ pub fn choose(t: usize, index: i32) {
     if t >= TRACKS { return; }
     // (the effects turned off in "Mon interface": none is made, none plays)
     let index = if ALLOWED.load(Relaxed) { index } else { -1 };
+    prepare(t, index);
+    select_on(t, index);
+    // the others this track holds and no longer uses: out under the lock, freed after it
+    let old: Vec<Loaded> = {
+        let mut g = bank();
+        let Some(b) = g.as_mut() else { return };
+        let e = &mut b.tracks[t];
+        let keep = e.in_use();
+        (0..e.fx.len()).filter(|&k| Some(k) != keep[0] && Some(k) != keep[1] && k as i32 != index)
+            .filter_map(|k| e.fx[k].take()).collect()
+    };
+    drop(old);
+}
+
+/// Effect `index` made ready on track `t` (its instance made off the audio thread when the track has none), nothing
+/// chosen and nothing let go: the scene player (scene.rs) then picks it from the audio thread at the right bar.
+pub fn prepare(t: usize, index: i32) {
+    if t >= TRACKS || !ALLOWED.load(Relaxed) { return; }
     if index >= 0 {
         let i = index as usize;
         let profile = {
@@ -963,17 +984,6 @@ pub fn choose(t: usize, index: i32) {
             }
         }
     }
-    select_on(t, index);
-    // the others this track holds and no longer uses: out under the lock, freed after it
-    let old: Vec<Loaded> = {
-        let mut g = bank();
-        let Some(b) = g.as_mut() else { return };
-        let e = &mut b.tracks[t];
-        let keep = e.in_use();
-        (0..e.fx.len()).filter(|&k| Some(k) != keep[0] && Some(k) != keep[1] && k as i32 != index)
-            .filter_map(|k| e.fx[k].take()).collect()
-    };
-    drop(old);
 }
 
 

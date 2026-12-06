@@ -164,12 +164,16 @@ class Recorder(private val ctx: Context) {
     var lastKept: List<Uri> = emptyList()
         private set
 
-    /** Give the files their name ([name] for the mix; "[name] - émulé", "[name] - FM-1" for two tracks) and show them. */
-    fun keep(name: String): String {
+    /**
+     * Give the files their name ([name] for the mix; "[name] - émulé", "[name] - FM-1" for two tracks) and show them, in
+     * [family]'s folder of the sound bank (null: loose in Music/FM1 Mix, as before 0.71).
+     */
+    fun keep(name: String, family: SoundBank.Family? = null): String {
         val base = clean(name)
         for (p in parts) {
             val v = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, "$base${p.suffix}.wav")
+                if (family != null) put(MediaStore.Audio.Media.RELATIVE_PATH, SoundBank.relPath(family))
                 put(MediaStore.Audio.Media.IS_PENDING, 0)
             }
             runCatching { cr.update(p.uri, v, null, null) }
@@ -177,7 +181,7 @@ class Recorder(private val ctx: Context) {
         lastKept = parts.map { it.uri }
         val n = parts.size
         parts = emptyList()
-        return "Musique/$FOLDER/$base" + if (n > 1) tr(" ($n pistes)", " ($n tracks)") else if (sources == SRC_MIX) ".wav" else tr(" (${sourceName(listOf(sources)[0])})", " (${sourceName(listOf(sources)[0])})")
+        return "Musique/$FOLDER/" + (family?.let { it.folder + "/" } ?: "") + base + if (n > 1) tr(" ($n pistes)", " ($n tracks)") else if (sources == SRC_MIX) ".wav" else tr(" (${sourceName(listOf(sources)[0])})", " (${sourceName(listOf(sources)[0])})")
     }
 
     fun discard() {

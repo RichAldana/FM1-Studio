@@ -541,6 +541,11 @@ pub fn feed(emu: &[i16], ext: &[i16], g_emu: [f32; 2], g_ext: [f32; 2]) {
     }
 }
 
+/// A recording runs (or the lock is busy: then it may). The mixer copies its strips for the writer only then.
+pub fn active() -> bool {
+    match REC.try_lock() { Ok(g) => g.is_some(), Err(_) => true }
+}
+
 /// As [feed_mix], and the loops' strip as it plays (the mixer's).
 pub fn feed_mix_l(emu: &[i16], ext: &[i16], loops: Vec<f32>, mix: Vec<f32>) {
     if let Ok(g) = REC.try_lock() {
