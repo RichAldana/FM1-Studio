@@ -84,6 +84,21 @@ class ScenesActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // back in front after the app went away: the machine on again (the main screen, below, switches it)
+        if (AudioKeep.slept) { AudioKeep.slept = false; AudioKeep.wake?.invoke(); AudioKeep.kept = true }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // the app goes away (not this screen closing, nor turning): the scene stops, the machine is switched off
+        if (!isFinishing && !isChangingConfigurations && AudioKeep.kept) {
+            if (ScenePlayer.held) ScenePlayer.stop(this)
+            AudioKeep.sleep?.invoke(); AudioKeep.kept = false; AudioKeep.slept = true
+        }
+    }
+
     override fun onResume() { super.onResume(); ui.post(tick) }
     override fun onPause() { super.onPause(); ui.removeCallbacks(tick) }
     override fun onDestroy() {
@@ -116,7 +131,7 @@ class ScenesActivity : ComponentActivity() {
                     val m = FloatArray(4); Native.meters(m)
                     val why = when {
                         i.state != 1 -> tr("La scène ne tourne pas (elle s'est arrêtée ou ne s'est pas lancée).", "The scene is not running (it stopped, or did not start).")
-                        i.bar <= 0f && d[0] < 1f -> tr("Le moteur audio ne tourne pas : allume le FM-1 (écran principal).", "The audio engine is not running: power the FM-1 on (main screen).")
+                        i.bar <= 0f && d[0] - calls0 < 1f -> tr("Le moteur audio ne tourne pas : allume le FM-1 (écran principal).", "The audio engine is not running: power the FM-1 on (main screen).")
                         i.bar <= 0f -> tr("Le moteur tourne mais ne fait pas avancer la scène.", "The engine runs but does not move the scene.")
                         pr.getBoolean("muteLoop", false) -> tr("La scène joue mais la piste « Boucles » du mélangeur est coupée.", "The scene plays but the mixer's \"Loops\" strip is off.")
                         pr.getInt("gLoop", 100) < 5 -> tr("La scène joue mais le volume de la piste « Boucles » est à zéro.", "The scene plays but the mixer's \"Loops\" volume is at zero.")

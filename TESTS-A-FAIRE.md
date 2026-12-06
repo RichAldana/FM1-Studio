@@ -988,3 +988,8 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 - Onglet Égaliseur : la courbe réelle des filtres, 3 points de couleur (haut/bas = gain ; médiums : gauche/droite = fréquence) ; 3 cartes de bandes (toucher = ses curseurs) ; préréglages Plat, Moins de boue, Présence, Téléphone.
 - Geste au pad : barre « mesure d'avant / morceau » avec la tête de lecture ; « ● Enregistrement · prise N · mesure X » ; la prise précédente reste en trace pâle sous la prise en cours.
 - Vérifier : tirer un point de courbe ne fait pas défiler le volet ; les icônes des tuiles sont lisibles.
+
+## 0.80.1 — CORRECTIF : la scène est enfin lue
+- Cause trouvée grâce au diagnostic : en ouvrant l'écran Scènes, l'écran principal passait en arrière-plan et éteignait le FM-1 émulé et le moteur audio. La scène démarrait sur un moteur arrêté.
+- Maintenant, tant que l'écran Scènes est devant, la machine reste allumée. Si l'app part en arrière-plan depuis Scènes, la scène s'arrête et la machine s'éteint ; elle se rallume au retour.
+- À tester : Lecture → le son sort, le curseur avance. Retour à l'écran principal : le FM-1 joue toujours, sans redémarrer. Bouton accueil depuis Scènes puis retour : la machine se rallume.

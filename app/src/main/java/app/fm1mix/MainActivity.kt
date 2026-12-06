@@ -545,7 +545,7 @@ class MainActivity : ComponentActivity() {
             sh.push(tr("Reprendre mes anciens fichiers", "Take back my old files")) { recoveryPage() } }
         group(tr("Audio", "Audio"))
         nav(tr("Scènes", "Scenes"), null, tr("Assembler des boucles de la banque en scènes (planning). Le panneau des 4 boucles n'est pas touché", "Put sounds of the bank together in scenes (planning). The 4 loops' panel is not touched")) {
-            sh.close(); startActivity(android.content.Intent(this@MainActivity, ScenesActivity::class.java).putExtra(ScenesActivity.EXTRA_BPM, loopBank.tempo)) }
+            sh.close(); AudioKeep.forScenes = true; startActivity(android.content.Intent(this@MainActivity, ScenesActivity::class.java).putExtra(ScenesActivity.EXTRA_BPM, loopBank.tempo)) }
         nav(tr("Banque de sons", "Sound bank"), null, tr("Tes sons classés par famille : chercher, renommer, reclasser", "Your sounds filed by family: search, rename, refile")) {
             fmLoad(); bankQuery = ""; sh.push(tr("Banque de sons", "Sound bank")) { bankPage(sh) } }
         nav(tr("Fichiers audio", "Audio files"), null, tr("Voir et supprimer les enregistrements et les découpes", "See and delete the recordings and the slices")) {
@@ -740,6 +740,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
+        AudioKeep.sleep = { stopAll() }
+        AudioKeep.wake = { startAll() }
         freshInstall = prefs.all.isEmpty()      // (before anything is written: a reinstallation starts with no setting)
         catchCrashes()
         TestLog.init(filesDir, prefs.getBoolean("testLog", false))
@@ -1065,6 +1067,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AudioKeep.forScenes = false
+        // back from the scenes' screen: nothing was switched off
+        if (AudioKeep.kept) { AudioKeep.kept = false; return }
+        AudioKeep.slept = false
+        startAll()
+    }
+
+    /** what the screen switches on as it comes in front: MIDI, the panel, the clock, the machine */
+    private fun startAll() {
         midi.onPanelOct = { d -> ui.post { moveOctave(d) } }
         maybeAskRecovery()
         maybeRemind()
@@ -1091,13 +1102,25 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // covered by the scenes' screen: the scenes play through the machine, it stays on
+        if (AudioKeep.forScenes) { AudioKeep.kept = true; super.onStop(); return }
+        stopAll()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        AudioKeep.sleep = null; AudioKeep.wake = null
+        super.onDestroy()
+    }
+
+    /** what the screen switches off as it leaves: the radio, the machine, the panel, the clock, MIDI */
+    private fun stopAll() {
         radio.stop()
         powerOff()
         panelRemote.stop()
         clockOut.stop()
         stopFmFinder()
         midi.close()
-        super.onStop()
     }
 
     private fun togglePower() {
