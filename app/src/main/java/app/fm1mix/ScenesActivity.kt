@@ -47,7 +47,9 @@ class ScenesActivity : ComponentActivity() {
             onFx = { id -> fxPanel(id) }
             onVolume = { id -> soundPanel(id) }
             onLength = { id -> lengthPanel(id) }
-            onDelete = { id -> Scenes.remove(scene, id); selected = -1; changed() }
+            onDelete = { id -> Scenes.remove(scene, id); selected = -1; solo().remove(id); this@ScenesActivity.view.solo = solo().toSet(); changed() }
+            onSolo = { id -> val s = solo(); if (!s.remove(id)) s += id; this@ScenesActivity.view.solo = s.toSet(); live() }
+            onSoloClear = { solo().clear(); this@ScenesActivity.view.solo = emptySet(); live() }
             onPlay = { playOrStop() }
             onChanged = { changed() }
         }
@@ -69,7 +71,7 @@ class ScenesActivity : ComponentActivity() {
         override fun run() {
             val i = ScenePlayer.info()
             val on = i.state == 1
-            if (on && i.tag != lastTag) {
+            if (on && i.tag != lastTag && i.tag >= 0) {
                 lastTag = i.tag
                 // the next scene took over (or this one started): shown, and the one after queued if it says so
                 if (i.tag in SceneStore.scenes.indices && SceneStore.current != i.tag) { SceneStore.current = i.tag; show() }
@@ -94,6 +96,7 @@ class ScenesActivity : ComponentActivity() {
         super.onStop()
         // the app goes away (not this screen closing, nor turning): the scene stops, the machine is switched off
         if (!isFinishing && !isChangingConfigurations && AudioKeep.kept) {
+            listen = null
             if (ScenePlayer.held) ScenePlayer.stop(this)
             AudioKeep.sleep?.invoke(); AudioKeep.kept = false; AudioKeep.slept = true
         }
@@ -115,9 +118,10 @@ class ScenesActivity : ComponentActivity() {
     }
 
     private fun playOrStop() {
-        if (ScenePlayer.info().state == 1) { ScenePlayer.stop(this); view.playing = false; view.playBar = -1f; return }
+        if (ScenePlayer.info().state == 1) { listen = null; ScenePlayer.stop(this); view.playing = false; view.playBar = -1f; quick?.refresh(); return }
+        listen = null
         say(tr("Préparation des sons…", "Getting the sounds ready…"), short = true)
-        ScenePlayer.play(this, SceneStore.current, view.bpm, ScenePlayer.WHEN_NOW) { err ->
+        ScenePlayer.play(this, SceneStore.current, view.bpm, ScenePlayer.WHEN_NOW, only = solo()) { err ->
             if (err != null) say(err)
             else {
                 if (ScenePlayer.dryLanes > 0) say(tr("${ScenePlayer.dryLanes} ligne(s) avec effets jouent sans effet : 4 lignes à effets au plus.", "${ScenePlayer.dryLanes} row(s) with effects play dry: 4 rows with effects at most."))
@@ -176,9 +180,63 @@ class ScenesActivity : ComponentActivity() {
         view.sceneNames = SceneStore.scenes.map { it.name }
         view.sceneIndex = SceneStore.current
         view.scene = scene
+        view.solo = solo().toSet()
     }
 
-    private fun changed() { SceneStore.save(this); view.sceneNames = SceneStore.scenes.map { it.name }; view.invalidate() }
+    private fun changed() { SceneStore.save(this); view.sceneNames = SceneStore.scenes.map { it.name }; view.invalidate(); live() }
+
+    // ------------------------------------------------------------------ listening while building
+
+    /** per scene, the clips isolated (heard alone); empty: all. For the session only (not in the project) */
+    private val soloBy = HashMap<Int, MutableSet<Int>>()
+    private fun solo(): MutableSet<Int> = soloBy.getOrPut(SceneStore.current) { mutableSetOf() }.also { set -> set.retainAll(scene.clips.map { it.id }.toSet()) }
+
+    /** a part (or, part -1, a whole clip) heard alone, in a loop: (clip, part); null: not listening */
+    private var listen: Pair<Int, Int>? = null
+    private val LISTEN_TAG = -2
+    /** a gesture being recorded: nothing is played again under it */
+    private var gestureOpen = false
+
+    private fun listening(id: Int, part: Int): Boolean {
+        val i = ScenePlayer.info()
+        return i.state == 1 && i.tag == LISTEN_TAG && listen == id to part
+    }
+
+    /** clip [id]'s part [part] (-1: all its parts in turn) played alone, again and again, from bar [at] */
+    private fun listenTo(id: Int, part: Int, at: Float = 0f) {
+        val c = scene.clip(id) ?: return
+        val parts = (if (part >= 0) listOfNotNull(c.parts.getOrNull(part)) else c.parts).map { it.copy() }
+        if (parts.isEmpty()) return
+        val t = Scenes.Scene("·", bpm = scene.bpm, repeat = Scenes.Repeat.LOOP)
+        t.clips += Scenes.Clip(c.id, c.name, parts.toMutableList(), lane = c.lane, gain = c.gain, pan = c.pan)
+        listen = id to part
+        ScenePlayer.playScene(this, t, LISTEN_TAG, view.bpm, ScenePlayer.WHEN_NOW, at = at) { err ->
+            if (err != null) { listen = null; say(err) }
+            quick?.refresh()
+        }
+    }
+
+    private fun stopListening() { listen = null; if (ScenePlayer.held) ScenePlayer.stop(this); quick?.refresh() }
+
+    /** a change heard at once: what plays is queued again, where it is (a moment after the last change) */
+    private val relive = Runnable {
+        val i = ScenePlayer.info()
+        if (i.state != 1 || gestureOpen) return@Runnable
+        val l = listen
+        if (l != null && i.tag == LISTEN_TAG) listenTo(l.first, l.second, i.bar)
+        else if (i.tag == SceneStore.current) ScenePlayer.play(this, SceneStore.current, view.bpm, ScenePlayer.WHEN_NOW, only = solo(), at = i.bar) { err -> if (err != null) say(err) }
+    }
+    private fun live() { ui.removeCallbacks(relive); ui.postDelayed(relive, 300) }
+
+    /** the panels' row: the part heard alone, the clip heard alone (several parts), stop */
+    private fun QuickPanel.listenRow(c: Scenes.Clip, k: Int) {
+        val part = listening(c.id, k); val whole = listening(c.id, -1)
+        tiles(null,
+            QuickPanel.Tile(if (part) "stop" else "play", if (part) tr("Arrêter", "Stop") else tr("Écouter le morceau", "Hear the part"), part) {
+                if (part) stopListening() else listenTo(c.id, k) },
+            *(if (c.parts.size > 1) arrayOf(QuickPanel.Tile(if (whole) "stop" else "play", if (whole) tr("Arrêter", "Stop") else tr("Écouter le clip", "Hear the clip"), whole) {
+                if (whole) stopListening() else listenTo(c.id, -1) }) else emptyArray()))
+    }
 
     private fun say(t: String, short: Boolean = false) = Toast.makeText(this, t, if (short) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
 
@@ -293,7 +351,8 @@ class ScenesActivity : ComponentActivity() {
         quick?.close()
         quick = QuickPanel(this).show(tr("Son · ${c.name}", "Sound · ${c.name}")) {
             val part = c.parts.getOrNull(k) ?: return@show
-            partRow(c, k) { k = it; refresh() }
+            partRow(c, k) { if (listening(c.id, k)) listenTo(c.id, it); k = it; refresh() }
+            listenRow(c, k)
             row(null, *listOf(tr("Son", "Sound"), tr("Enveloppe", "Envelope"), tr("Égaliseur", "EQ")).mapIndexed { i, t -> QuickPanel.Chip(t, tab == i) { tab = i; refresh() } }.toTypedArray())
             when (tab) {
                 0 -> {
@@ -389,7 +448,8 @@ class ScenesActivity : ComponentActivity() {
         quick?.close()
         quick = QuickPanel(this).show(tr("Durée · ${c.name}", "Length · ${c.name}")) {
             val part = c.parts.getOrNull(k) ?: return@show
-            partRow(c, k) { k = it; refresh() }
+            partRow(c, k) { if (listening(c.id, k)) listenTo(c.id, it); k = it; refresh() }
+            listenRow(c, k)
             row(tr("Durée d'un passage", "A pass's length"), *listOf(1, 2, 4, 8, 16).map { b ->
                 QuickPanel.Chip(tr("$b mes.", "$b bar"), part.bars == b) { part.bars = b; Scenes.settle(scene, id); changed(); refresh() } }.toTypedArray())
             row(tr("Passages", "Passes"), *listOf(1, 2, 4, 8).map { n ->
@@ -404,7 +464,8 @@ class ScenesActivity : ComponentActivity() {
         quick?.close()
         quick = QuickPanel(this).show(tr("Effet · ${c.name}", "Effect · ${c.name}")) {
             val part = c.parts.getOrNull(k) ?: return@show
-            partRow(c, k) { k = it; refresh() }
+            partRow(c, k) { if (listening(c.id, k)) listenTo(c.id, it); k = it; refresh() }
+            listenRow(c, k)
             val pts = Scenes.decodeGesture(part.gesture)
             row(tr("Effet", "Effect"),
                 QuickPanel.Chip(fxLabel(part.fx) ?: tr("Choisir…", "Choose…"), part.fx != null) {
@@ -647,7 +708,8 @@ class ScenesActivity : ComponentActivity() {
                 }
             }
         }
-        dlg.setOnDismissListener { ui.removeCallbacks(poll); phase = 3; if (ScenePlayer.held) ScenePlayer.stop(this) }
+        dlg.setOnDismissListener { ui.removeCallbacks(poll); phase = 3; gestureOpen = false; if (ScenePlayer.held) ScenePlayer.stop(this) }
+        listen = null; gestureOpen = true
         dlg.show()
     }
 

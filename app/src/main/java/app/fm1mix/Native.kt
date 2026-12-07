@@ -210,7 +210,7 @@ object Native {
                                   eqLow: Float, eqMid: Float, eqHz: Float, eqHigh: Float): Int
     external fun sceneClearSounds()
     /** a scene: [ints] 7 a part (sound, lane, start bar, bars, repeats, effect index or -1, borrowed track 0-3 or -1), [floats] 2 a part (gain, pan), [gest] each part's pad gesture (count, then beat, x, y, down per point); [whenCode] 0 now, 1 next bar, 2 scene's end */
-    external fun sceneQueue(ints: IntArray, floats: FloatArray, gest: FloatArray, total: Int, passes: Int, bpm: Double, tag: Int, whenCode: Int, from: Int, to: Int)
+    external fun sceneQueue(ints: IntArray, floats: FloatArray, gest: FloatArray, total: Int, passes: Int, bpm: Double, tag: Int, whenCode: Int, from: Int, to: Int, at: Double)
     external fun sceneStop()
     /** out (4) = [engine calls, calls too short, calls that found the player busy, sounds loaded] (diagnosis) */
     external fun sceneDebug(out: FloatArray)

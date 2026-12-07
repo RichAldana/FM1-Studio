@@ -1043,7 +1043,7 @@ pub extern "system" fn Java_app_fm1mix_Native_sceneClearSounds(_e: JNIEnv, _c: J
 /// 1 at the next bar, 2 at the scene's end (when one plays).
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_sceneQueue(env: JNIEnv, _c: JClass, ints: JIntArray, floats: JFloatArray,
-    gest: JFloatArray, total: jint, passes: jint, bpm: jdouble, tag: jint, when: jint, from: jint, to: jint) {
+    gest: JFloatArray, total: jint, passes: jint, bpm: jdouble, tag: jint, when: jint, from: jint, to: jint, at_bar: jdouble) {
     let ni = env.get_array_length(&ints).unwrap_or(0).max(0) as usize;
     let nf = env.get_array_length(&floats).unwrap_or(0).max(0) as usize;
     let mut iv = vec![0i32; ni];
@@ -1081,7 +1081,7 @@ pub extern "system" fn Java_app_fm1mix_Native_sceneQueue(env: JNIEnv, _c: JClass
         gestures.push(pts);
     }
     let s = crate::scene::Sched { plays, total: total.max(1) as u32, passes: passes.max(0) as u32, bpm: bpm.clamp(30.0, 300.0), tag, gestures,
-        region: if to > from && from >= 0 { Some((from as u32, to as u32)) } else { None } };
+        region: if to > from && from >= 0 { Some((from as u32, to as u32)) } else { None }, at: if at_bar.is_finite() { at_bar.max(0.0) } else { 0.0 } };
     let _ = std::panic::catch_unwind(move || crate::scene::queue(s, when.clamp(0, 2) as u8));
 }
 

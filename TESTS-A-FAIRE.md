@@ -993,3 +993,9 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 - Cause trouvée grâce au diagnostic : en ouvrant l'écran Scènes, l'écran principal passait en arrière-plan et éteignait le FM-1 émulé et le moteur audio. La scène démarrait sur un moteur arrêté.
 - Maintenant, tant que l'écran Scènes est devant, la machine reste allumée. Si l'app part en arrière-plan depuis Scènes, la scène s'arrête et la machine s'éteint ; elle se rallume au retour.
 - À tester : Lecture → le son sort, le curseur avance. Retour à l'écran principal : le FM-1 joue toujours, sans redémarrer. Bouton accueil depuis Scènes puis retour : la machine se rallume.
+
+## 0.81.0 — écouter en construisant
+- Panneaux Son, Durée, Effet : tuile « ▶ Écouter le morceau » (le morceau seul, en boucle) ; « ▶ Écouter le clip » quand il a plusieurs morceaux (ses morceaux à la suite, en boucle). La même tuile devient « ■ Arrêter ». Changer de morceau pendant l'écoute fait écouter le nouveau.
+- À la volée : tout changement (curseur, courbe, mode, préréglage, déplacement d'un bloc…) est entendu ~0,3 s après, sans repartir du début (la lecture reprend à la même mesure). Vaut pour l'écoute d'un morceau et pour la scène entière.
+- Isoler : nouvelle icône casque sur la carte du bloc. Un ou plusieurs clips isolés : seuls eux jouent, les autres sont grisés et gardent leur place. Sous Lecture : « Écoute : N clip(s) isolé(s) » et « Tout » pour tout réentendre. Les isolements ne sont pas enregistrés dans le projet (séance seulement).
+- À écouter : régler l'ADSR en écoutant un morceau ; tirer la courbe d'égaliseur en écoutant ; isoler batterie + basse puis « Tout ».

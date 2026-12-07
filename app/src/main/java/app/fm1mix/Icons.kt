@@ -12,7 +12,7 @@ import android.graphics.RectF
 
 object Icons {
     val NAMES = setOf("back", "repeat", "after", "switch", "tempo", "more", "link", "fx", "sound", "length", "sheet", "trash",
-        "loop", "once", "reverse", "random", "glitch", "scissors", "dice")
+        "loop", "once", "reverse", "random", "glitch", "scissors", "dice", "solo", "play", "stop")
 
     /** icon [name], [size] px wide, centred on ([cx], [cy]); [p] is left filled, its stroke reset */
     fun draw(cv: Canvas, p: Paint, name: String, cx: Float, cy: Float, size: Float, color: Int) {
@@ -57,6 +57,12 @@ object Icons {
             "random" -> { line(16f, 3f, 21f, 3f, 21f, 8f); line(4f, 20f, 21f, 3f); line(21f, 16f, 21f, 21f, 16f, 21f); line(15f, 15f, 21f, 21f); line(4f, 4f, 9f, 9f) }
             "glitch" -> line(2f, 12f, 6f, 12f, 8f, 5f, 11f, 19f, 13f, 9f, 15f, 14f, 17f, 12f, 22f, 12f)
             "scissors" -> { cv.drawCircle(6f, 6f, 3f, p); cv.drawCircle(6f, 18f, 3f, p); line(20f, 4f, 8.1f, 15.9f); line(14.5f, 14.5f, 20f, 20f); line(8.1f, 8.1f, 12f, 12f) }
+            "solo" -> {   // headphones
+                val a = Path(); a.moveTo(3f, 18f); a.lineTo(3f, 12f); a.cubicTo(3f, 4f, 21f, 4f, 21f, 12f); a.lineTo(21f, 18f); cv.drawPath(a, p)
+                cv.drawRoundRect(RectF(3f, 14f, 7f, 21f), 2f, 2f, p); cv.drawRoundRect(RectF(17f, 14f, 21f, 21f), 2f, 2f, p)
+            }
+            "play" -> { p.style = Paint.Style.FILL; val a = Path(); a.moveTo(7f, 4f); a.lineTo(20f, 12f); a.lineTo(7f, 20f); a.close(); cv.drawPath(a, p) }
+            "stop" -> { p.style = Paint.Style.FILL; cv.drawRoundRect(RectF(6f, 6f, 18f, 18f), 2f, 2f, p) }
             "dice" -> {
                 cv.drawRoundRect(RectF(3f, 3f, 21f, 21f), 3f, 3f, p); p.style = Paint.Style.FILL
                 for ((x, y) in listOf(8f to 8f, 16f to 16f, 12f to 12f, 16f to 8f, 8f to 16f)) cv.drawCircle(x, y, 1.5f, p)

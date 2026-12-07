@@ -47,6 +47,11 @@ class PlanningView(ctx: Context) : View(ctx) {
     var onFx: ((id: Int) -> Unit)? = null
     var onVolume: ((id: Int) -> Unit)? = null
     var onLength: ((id: Int) -> Unit)? = null
+    /** the clips isolated (heard alone, the others greyed); empty: all are heard */
+    var solo: Set<Int> = emptySet()
+        set(v) { field = v; invalidate() }
+    var onSolo: ((id: Int) -> Unit)? = null
+    var onSoloClear: (() -> Unit)? = null
     /** the icons under the title: 0 repeat, 1 after the scene, 2 passing to the next, 3 tempo */
     var onSceneIcon: ((Int) -> Unit)? = null
     var onChanged: (() -> Unit)? = null
@@ -88,7 +93,7 @@ class PlanningView(ctx: Context) : View(ctx) {
     private val chipR = ArrayList<RectF>()
     private val tabR = Array(3) { RectF() }
     private val linkR = RectF(); private val openR = RectF(); private val delR = RectF(); private val playR = RectF()
-    private val fxR = RectF(); private val volR = RectF(); private val lenR = RectF()
+    private val fxR = RectF(); private val volR = RectF(); private val lenR = RectF(); private val soloR = RectF(); private val allR = RectF()
     private val iconR = Array(4) { RectF() }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { layoutAll() }
@@ -113,9 +118,9 @@ class PlanningView(ctx: Context) : View(ctx) {
         gridBot = gridTop + rulerH + laneH * Scenes.LANES
         // the card's icons: link, effect, volume, length, sheet, remove
         val ix0 = pl + g + 12f * d; val gap = 6f * d
-        val bw = ((pr - g - 12f * d) - ix0 - 5 * gap) / 6f
+        val bw = ((pr - g - 12f * d) - ix0 - 6 * gap) / 7f
         val bt = cardTop + 66f * d; val bb = cardTop + 106f * d
-        val cardIcons = arrayOf(linkR, fxR, volR, lenR, openR, delR)
+        val cardIcons = arrayOf(linkR, fxR, volR, lenR, soloR, openR, delR)
         for ((k, rr) in cardIcons.withIndex()) rr.set(ix0 + k * (bw + gap), bt, ix0 + k * (bw + gap) + bw, bb)
         // the scene's icons, left of its menu
         for (k in 0 until 4) { val x1 = menuR.left - 4f * d - (3 - k) * 40f * d; iconR[k].set(x1 - 36f * d, pt + 8f * d, x1, pt + 44f * d) }
@@ -180,7 +185,15 @@ class PlanningView(ctx: Context) : View(ctx) {
         else { val path = android.graphics.Path(); path.moveTo(playR.centerX() - 6f * d, playR.centerY() - 9f * d); path.lineTo(playR.centerX() + 10f * d, playR.centerY()); path.lineTo(playR.centerX() - 6f * d, playR.centerY() + 9f * d); path.close(); cv.drawPath(path, p) }
         val len = Scenes.length(scene, st)
         text(cv, "%.0f BPM".format(if (scene.bpm > 0f) scene.bpm else bpm), playR.right + 12f * d, playR.centerY() - 2f * d, 16f, TEXT, true)
-        text(cv, tr("$len mesure(s)", "$len bar(s)") + " · " + repeatText(), playR.right + 12f * d, playR.centerY() + 16f * d, 12f, MUTED)
+        if (solo.isEmpty()) { allR.setEmpty(); text(cv, tr("$len mesure(s)", "$len bar(s)") + " · " + repeatText(), playR.right + 12f * d, playR.centerY() + 16f * d, 12f, MUTED) }
+        else {
+            val n = solo.size
+            text(cv, tr("Écoute : $n clip(s) isolé(s)", "Hearing: $n clip(s) isolated"), playR.right + 12f * d, playR.centerY() + 16f * d, 12f, ACCENT, true)
+            val pr = width - paddingRight.toFloat() - 16f * d
+            allR.set(pr - 76f * d, playR.centerY() - 18f * d, pr, playR.centerY() + 18f * d)
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = ACCENT; cv.drawRoundRect(allR, 18f * d, 18f * d, p); p.style = Paint.Style.FILL
+            center(cv, tr("Tout", "All"), allR, 13f, ACCENT, true)
+        }
     }
 
     private fun repeatText() = when (scene.repeat) {
@@ -247,6 +260,11 @@ class PlanningView(ctx: Context) : View(ctx) {
             }
             cv.restore()
             r.set(whole)
+            if (solo.isNotEmpty()) {
+                if (c.id !in solo) { p.color = 0xB314161A.toInt(); cv.drawRoundRect(whole, 8f * d, 8f * d, p) }
+                else if (whole.width() > 24f * d) { p.color = BG; cv.drawCircle(whole.right - 11f * d, whole.top + 11f * d, 9f * d, p); Icons.draw(cv, p, "solo", whole.right - 11f * d, whole.top + 11f * d, 12f * d, ACCENT); p.strokeWidth = 1f * d }
+            }
+            r.set(whole)
             if (c.id == selected) {
                 p.style = Paint.Style.STROKE; p.strokeWidth = 2.5f * d; p.color = TEXT
                 cv.drawRoundRect(r, 8f * d, 8f * d, p); p.style = Paint.Style.FILL
@@ -293,6 +311,8 @@ class PlanningView(ctx: Context) : View(ctx) {
         button(cv, fxR, "fx", 18f)
         button(cv, volR, "sound", 18f)
         button(cv, lenR, "length", 18f)
+        if (c.id in solo) { p.color = 0x33F2A93B; cv.drawRoundRect(soloR, 10f * d, 10f * d, p) }
+        button(cv, soloR, "solo", 18f, if (c.id in solo) ACCENT else TEXT)
         button(cv, openR, "sheet", 18f)
         button(cv, delR, "trash", 18f, 0xFFE5617D.toInt())
     }
@@ -528,6 +548,7 @@ class PlanningView(ctx: Context) : View(ctx) {
             y < topH && iconR.any { it.contains(x, y) } -> onSceneIcon?.invoke(iconR.indexOfFirst { it.contains(x, y) })
             newR.contains(x, y) -> onNewScene?.invoke()
             playR.contains(x, y) -> onPlay?.invoke()
+            !allR.isEmpty && allR.contains(x, y) -> onSoloClear?.invoke()
             y >= tabsY && y <= tabsY + 40f * d -> (0 until 3).firstOrNull { tabR[it].contains(x, y) }?.let { if (it == 2) onTab?.invoke(it) else mode = it }
             y >= cardTop && y < transTop -> {
                 val id = selected
@@ -537,6 +558,7 @@ class PlanningView(ctx: Context) : View(ctx) {
                     fxR.contains(x, y) -> onFx?.invoke(id)
                     volR.contains(x, y) -> onVolume?.invoke(id)
                     lenR.contains(x, y) -> onLength?.invoke(id)
+                    soloR.contains(x, y) -> onSolo?.invoke(id)
                     openR.contains(x, y) -> onOpen?.invoke(id)
                     delR.contains(x, y) -> onDelete?.invoke(id)
                 }

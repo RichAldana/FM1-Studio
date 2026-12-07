@@ -78,6 +78,8 @@ pub struct Sched {
     pub gestures: Vec<Vec<(f32, f32, f32, bool)>>,
     /// bars (from, to) played again and again (recording a gesture: a bar before the part, then the part); none: the scene
     pub region: Option<(u32, u32)>,
+    /** the bar it starts from (a change heard at once: the scene queued again where it was); 0 its start */
+    pub at: f64,
 }
 
 impl Sched {
@@ -301,7 +303,13 @@ pub fn queue(s: Sched, when: u8) {
         if !g.playing || when == WHEN_NOW || g.cur.is_none() {
             let old = g.cur.replace(s);
             g.next = None;
-            g.pos = g.cur.as_ref().and_then(|c| c.region).filter(|r| r.0 < r.1).map_or(0.0, |r| r.0 as f64 * g.cur.as_ref().unwrap().fpb());
+            g.pos = g.cur.as_ref().map_or(0.0, |c| {
+                let fpb = c.fpb();
+                match c.region.filter(|r| r.0 < r.1) {
+                    Some(r) => { let (lo, hi) = (r.0 as f64 * fpb, r.1 as f64 * fpb); (c.at * fpb).clamp(lo, (hi - 1.0).max(lo)) }
+                    None => (c.at.max(0.0) * fpb).min((c.total.max(1) as f64 * fpb - 1.0).max(0.0)),
+                }
+            });
             g.pass = 0;
             g.playing = true;
             g.chosen = [-2; FX_TRACKS];
@@ -522,7 +530,7 @@ mod tests {
             Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 1, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT },
             Play { sound: 1, lane: 1, start: 1, bars: 1, repeats: 1, fx: -1, track: 0, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT },
         ];
-        queue(Sched { plays, total: 2, passes: 1, bpm: 240.0, tag: 7, gestures: vec![], region: None }, WHEN_NOW);
+        queue(Sched { plays, total: 2, passes: 1, bpm: 240.0, tag: 7, gestures: vec![], region: None, at: 0.0 }, WHEN_NOW);
         assert_eq!(info()[3], 7.0);
         let n = 4410;
         let b = run(25, n);              // 2.5 s
@@ -545,7 +553,7 @@ mod tests {
         let bar = 44100usize;
         set_sound(0, &tone(bar, 0.5), 2, 44100, 0, 0.0, 1.0, 0, 0, 0, [0.0; 4]);
         let plays = vec![Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 2, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT }];
-        queue(Sched { plays, total: 2, passes: 2, bpm: 240.0, tag: 1, gestures: vec![], region: None }, WHEN_NOW);
+        queue(Sched { plays, total: 2, passes: 2, bpm: 240.0, tag: 1, gestures: vec![], region: None, at: 0.0 }, WHEN_NOW);
         let n = 441;
         let b = run(401, n);             // 4 s: two passes of 2 bars, then a block more
         let n2 = 2 * n;
@@ -565,8 +573,8 @@ mod tests {
         let bar = 44100usize;
         set_sound(0, &tone(bar, 0.5), 2, 44100, 0, 0.0, 1.0, 0, 0, 0, [0.0; 4]);
         set_sound(1, &tone(bar, 0.25), 2, 44100, 0, 0.0, 1.0, 0, 0, 0, [0.0; 4]);
-        let a = Sched { plays: vec![Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 4, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT }], total: 4, passes: 0, bpm: 240.0, tag: 1, gestures: vec![], region: None };
-        let b = Sched { plays: vec![Play { sound: 1, lane: 0, start: 0, bars: 1, repeats: 4, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT }], total: 4, passes: 0, bpm: 240.0, tag: 2, gestures: vec![], region: None };
+        let a = Sched { plays: vec![Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 4, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT }], total: 4, passes: 0, bpm: 240.0, tag: 1, gestures: vec![], region: None, at: 0.0 };
+        let b = Sched { plays: vec![Play { sound: 1, lane: 0, start: 0, bars: 1, repeats: 4, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT }], total: 4, passes: 0, bpm: 240.0, tag: 2, gestures: vec![], region: None, at: 0.0 };
         queue(a.clone(), WHEN_NOW);
         let n = 4410;
         run(3, n);                       // 0.3 s in
@@ -591,7 +599,7 @@ mod tests {
         let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
         stop();
         set_sound(0, &tone(44100, 0.5), 2, 44100, 0, 0.0, 1.0, 0, 0, 0, [0.0; 4]);
-        let one = |tag, passes| Sched { plays: vec![Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 1, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT }], total: 1, passes, bpm: 240.0, tag, gestures: vec![], region: None };
+        let one = |tag, passes| Sched { plays: vec![Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 1, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT }], total: 1, passes, bpm: 240.0, tag, gestures: vec![], region: None, at: 0.0 };
         queue(one(1, 3), WHEN_NOW);      // 3 passes of 1 s
         queue(one(2, 1), WHEN_END);
         let n = 4410;
@@ -610,7 +618,7 @@ mod tests {
         // one bar (4 beats, 1 s), effect 0 on borrowed track 1 (fx track 4); finger down at beat 1 at (0.2, 0.8), up at beat 3
         let plays = vec![Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 1, fx: 0, track: 1, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT }];
         let gestures = vec![vec![(1.0, 0.2, 0.8, true), (3.0, 0.2, 0.8, false)]];
-        queue(Sched { plays, total: 2, passes: 1, bpm: 240.0, tag: 3, gestures, region: None }, WHEN_NOW);
+        queue(Sched { plays, total: 2, passes: 1, bpm: 240.0, tag: 3, gestures, region: None, at: 0.0 }, WHEN_NOW);
         let n = 441;
         run(10, n);                       // beat 0.4
         assert!(!crate::fx::down_on(4), "not yet");
@@ -640,7 +648,7 @@ mod tests {
         stop();
         set_sound(0, &tone(100, 0.5), 2, 44100, 88200, 0.0, 1.0, MODE_LOOP, 0, 0, [0.0; 4]);
         let plays = vec![Play { sound: 0, lane: 1, start: 0, bars: 1, repeats: 1, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: 0, env: Env::FLAT }];
-        queue(Sched { plays, total: 9, passes: 0, bpm: 120.0, tag: 0, gestures: vec![vec![]], region: None }, WHEN_NOW);
+        queue(Sched { plays, total: 9, passes: 0, bpm: 120.0, tag: 0, gestures: vec![vec![]], region: None, at: 0.0 }, WHEN_NOW);
         run(300, 192);                                   // 300 blocks of 192 frames: 1.3 s
         let i = info();
         assert_eq!(i[0], 1.0);
@@ -687,7 +695,7 @@ mod tests {
             Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 1, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: MODE_LOOP, env: Env::FLAT },
             Play { sound: 1, lane: 1, start: 0, bars: 1, repeats: 1, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: MODE_ONCE, env: Env::FLAT },
         ];
-        queue(Sched { plays, total: 1, passes: 1, bpm: 240.0, tag: 0, gestures: vec![vec![], vec![]], region: None }, WHEN_NOW);
+        queue(Sched { plays, total: 1, passes: 1, bpm: 240.0, tag: 0, gestures: vec![vec![], vec![]], region: None, at: 0.0 }, WHEN_NOW);
         let b = run(1, 5000);
         let dry = &b[0][4 * 10000..5 * 10000];                       // the dry part: both rows
         assert!(dry[2 * 500] > 1.9 * dry[2 * 3000] && dry[2 * 3000] > 1000.0, "at 500 both sound, at 3000 only the loop (once has ended)");
@@ -699,7 +707,7 @@ mod tests {
         stop();
         set_sound(0, &tone(100, 0.5), 2, 44100, 0, 0.0, 1.0, MODE_LOOP, 0, 0, [0.0; 4]);
         let plays = vec![Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 1, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: MODE_LOOP, env: Env::FLAT }];
-        queue(Sched { plays, total: 8, passes: 1, bpm: 240.0, tag: 0, gestures: vec![vec![]], region: Some((3, 5)) }, WHEN_NOW);
+        queue(Sched { plays, total: 8, passes: 1, bpm: 240.0, tag: 0, gestures: vec![vec![]], region: Some((3, 5)), at: 0.0 }, WHEN_NOW);
         run(1, 192);
         assert!((info()[1] - 3.0).abs() < 0.01, "it starts at the region, bar {}", info()[1]);
         run(200, 192);                                                 // 0.87 s: 3.5 bars at 240 BPM
@@ -733,7 +741,7 @@ mod tests {
         // 1 bar at 240 BPM = 44100 frames; attack 0.1 s, sustain 0.5 after a 0.1 s decay, release 0.5 s
         let env = Env { a: 4410.0, d: 4410.0, s: 0.5, r: 22050.0, retrig: false };
         let plays = vec![Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 1, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: MODE_LOOP, env }];
-        queue(Sched { plays, total: 3, passes: 1, bpm: 240.0, tag: 0, gestures: vec![vec![]], region: None }, WHEN_NOW);
+        queue(Sched { plays, total: 3, passes: 1, bpm: 240.0, tag: 0, gestures: vec![vec![]], region: None, at: 0.0 }, WHEN_NOW);
         let b: Vec<f32> = run(100, 1000).iter().flat_map(|p| p[4 * 2000..5 * 2000].to_vec()).collect();
         let v = |f: usize| b[2 * f];
         let full = 0.5 * 32767.0;
@@ -741,6 +749,21 @@ mod tests {
         assert!((v(20000) / full - 0.5).abs() < 0.02, "then the sustain");
         assert!(v(44100 + 5000) > 0.2 * full && v(44100 + 5000) < 0.5 * full, "after the part's end: the release, still sounding");
         assert!(v(44100 + 23000).abs() < 1.0, "then silence");
+        stop();
+    }
+
+    #[test]
+    fn a_scene_queued_again_starts_where_it_was() {
+        let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        stop();
+        set_sound(0, &tone(100, 0.5), 2, 44100, 0, 0.0, 1.0, MODE_LOOP, 0, 0, [0.0; 4]);
+        let plays = vec![Play { sound: 0, lane: 0, start: 0, bars: 1, repeats: 1, fx: -1, track: -1, gain: 1.0, pan: 0.0, mode: MODE_LOOP, env: Env::FLAT }];
+        queue(Sched { plays: plays.clone(), total: 8, passes: 0, bpm: 240.0, tag: 0, gestures: vec![vec![]], region: None, at: 5.5 }, WHEN_NOW);
+        run(1, 64);
+        assert!((info()[1] - 5.5).abs() < 0.01, "from bar 5.5, {}", info()[1]);
+        queue(Sched { plays, total: 8, passes: 0, bpm: 240.0, tag: 0, gestures: vec![vec![]], region: None, at: 99.0 }, WHEN_NOW);
+        run(1, 64);
+        assert!(info()[1] < 8.0, "never past the scene's end");
         stop();
     }
 }

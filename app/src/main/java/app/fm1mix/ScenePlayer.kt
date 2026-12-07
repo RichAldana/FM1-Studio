@@ -20,7 +20,10 @@ object ScenePlayer {
 
     private val io = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
-    private val keys = HashMap<String, Int>()     // "sound|frames" → the engine's sound number
+    // each part has its own place in the engine ("scene|clip|part" → its number), holding what it was loaded as (its
+    // key): a change of its settings loads it again in the same place, nothing piles up while one tries settings
+    private val slots = HashMap<String, Int>()
+    private val loaded = HashMap<Int, String>()
     @Volatile var held = false                    // the jam's loops held (a scene plays)
         private set
     /** rows that wanted an effect but found no track free (only 4): they played dry */
@@ -52,10 +55,19 @@ object ScenePlayer {
     }
 
     /** [skip]: the part (clip id, part number) whose recorded gesture is left out (one being recorded again) */
-    fun play(ctx: Context, index: Int, appBpm: Float, whenCode: Int, skip: Pair<Int, Int>? = null, region: Pair<Int, Int>? = null, done: (String?) -> Unit) {
+    fun play(ctx: Context, index: Int, appBpm: Float, whenCode: Int, skip: Pair<Int, Int>? = null, region: Pair<Int, Int>? = null,
+             only: Set<Int>? = null, at: Float = 0f, done: (String?) -> Unit) {
         val scene = SceneStore.scenes.getOrNull(index) ?: return done(tr("Scène introuvable.", "No such scene."))
-        val (plays, total) = Scenes.schedule(scene)
-        if (plays.isEmpty()) return done(tr("La scène est vide : pose d'abord une boucle.", "The scene is empty: put a loop first."))
+        playScene(ctx, scene, index, appBpm, whenCode, skip, region, only, at, done)
+    }
+
+    /** a scene of its own (a part or a clip listened to alone: [tag] < 0); [only]: the clips heard (the others
+     *  silent, in their places), null all; [at]: the bar it starts from */
+    fun playScene(ctx: Context, scene: Scenes.Scene, index: Int, appBpm: Float, whenCode: Int, skip: Pair<Int, Int>? = null,
+                  region: Pair<Int, Int>? = null, only: Set<Int>? = null, at: Float = 0f, done: (String?) -> Unit) {
+        val (all, total) = Scenes.schedule(scene)
+        val plays = if (only.isNullOrEmpty()) all else all.filter { it.id in only }
+        if (plays.isEmpty()) return done(if (all.isEmpty()) tr("La scène est vide : pose d'abord une boucle.", "The scene is empty: put a loop first.") else tr("Aucun clip isolé ici.", "No clip isolated here."))
         val bpm = bpmOf(scene, appBpm)
         val fpb = 4.0 * 60.0 / bpm * 44100.0
         // the rows with effects borrow the jam loops' tracks (4): in row order
@@ -72,13 +84,12 @@ object ScenePlayer {
                     val target = (p.bars * fpb).toInt()
                     val steps = (p.bars * if (p.mode == Scenes.Mode.GLITCH) 16 else 8).coerceIn(4, 128)
                     val key = "${p.sound}|$target|${p.transpose}|${p.speed}|${p.mode.code}|${p.seed}|$steps|${p.eq.joinToString(",")}"
-                    val snd = keys[key] ?: run {
+                    val snd = slots.getOrPut("$index|${p.id}|${p.part}") { slots.size }
+                    if (loaded[snd] != key) {
                         val w = WavStream.open(ctx, Uri.parse(p.sound))
                         val data = w.readAll(0, minOf(w.frames, w.rate.toLong() * 120))
-                        val i = keys.size
-                        if (Native.sceneSound(i, data, w.channels, w.rate, target, p.transpose.toFloat(), p.speed, p.mode.engine, steps, p.seed, p.eq[0], p.eq[1], p.eq[2], p.eq[3]) <= 0) throw IllegalStateException(tr("son refusé : ", "sound refused: ") + p.sound)
-                        keys[key] = i
-                        i
+                        if (Native.sceneSound(snd, data, w.channels, w.rate, target, p.transpose.toFloat(), p.speed, p.mode.engine, steps, p.seed, p.eq[0], p.eq[1], p.eq[2], p.eq[3]) <= 0) throw IllegalStateException(tr("son refusé : ", "sound refused: ") + p.sound)
+                        loaded[snd] = key
                     }
                     val track = trackOf[p.lane] ?: -1
                     val fx = if (track >= 0) fxIndex(p.fx) else -1
@@ -104,7 +115,7 @@ object ScenePlayer {
                 hold(ctx, true)
                 // "after the scene": again for ever, or N times (then the end or the next scene, queued by the screen)
                 val passes = if (scene.after == Scenes.After.RESTART) 0 else Scenes.passes(scene)
-                Native.sceneQueue(ints, floats, gest.toFloatArray(), total.coerceAtLeast(1), passes, bpm.toDouble(), index, whenCode, region?.first ?: 0, region?.second ?: 0)
+                Native.sceneQueue(ints, floats, gest.toFloatArray(), total.coerceAtLeast(1), passes, bpm.toDouble(), index, whenCode, region?.first ?: 0, region?.second ?: 0, at.toDouble())
             }.exceptionOrNull()?.let { it.message ?: it.toString() }
             ui.post { done(err) }
         }
@@ -132,6 +143,6 @@ object ScenePlayer {
     /** the sounds let go (a new tempo, or leaving the screen) */
     fun forget() {
         if (held) return
-        io.execute { keys.clear(); Native.sceneClearSounds() }
+        io.execute { slots.clear(); loaded.clear(); Native.sceneClearSounds() }
     }
 }
