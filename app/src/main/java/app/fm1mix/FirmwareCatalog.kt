@@ -44,6 +44,8 @@ object FirmwareCatalog {
         val extra: Boolean = false
     ) {
         val hubPage: String? get() = hub?.let { "${HUB}#fw-$it" }
+        /** 0.85: the Hub's numbers (installs, GitHub stars, publication date), when its list was read */
+        var stats: Stats? = null
         /** what the search looks in */
         val haystack: String by lazy { listOf(name, author, about, kind ?: "", license, id).joinToString(" ").lowercase() }
 
@@ -51,6 +53,9 @@ object FirmwareCatalog {
                  size: Long? = this.size, kind: String? = this.kind) =
             Entry(id, name, version, author, license, about, pkg, repo, hub, installer, byo, download, minMhz, sha256, size, kind, extra)
     }
+
+    /** 0.85: from the Hub's catalog.json: installs (all time, last 7 days), the repository's GitHub stars, the release date (yyyy-mm-dd) */
+    class Stats(val installs: Int?, val installs7: Int?, val stars: Int?, val date: String?)
 
     class Catalog(val entries: List<Entry>, val default: String?, val updated: String?)
 
@@ -122,7 +127,7 @@ object FirmwareCatalog {
     }
 
     /** the Hub's catalog.json, by its id: (version, package URL, SHA-256, size, kind) */
-    class HubItem(val version: String?, val pkg: String?, val sha256: String?, val size: Long?, val kind: String?)
+    class HubItem(val version: String?, val pkg: String?, val sha256: String?, val size: Long?, val kind: String?, val stats: Stats? = null)
 
     fun parseHub(text: String): Map<String, HubItem> {
         val root = Json.obj(Json.parse(text)) ?: return emptyMap()
@@ -132,7 +137,9 @@ object FirmwareCatalog {
             val m = Json.obj(v) ?: continue
             val id = Json.str(m, "id") ?: continue
             out[id] = HubItem(Json.str(m, "version"), Json.str(m, "pkg")?.let { if (it.startsWith("http")) it else HUB + it },
-                Json.str(m, "sha256")?.lowercase(), Json.num(m, "size")?.toLong(), Json.str(m, "kind"))
+                Json.str(m, "sha256")?.lowercase(), Json.num(m, "size")?.toLong(), Json.str(m, "kind"),
+                Stats(Json.num(m, "installs")?.toInt(), Json.num(m, "installs7")?.toInt(), Json.num(m, "stars")?.toInt(),
+                    (Json.str(m, "published") ?: Json.str(m, "date"))?.take(10)))
         }
         return out
     }
@@ -173,12 +180,12 @@ object FirmwareCatalog {
                 hubNewer -> e.copy(version = h.version!!, pkg = h.pkg, sha256 = h.sha256, size = h.size, kind = h.kind)
                 same -> e.copy(sha256 = h.sha256, size = h.size, kind = h.kind)
                 else -> e.copy(kind = h.kind)
-            })
+            }.also { it.stats = h.stats })
         }
         val ids = out.map { it.id }.toHashSet()
         val names = out.map { it.name.lowercase().filter { c -> c.isLetterOrDigit() } }.toHashSet()
-        for (x in remotes) if (x.id !in ids) { out.add(x) }
-        for (x in EXTRAS) if (x.id !in ids && x.name.lowercase().filter { it.isLetterOrDigit() } !in names) out.add(x)
+        for (x in remotes) if (x.id !in ids) { x.stats = hub?.get(x.id)?.stats; out.add(x) }
+        for (x in EXTRAS) if (x.id !in ids && x.name.lowercase().filter { it.isLetterOrDigit() } !in names) { x.stats = hub?.get(x.id)?.stats; out.add(x) }
         out.sortWith(compareBy<Entry>({ it.byo }, { it.name.lowercase() }))   // (no firmware first: the user picks)
         return Catalog(out, DEFAULT_ID, fm1emu.updated)
     }

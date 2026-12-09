@@ -29,7 +29,7 @@ object Chords {
     /**
      * A set of seven chords. [steps] are the roots' semitones above the key. Without [quals] it is a scale (the chords
      * are built by stacking thirds on its degrees); with them it is a chord set, each root with its quality
-     * (0 major, 1 minor, 2 diminished, 3 augmented) and its name in [labels].
+     * (0 major, 1 minor, 2 diminished, 3 augmented) and its name in [labels]. The hint is its style, in a few words.
      */
     class Scale(val fr: String, val en: String, val short: String, val hintFr: String, val hintEn: String, val steps: IntArray,
                 val quals: IntArray? = null, val labels: Array<String>? = null)
@@ -39,21 +39,21 @@ object Chords {
 
     // the seven modes of the major scale, then the minor scales with an augmented chord, then three chord sets
     val SCALES = listOf(
-        Scale("Majeure", "Major", "maj", "la gamme de base : tout s'accorde", "the base scale: everything fits", intArrayOf(0, 2, 4, 5, 7, 9, 11)),
-        Scale("Mineure naturelle", "Natural minor", "min", "sombre, pour la plupart des morceaux mineurs", "dark, for most minor tracks", intArrayOf(0, 2, 3, 5, 7, 8, 10)),
-        Scale("Dorien", "Dorian", "dor", "mineur lumineux (funk, house, deep)", "bright minor (funk, house, deep)", intArrayOf(0, 2, 3, 5, 7, 9, 10)),
-        Scale("Phrygien", "Phrygian", "phr", "mineur tendu, demi-ton au-dessus (techno sombre, métal)", "tense minor, a semitone above (dark techno, metal)", intArrayOf(0, 1, 3, 5, 7, 8, 10)),
-        Scale("Lydien", "Lydian", "lyd", "majeur rêveur (ambient, cinéma)", "dreamy major (ambient, film)", intArrayOf(0, 2, 4, 6, 7, 9, 11)),
-        Scale("Mixolydien", "Mixolydian", "mix", "majeur « rock/funk » à 7e mineure", "rock/funk major with a flat 7th", intArrayOf(0, 2, 4, 5, 7, 9, 10)),
-        Scale("Locrien", "Locrian", "loc", "instable, accord de départ diminué", "unstable, the first chord is diminished", intArrayOf(0, 1, 3, 5, 6, 8, 10)),
-        Scale("Mineure harmonique", "Harmonic minor", "har", "mineur avec V majeur (cadence forte) et un accord augmenté", "minor with a major V (strong cadence) and an augmented chord", intArrayOf(0, 2, 3, 5, 7, 8, 11)),
-        Scale("Mineure mélodique", "Melodic minor", "mél", "mineur jazz : IV et V majeurs, deux accords augmentés/diminués", "jazz minor: major IV and V, augmented and diminished chords", intArrayOf(0, 2, 3, 5, 7, 9, 11)),
-        Scale("Phrygien dominant", "Phrygian dominant", "p.d.", "couleur flamenco / orientale : I et bII majeurs", "flamenco / eastern colour: major I and bII", intArrayOf(0, 1, 4, 5, 7, 8, 10)),
-        Scale("Mineur avec V majeur", "Minor with major V", "m+V", "mineur naturel, mais V majeur : la tension qui résout", "natural minor with a major V: the tension that resolves",
+        Scale("Majeure", "Major", "maj", "pop, lumineux", "pop, bright", intArrayOf(0, 2, 4, 5, 7, 9, 11)),
+        Scale("Mineure naturelle", "Natural minor", "min", "sombre", "dark", intArrayOf(0, 2, 3, 5, 7, 8, 10)),
+        Scale("Dorien", "Dorian", "dor", "funk, house", "funk, house", intArrayOf(0, 2, 3, 5, 7, 9, 10)),
+        Scale("Phrygien", "Phrygian", "phr", "techno sombre", "dark techno", intArrayOf(0, 1, 3, 5, 7, 8, 10)),
+        Scale("Lydien", "Lydian", "lyd", "ambient, ciné", "ambient, film", intArrayOf(0, 2, 4, 6, 7, 9, 11)),
+        Scale("Mixolydien", "Mixolydian", "mix", "rock, funk", "rock, funk", intArrayOf(0, 2, 4, 5, 7, 9, 10)),
+        Scale("Locrien", "Locrian", "loc", "instable", "unstable", intArrayOf(0, 1, 3, 5, 6, 8, 10)),
+        Scale("Mineure harmonique", "Harmonic minor", "har", "cadence forte", "strong cadence", intArrayOf(0, 2, 3, 5, 7, 8, 11)),
+        Scale("Mineure mélodique", "Melodic minor", "mél", "jazz", "jazz", intArrayOf(0, 2, 3, 5, 7, 9, 11)),
+        Scale("Phrygien dominant", "Phrygian dominant", "p.d.", "flamenco, oriental", "flamenco, eastern", intArrayOf(0, 1, 4, 5, 7, 8, 10)),
+        Scale("Mineur avec V majeur", "Minor with major V", "m+V", "tension qui résout", "tension that resolves",
             intArrayOf(0, 2, 3, 5, 7, 8, 10), intArrayOf(1, 2, 0, 1, 0, 0, 0), arrayOf("i", "ii°", "bIII", "iv", "V", "bVI", "bVII")),
-        Scale("Majeur emprunté (rock)", "Borrowed major (rock)", "rock", "I, IV, V plus les accords bIII, bVI, bVII empruntés au mineur", "I, IV, V plus bIII, bVI, bVII borrowed from the minor",
+        Scale("Majeur emprunté", "Borrowed major", "rock", "rock", "rock",
             intArrayOf(0, 2, 3, 5, 7, 8, 10), intArrayOf(0, 1, 0, 0, 0, 0, 0), arrayOf("I", "ii", "bIII", "IV", "V", "bVI", "bVII")),
-        Scale("Médiantes (cinéma)", "Mediants (film)", "ciné", "accords majeurs à une tierce d'écart : grand écran, trance épique", "major chords a third apart: big screen, epic trance",
+        Scale("Médiantes", "Mediants", "ciné", "ciné, trance", "film, trance",
             intArrayOf(0, 3, 8, 4, 9, 5, 10), intArrayOf(0, 0, 0, 0, 0, 1, 0), arrayOf("I", "bIII", "bVI", "III", "VI", "iv", "bVII")),
     )
 
@@ -105,7 +105,7 @@ object Chords {
 
     /** the names of the eight directions in each set: [set][dir] -> (fr, en) */
     val DIR_NAMES = listOf(
-        listOf("Rêveur" to "Dreamy", "Inverser" to "Maj/Min", "Bluesy" to "Bluesy", "Sombre" to "Dark", "Jazzy" to "Jazzy", "Doux" to "Sweet", "Ouvert" to "Open", "Riche" to "Lush"),
+        listOf("Rêveur" to "Dreamy", "Maj/Min" to "Maj/Min", "Bluesy" to "Bluesy", "Sombre" to "Dark", "Jazzy" to "Jazzy", "Doux" to "Sweet", "Ouvrir" to "Open", "Luxuriant" to "Lush"),
         listOf("Demi-dim." to "Half-dim.", "Inverser" to "Maj/Min", "9" to "Dom9", "Sus4+7" to "Sus4+7", "Add11" to "Add11", "Add9" to "Add9", "7#9" to "7#9", "Min11" to "Min11"),
         listOf("7b9" to "7b9", "m(maj7)" to "m(maj7)", "7 altéré" to "7 alt", "−1 demi-ton" to "−1 semitone", "+1 demi-ton" to "+1 semitone", "6/9" to "6/9", "Maj13" to "Maj13", "Demi-dim." to "Half-dim."),
         listOf("Triton" to "Tritone", "Dominante" to "Dominant", "Porte dérobée" to "Backdoor", "Bémol" to "Flat side", "Dim 7" to "Dim 7", "7e empruntée" to "Borrowed 7th", "Parallèle" to "Parallel", "Demi-dim." to "Half-dim."),
@@ -146,7 +146,7 @@ object Chords {
             0 -> when (dir) {
                 NW -> when (q) { 0 -> m(0, "aug", 0, 4, 8); 1 -> m(0, "m(#5)", 0, 3, 8); else -> m(0, "m", 0, 3, 7) }
                 N -> if (q == 0) m(0, "m", 0, 3, 7) else m(0, "", 0, 4, 7)
-                NE -> when (q) { 0 -> m(0, "7", 0, 4, 7, 10); 1 -> m(0, "m7", 0, 3, 7, 10); else -> m(0, "m7b5", 0, 3, 6, 10) }
+                NE -> if (q == 2) m(0, "m7b5", 0, 3, 6, 10) else m(0, "7", 0, 4, 7, 10)      // the dominant 7th, a minor chord too (bluesy)
                 W -> if (q == 2) m(0, "m", 0, 3, 7) else m(0, "dim", 0, 3, 6)
                 E -> when (q) { 0 -> m(0, "maj7", 0, 4, 7, 11); 1 -> m(0, "m7", 0, 3, 7, 10); else -> m(0, "m7b5", 0, 3, 6, 10) }
                 SW -> when (q) { 0 -> m(0, "6", 0, 4, 7, 9); 1 -> m(0, "sus2", 0, 2, 7); else -> m(0, "sus2(b5)", 0, 2, 6) }

@@ -999,3 +999,41 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 - À la volée : tout changement (curseur, courbe, mode, préréglage, déplacement d'un bloc…) est entendu ~0,3 s après, sans repartir du début (la lecture reprend à la même mesure). Vaut pour l'écoute d'un morceau et pour la scène entière.
 - Isoler : nouvelle icône casque sur la carte du bloc. Un ou plusieurs clips isolés : seuls eux jouent, les autres sont grisés et gardent leur place. Sous Lecture : « Écoute : N clip(s) isolé(s) » et « Tout » pour tout réentendre. Les isolements ne sont pas enregistrés dans le projet (séance seulement).
 - À écouter : régler l'ADSR en écoutant un morceau ; tirer la courbe d'égaliseur en écoutant ; isoler batterie + basse puis « Tout ».
+
+## 0.81.1 — diagnostic du son, sans fausse alerte
+- La fenêtre « Pas de son » mesure maintenant le niveau pendant une seconde entière, à trois étapes : la scène (avant effets) → la piste Boucles → la sortie. Elle dit où le son se perd.
+- Elle n'arrête plus la scène quand c'est seulement un silence (début vide, batterie entre deux coups) : la scène continue, on peut écouter plus loin.
+- À tester : lancer la scène, écouter jusqu'au drone (mesure 4). Si la fenêtre apparaît, noter la ligne « niveaux ».
+
+## 0.82.0 — deux éditions, panneau d'accords, raccourci des réglages
+- Deux zips : FM1 Mix (sans scènes) et FM1 Mix Scènes. Même appli : l'une remplace l'autre. « À propos » dit « · Scènes » pour la seconde. Dans FM1 Mix, Réglages › Audio n'a plus « Scènes » ; un projet avec scènes, ouvert puis réenregistré, les garde.
+- Accords : touches carrées simples, l'accord seul en petit en bas ; la touche jouée a son contour éclairé (plus de LED) ; la touche attendue par la progression, un contour en pointillés. Pastilles du haut : à plat, leurs couleurs ; HOLD allumé = contour éclairé.
+- Au-dessus du joystick : la direction tenue (« ↗ Bluesy »), rien au repos.
+- Noms des directions comme la référence : Rêveur, Maj/Min, Bluesy, Sombre, Jazzy, Doux, Ouvrir, Luxuriant. ↗ Bluesy = 7e de dominante aussi sur un accord mineur (Dm → D7).
+- Liste des gammes : « Nom (style) », ex. « Dorien (funk, house) ».
+- Palettes : Réglages des accords › Couleurs du panneau : Origine, Nuit, Pastel, Ambre, Tropical.
+- Bouton ⋮ en haut à droite : un petit onglet de tuiles sous le bouton (le tiers de l'écran), plus la grande fenêtre. « Tout ouvrir » = le menu complet. Une tuile ouvre sa page (retour = le menu complet). Toucher à côté ferme.
+
+## 0.83.0 — les réglages rangés (audit)
+- Menu Réglages : 4 groupes, 9 entrées. Machine : Firmware (émulé, flasher, puce flash), Projets et sons (projets, banque de sons en tête, fichiers audio, réinstaller). Son : Son et mixage (sortie + mixeur sur une page), Enregistreur. Jeu : Tempo et sources (qui mène, horloge du FM-1 maître, sources, radio), MIDI et contrôleurs, Écran de jeu (panneaux, piano/pads/faders/accords, effets du pad, notes des touches, potards, retour des effets). Session : Ma session (compositions, latence et vitesse par composition, aide du processeur ADPF), À propos (Atelier : vitesse à la main, cœur 1 sur son fil, mesures, diagnostic).
+- Toujours actifs, plus de case : filtres 64 bits, calcul 64 bits, cœur 1 accéléré ; filet « couper le dernier effet » ; reconnaître les claviers ; garder le tempo si celui qui mène se tait.
+- Restent manuels : ADPF (Ma session), latence et vitesse de l'émulateur (dans les compositions).
+- Raccourci ⋮ : tuiles mises à jour (Banque, Tempo, Écran de jeu, Atelier).
+- À vérifier : le son et la charge sur un firmware gourmand (Shrub), maintenant que les 3 accélérations sont actives d'office.
+
+## 0.85.0 — catalogue des firmwares : supprimer, trier, filtrer par auteur
+- [ ] `0.85.0` **[téléphone]** Catalogue (bouton fourche) : un firmware installé a un petit ⋮ après sa pastille. Il ouvre un mini-volet : Lancer, Flasher, Fiche, et « Sur le téléphone · taille » avec Supprimer (et Effacer sa mémoire s'il en a une).
+- [ ] `0.85.0` **[téléphone]** Supprimer : une confirmation, puis la ligne repasse à « Installer · taille ». Le relancer : sa mémoire revient.
+- [ ] `0.85.0` **[téléphone]** Le firmware en cours : Supprimer refuse (« lance d'abord un autre firmware »).
+- [ ] `0.85.0` **[téléphone]** Un fichier à toi (.fwsc importé) : même ⋮, Supprimer le retire de la liste.
+- [ ] `0.85.0` **[téléphone]** ⇅ au début des filtres : Nom, Lancés récemment, Sur le téléphone d'abord, Auteur, Genre, Plus légers, Moins gourmands. Le choix reste après fermeture.
+- [ ] `0.85.0` **[téléphone]** « Auteur ▾ » : la liste des auteurs ; en choisir un ne garde que ses firmwares ; la pastille « Nom ✕ » l'enlève.
+- [ ] `0.85.0` **[téléphone]** Fiche d'un firmware : la ligne Auteur se touche et ramène au catalogue filtré sur cet auteur.
+- [ ] `0.85.0` **[téléphone]** Catalogue : une petite miniature carrée (34 dp) au début de chaque ligne du Hub ; vide si le Hub n'en a pas. Elles se chargent au fil de l'eau, puis restent sans réseau. Hors ligne : cases vides, rien ne plante.
+- [ ] `0.85.0` **[téléphone]** Après « Mettre à jour la liste » : les lignes montrent « ↓ 19 065 » (installations du Hub) ; la fiche montre Installations (dont cette semaine), Étoiles GitHub, Publié le. Tris Plus installés, Tendance, Étoiles GitHub, Plus récents.
+
+## 0.84.0 — l'onglet Astuces
+- Réglages › Session › Astuces (et la tuile « Astuces » de l'onglet ⋮). En tête, « Comment faire » : jouer l'émulé depuis ton FM-1 (Remote), changer de firmware, sauver avant de désinstaller, composer sa session, brancher un clavier ; « Construire une scène » dans l'édition Scènes seulement.
+- Puis « Gestes et raccourcis » : Naviguer (9), Jouer (9), Effets et motions (7), Boucles, enregistrement, slicer, banque (11), FM-1 branché, MIDI, firmwares (8) ; Scènes (7) dans l'édition Scènes.
+- Chaque astuce : pictogramme du geste à gauche (rond toucher, deux ronds double appui, arc appui long avec sa durée, flèche glisser, deux points deux doigts, boîtier FM-1), l'endroit et l'effet au milieu, la mini-carte de l'écran à droite (zone en ambre). Lecture seule.
+- À vérifier : lisibilité des pictogrammes, exactitude de chaque astuce.

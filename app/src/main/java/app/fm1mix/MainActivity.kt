@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.76.0"
+const val APP_VERSION = "0.85.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -533,6 +533,13 @@ class MainActivity : ComponentActivity() {
     private fun projUnsaved() = !prefs.contains("proj.fp") || projDirty()
 
     private fun Sheet.Page.filesPage(sh: Sheet) {
+        group(tr("Sons", "Sounds"))
+        if (Edition.SCENES) nav(tr("Scènes", "Scenes"), null, tr("Assembler des boucles de la banque en scènes (planning). Le panneau des 4 boucles n'est pas touché", "Put sounds of the bank together in scenes (planning). The 4 loops' panel is not touched")) {
+            sh.close(); Edition.openScenes(this@MainActivity, loopBank.tempo) }
+        nav(tr("Banque de sons", "Sound bank"), null, tr("Tes sons classés par famille : chercher, renommer, reclasser", "Your sounds filed by family: search, rename, refile")) {
+            fmLoad(); bankQuery = ""; sh.push(tr("Banque de sons", "Sound bank")) { bankPage(sh) } }
+        nav(tr("Fichiers audio", "Audio files"), null, tr("Voir et supprimer les enregistrements et les découpes", "See and delete the recordings and the slices")) {
+            fmLoad(); fmSel.clear(); sh.push(tr("Fichiers audio", "Audio files")) { audioFilesPage(sh) } }
         group(tr("Avant de désinstaller l'App", "Before uninstalling the app"))
         text(tr("Désinstaller efface ce que l'App garde pour elle : réglages, mixeur, effets, motions, mémoire des firmwares émulés, profils. Restent sur le téléphone : tes enregistrements (Musique/FM1 Mix), tes projets, firmwares et set-ups (Documents/FM1 Mix).",
             "Uninstalling erases what the app keeps for itself: settings, mixer, effects, motions, the emulated firmwares' memory, profiles. Left on the phone: your recordings (Music/FM1 Mix), your projects, firmwares and set-ups (Documents/FM1 Mix)."))
@@ -543,13 +550,6 @@ class MainActivity : ComponentActivity() {
         group(tr("Après une réinstallation", "After a reinstall"))
         nav(tr("Reprendre mes anciens fichiers", "Take back my old files"), null, tr("Enregistrements, projets, firmwares, set-ups", "Recordings, projects, firmwares, set-ups")) {
             sh.push(tr("Reprendre mes anciens fichiers", "Take back my old files")) { recoveryPage() } }
-        group(tr("Audio", "Audio"))
-        nav(tr("Scènes", "Scenes"), null, tr("Assembler des boucles de la banque en scènes (planning). Le panneau des 4 boucles n'est pas touché", "Put sounds of the bank together in scenes (planning). The 4 loops' panel is not touched")) {
-            sh.close(); AudioKeep.forScenes = true; startActivity(android.content.Intent(this@MainActivity, ScenesActivity::class.java).putExtra(ScenesActivity.EXTRA_BPM, loopBank.tempo)) }
-        nav(tr("Banque de sons", "Sound bank"), null, tr("Tes sons classés par famille : chercher, renommer, reclasser", "Your sounds filed by family: search, rename, refile")) {
-            fmLoad(); bankQuery = ""; sh.push(tr("Banque de sons", "Sound bank")) { bankPage(sh) } }
-        nav(tr("Fichiers audio", "Audio files"), null, tr("Voir et supprimer les enregistrements et les découpes", "See and delete the recordings and the slices")) {
-            fmLoad(); fmSel.clear(); sh.push(tr("Fichiers audio", "Audio files")) { audioFilesPage(sh) } }
     }
 
     private fun openAudioFiles() {
@@ -1047,7 +1047,7 @@ class MainActivity : ComponentActivity() {
         bar.addView(TextView(this).apply {
             text = "⋮"; textSize = 22f * k; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             contentDescription = tr("Réglages", "Settings")
-            setOnClickListener { settingsShortcuts() }
+            setOnClickListener { v -> settingsShortcuts(v) }
         }, lp(26, 48))
         showSwitches()
         showRec()
@@ -1425,7 +1425,7 @@ class MainActivity : ComponentActivity() {
         sheet?.close()
         powerOff()
         firmware = fw
-        prefs.edit().putString("firmware", fw).putBoolean("power", true).apply()
+        prefs.edit().putString("firmware", fw).putBoolean("power", true).putLong("fwUsed:$fw", System.currentTimeMillis()).apply()
         loadFirmwarePrefs()
         applyLinkedFaders()
         applyGains()
@@ -1462,10 +1462,11 @@ class MainActivity : ComponentActivity() {
         octave = fwInt("oct", 0)
         applyKnobSpeed()
         Native.setHint(prefs.getBoolean("adpf", false))
-        Native.setCore1Busy(prefs.getBoolean("core1Busy", false))
+        // 0.83: the three safe speed-ups are always on (same sound); "core 1 on its own thread" stays a test (Atelier)
+        Native.setCore1Busy(true)
         Native.setCore1Thread(prefs.getBoolean("core1Thread", false))
-        Native.setKeepFlags(prefs.getBoolean("keepFlags", false))
-        Native.setInlinePair(prefs.getBoolean("inlinePair", false))
+        Native.setKeepFlags(true)
+        Native.setInlinePair(true)
         if (::keysPanel.isInitialized) showOctave()
         balEmuPct = fwInt("balEmu", 0)
         for (i in 0 until 3) eqDb[i] = fwInt("eq$i", 0)
@@ -1659,7 +1660,7 @@ class MainActivity : ComponentActivity() {
      * the emulation over 98 %, for two seconds), the effect added last is cut, and said so.
      */
     private fun watchLoad() {
-        if (FxState.active() == 0 || !prefs.getBoolean("fxGuard", true)) { overSince = 0; return }
+        if (FxState.active() == 0) { overSince = 0; return }     // 0.83: the safety net is always on
         val audioLoad = Native.fxAudioLoad()
         val emuLoad = Native.load()
         val now = System.currentTimeMillis()
@@ -1739,7 +1740,7 @@ class MainActivity : ComponentActivity() {
 
     private fun applyMaster() {
         Native.setMaster(clockMaster(), emuTempo(), sendExtClock())
-        Native.holdTempo(prefs.getBoolean("holdTempo", true))
+        Native.holdTempo(true)                  // 0.83: the last tempo heard always goes on
         if (clockMaster() == 2 && emuTempo() == 0) Native.fxSetBpm(prefs.getInt("appBpm", 120).toFloat())
         Native.setFwdMidi(emuMidiToFm1())
         clockOut.enabled = (clockMaster() == 2 && sendExtClock()) || emuMidiToFm1()
@@ -1928,10 +1929,7 @@ class MainActivity : ComponentActivity() {
                 "The notes and controllers the emulated firmware sends over its emulated USB cable also go to the plugged FM-1 (not the clock, not SysEx). The firmware must send MIDI over USB. Takes effect at the emulated one's next start: its emulated cable is then plugged in."), emuMidiToFm1()) {
             prefs.edit().putBoolean("emuMidiToFm1", it).apply(); applyMaster() }
         group(tr("Si celui qui mène se tait", "If whoever leads goes quiet"))
-        toggle(tr("L'App garde le tempo", "The app keeps the tempo"),
-            tr("Le dernier tempo entendu continue, sans couper ce qui joue ; il revient quand l'horloge revient. Sinon, l'App reprend son propre tempo (TAP).",
-                "The last tempo heard goes on, without cutting what plays; it comes back when the clock does. Otherwise the app takes its own tempo (TAP) back."),
-            prefs.getBoolean("holdTempo", true)) { prefs.edit().putBoolean("holdTempo", it).apply(); Native.holdTempo(it) }
+        note(tr("Le dernier tempo entendu continue, sans couper ce qui joue ; il revient quand l'horloge revient.", "The last tempo heard goes on, without cutting what plays; it comes back when the clock does."))
         note(tr("Chaque boucle peut aussi suivre une autre horloge que le master (ses réglages › Horloge suivie). Les effets suivent toujours le master.",
             "Each loop can also follow another clock than the master (its settings › Clock followed). The effects always follow the master."))
     }
@@ -2483,7 +2481,7 @@ class MainActivity : ComponentActivity() {
         val loops = org.json.JSONArray()
         for (i in 0 until 4) loops.put(if (loopBank.slots[i].uri != null) loopBank.toJson(i) else org.json.JSONObject().put("label", loopBank.slots[i].label).put("empty", true))
         json.put("loops", loops)
-        json.put("scenes", org.json.JSONArray(SceneStore.json(this)))
+        Edition.projectSave(this, json)
         saver.execute {
             then(runCatching {
                 if (running) Native.savedIfChanged()?.let { writeState(stateFile(fw), it) }
@@ -2684,7 +2682,7 @@ class MainActivity : ComponentActivity() {
         applyMix()
         syncMixer()
         // the scenes (none in an older project: the ones being worked on stay)
-        p.json.optJSONArray("scenes")?.let { SceneStore.replace(this, it.toString()) }
+        Edition.projectLoad(this, p.json)
         // the loops
         val loops = p.json.optJSONArray("loops")
         for (i in 0 until 4) {
@@ -3060,6 +3058,17 @@ class MainActivity : ComponentActivity() {
     private var catalogList: LinearLayout? = null
     private var catalogQuery = ""
     private var catalogFilter = ""            // "": all; "~installed": on the phone; else a kind
+    private val thumbs by lazy { Thumbs(File(cacheDir, "hubthumbs")) }
+    private var catalogAuthor = ""            // 0.85: "": every author; else only this one's
+    /** 0.85: the list's order: "name", "author", "kind", "recent", "phone", "size", "light" */
+    private var catalogSort: String
+        get() = prefs.getString("catalogSort", "name") ?: "name"
+        set(v) { prefs.edit().putString("catalogSort", v).apply() }
+    private val SORTS = listOf("name" to tr("Nom", "Name"), "installs" to tr("Plus installés", "Most installed"),
+        "trend" to tr("Tendance (7 jours)", "Trending (7 days)"), "stars" to tr("Étoiles GitHub", "GitHub stars"), "date" to tr("Plus récents", "Newest"),
+        "recent" to tr("Lancés récemment", "Recently started"),
+        "phone" to tr("Sur le téléphone d'abord", "On the phone first"), "author" to tr("Auteur", "Author"), "kind" to tr("Genre", "Kind"),
+        "size" to tr("Plus légers", "Smallest"), "light" to tr("Moins gourmands (MHz)", "Least demanding (MHz)"))
 
     /** The firmware catalogue: search, filters, one row each (what it is, and what touching its button does). */
     private fun openCatalog() {
@@ -3089,6 +3098,16 @@ class MainActivity : ComponentActivity() {
         p.raw(search)
         // the filters: all, on the phone, then the kinds (when the Hub's list was read)
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, dp(4)) }
+        // 0.85: the order, then the author (when one is chosen: its name, a tap takes it off)
+        fun tool(label: String, on: Boolean, click: () -> Unit) = chips.addView(TextView(this).apply {
+            text = label; textSize = 14f; setTextColor(if (on) Sheet.AMBER else Color.WHITE)
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            background = pill(0, if (on) Sheet.AMBER else 0xFF4A4B50.toInt(), dp(16))
+            setOnClickListener { click() }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
+        tool("⇅ " + (SORTS.firstOrNull { it.first == catalogSort }?.second ?: SORTS[0].second), false) { pickSort(sh) }
+        if (catalogAuthor.isNotEmpty()) tool(catalogAuthor + "  ✕", true) { catalogAuthor = ""; sh.refresh() }
+        else tool(tr("Auteur ▾", "Author ▾"), false) { pickAuthor(sh) }
         val filters = listOf("" to tr("Tous", "All"), "~installed" to tr("Sur le téléphone", "On the phone"), "~update" to tr("À mettre à jour", "To update")) + FirmwareCatalog.kinds(cat()).map { it to kindName(it) }
         for ((key, label) in filters) {
             val on = key == catalogFilter
@@ -3127,8 +3146,10 @@ class MainActivity : ComponentActivity() {
         var rows = FirmwareCatalog.search(cat(), catalogQuery, catalogFilter.takeIf { it.isNotEmpty() && !it.startsWith("~") })
         if (catalogFilter == "~installed") rows = rows.filter { it.id in inst }
         if (catalogFilter == "~update") rows = rows.filter { e -> inst[e.id]?.let { it.version != e.version } == true }
+        if (catalogAuthor.isNotEmpty()) rows = rows.filter { it.author.equals(catalogAuthor, true) }
+        rows = sortCatalog(rows, inst)
         // (what was brought from outside is on the phone like the downloaded ones: shown under All and On the phone, found by the search)
-        val mine = if (catalogFilter.isEmpty() || catalogFilter == "~installed") importedFirmwares().filter { catalogQuery.isBlank() || it.name.contains(catalogQuery.trim(), true) } else emptyList()
+        val mine = if (catalogAuthor.isEmpty() && (catalogFilter.isEmpty() || catalogFilter == "~installed")) importedFirmwares().filter { catalogQuery.isBlank() || it.name.contains(catalogQuery.trim(), true) } else emptyList()
         list.addView(TextView(this).apply {
             text = if (rows.isEmpty() && mine.isEmpty()) tr("Aucun firmware ne correspond.", "No firmware matches.") else "${rows.size + mine.size} firmware" + (if (rows.size + mine.size > 1) "s" else "")
             textSize = 12f; setTextColor(Sheet.DIM); setPadding(dp(8), dp(8), dp(8), dp(6))
@@ -3173,6 +3194,7 @@ class MainActivity : ComponentActivity() {
             background = pill(if (current && running) 0 else Sheet.AMBER, if (current && running) Sheet.GREEN else 0, dp(18))
             setOnClickListener { if (current && (running || booting)) sheet?.close() else selectFirmware("file:${f.name}") }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { leftMargin = dp(10) })
+        row.addView(moreButton { importedMenu(f) }, LinearLayout.LayoutParams(dp(32), dp(36)).apply { leftMargin = dp(2) })
         return row
     }
 
@@ -3205,6 +3227,12 @@ class MainActivity : ComponentActivity() {
                 android.graphics.drawable.ColorDrawable(Color.WHITE))
             setOnClickListener { sheet?.push(e.name) { firmwarePage(e) } }
         }
+        // 0.85: the Hub's little picture (34 dp: three quarters of the Hub's own)
+        row.addView(ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER; background = pill(0xFF16171A.toInt(), 0, dp(6)); clipToOutline = true
+            contentDescription = e.name
+            thumbs.load(this, e.hub ?: e.id)
+        }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(12); gravity = Gravity.TOP })
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         texts.addView(TextView(this).apply {
             text = android.text.SpannableStringBuilder(e.name).apply {
@@ -3216,7 +3244,8 @@ class MainActivity : ComponentActivity() {
             textSize = 16f; setTextColor(if (current) Sheet.AMBER else Color.WHITE); typeface = Typeface.DEFAULT_BOLD
         })
         texts.addView(TextView(this).apply {
-            text = listOfNotNull(e.author.takeIf { it.isNotEmpty() }, e.license.substringBefore(" ("), e.kind?.let { kindName(it) }).joinToString(" · ")
+            text = listOfNotNull(e.author.takeIf { it.isNotEmpty() }, e.license.substringBefore(" ("), e.kind?.let { kindName(it) },
+                e.stats?.installs?.let { "↓ " + count(it) }).joinToString(" · ")
             textSize = 12f; setTextColor(Sheet.DIM); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         })
         if (e.about.isNotEmpty()) texts.addView(TextView(this).apply {
@@ -3225,6 +3254,7 @@ class MainActivity : ComponentActivity() {
         })
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(firmwareButton(e, inst, current), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { leftMargin = dp(10) })
+        if (inst != null && !e.byo) row.addView(moreButton { firmwareMenu(e) }, LinearLayout.LayoutParams(dp(32), dp(36)).apply { leftMargin = dp(2) })
         return row
     }
 
@@ -3266,6 +3296,116 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 0.85: 19065 → "19 065" (fr) or "19,065" (en) */
+    private fun count(n: Int) = java.text.NumberFormat.getIntegerInstance(if (tr("fr", "en") == "fr") java.util.Locale.FRANCE else java.util.Locale.US).format(n)
+
+    /** 0.85: the small ⋮ at the end of a row (what else can be done with it: a mini panel) */
+    private fun moreButton(click: () -> Unit) = TextView(this).apply {
+        text = "⋮"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(Sheet.DIM)
+        contentDescription = tr("Plus", "More"); setOnClickListener { click() }
+    }
+
+    /** 0.85: the rows in the order chosen ([catalogSort]); the default firmware (none to download) stays last */
+    private fun sortCatalog(rows: List<FirmwareCatalog.Entry>, inst: Map<String, FirmwareStore.Installed>): List<FirmwareCatalog.Entry> {
+        val name = compareBy<FirmwareCatalog.Entry>({ it.byo }, { it.name.lowercase() })
+        return when (catalogSort) {
+            "installs" -> rows.sortedWith(compareByDescending<FirmwareCatalog.Entry> { it.stats?.installs ?: -1 }.then(name))
+            "trend" -> rows.sortedWith(compareByDescending<FirmwareCatalog.Entry> { it.stats?.installs7 ?: -1 }.then(name))
+            "stars" -> rows.sortedWith(compareByDescending<FirmwareCatalog.Entry> { it.stats?.stars ?: -1 }.then(name))
+            "date" -> rows.sortedWith(compareByDescending<FirmwareCatalog.Entry> { it.stats?.date ?: "" }.then(name))
+            "recent" -> rows.sortedWith(compareByDescending<FirmwareCatalog.Entry> { prefs.getLong("fwUsed:cat:${it.id}", 0L) }.then(name))
+            "phone" -> rows.sortedWith(compareBy<FirmwareCatalog.Entry> { if (it.id in inst) 0 else 1 }.then(name))
+            "author" -> rows.sortedWith(compareBy<FirmwareCatalog.Entry>({ it.author.ifEmpty { "~" }.lowercase() }).then(name))
+            "kind" -> rows.sortedWith(compareBy<FirmwareCatalog.Entry>({ it.kind?.let { k -> kindName(k).lowercase() } ?: "~" }).then(name))
+            "size" -> rows.sortedWith(compareBy<FirmwareCatalog.Entry>({ it.size ?: Long.MAX_VALUE }).then(name))
+            "light" -> rows.sortedWith(compareBy<FirmwareCatalog.Entry>({ it.minMhz ?: Int.MAX_VALUE }).then(name))
+            else -> rows.sortedWith(name)
+        }
+    }
+
+    /** 0.85: the order of the list, in a mini panel */
+    private fun pickSort(sh: Sheet) {
+        val q = QuickPanel(this)
+        q.show(tr("Trier la liste", "Sort the list")) {
+            for (pair in SORTS.chunked(2)) row(null, *pair.map { (k, label) -> QuickPanel.Chip(label, k == catalogSort) { catalogSort = k; q.close(); sh.refresh() } }.toTypedArray())
+            note(tr("« Moins gourmands » : la plus petite horloge à laquelle fm1-emu l'a vu tourner ; utile sur un téléphone modeste.",
+                "\"Least demanding\": the lowest clock fm1-emu saw it run at; handy on a modest phone.") +
+                tr(" Installations, étoiles et dates : la liste du Hub (Mettre à jour la liste pour les rafraîchir).", " Installs, stars and dates: the Hub's list (Update the list to refresh them)."))
+        }
+    }
+
+    /** 0.85: one author's firmwares only: the authors, most firmwares first */
+    private fun pickAuthor(sh: Sheet) {
+        val by = cat().entries.filter { it.author.isNotEmpty() }.groupBy { it.author }.entries.sortedWith(compareBy({ -it.value.size }, { it.key.lowercase() }))
+        val q = QuickPanel(this)
+        q.show(tr("Filtrer par auteur", "Filter by author")) {
+            for (part in by.chunked(3)) row(null, *part.map { (a, l) -> QuickPanel.Chip("$a · ${l.size}") { catalogAuthor = a; q.close(); sh.refresh() } }.toTypedArray())
+        }
+    }
+
+    /** 0.85: the ⋮ of a firmware on the phone: start it, flash it, its page, its memory, take it off the phone */
+    private fun firmwareMenu(e: FirmwareCatalog.Entry) {
+        val inst = store.installed(e.id) ?: return
+        val fw = "cat:${e.id}"
+        val q = QuickPanel(this)
+        q.show(e.name + if (e.version.isNotEmpty()) "  ${e.version}" else "") {
+            tiles(null,
+                QuickPanel.Tile("play", tr("Lancer", "Start"), false) { q.close(); runFirmware(e) },
+                QuickPanel.Tile("link", tr("Flasher", "Flash"), false) { q.close(); sheet?.let { fwm.flash(it, e) } },
+                QuickPanel.Tile("sheet", tr("Fiche", "Page"), false) { q.close(); sheet?.push(e.name) { firmwarePage(e) } })
+            val mem = stateFile(fw).exists()
+            row(tr("Sur le téléphone · ${kb(inst.file.length())}", "On the phone · ${kb(inst.file.length())}"),
+                *listOfNotNull(
+                    if (mem) QuickPanel.Chip(tr("Effacer sa mémoire", "Erase its memory"), danger = true) { q.close(); forgetState(fw) } else null,
+                    QuickPanel.Chip(tr("Supprimer", "Remove"), danger = true) { q.close(); removeFirmware(e, inst) }).toTypedArray())
+            if (firmware == fw && (running || booting)) note(tr("Il tourne : pour le supprimer, lance d'abord un autre firmware.", "It is running: to remove it, start another firmware first."))
+        }
+    }
+
+    /** 0.85: take a downloaded firmware off the phone, after a word (its memory and the bank's copy stay) */
+    private fun removeFirmware(e: FirmwareCatalog.Entry, inst: FirmwareStore.Installed) {
+        if (firmware == "cat:${e.id}" && (running || booting)) { notify(tr("Il tourne : lance d'abord un autre firmware", "It is running: start another firmware first"), long = true); return }
+        AlertDialog.Builder(this)
+            .setTitle(tr("Supprimer ${e.name} du téléphone ?", "Remove ${e.name} from the phone?"))
+            .setMessage(tr("Libère ${kb(inst.file.length())}. Sa mémoire (sons, réglages) reste : elle revient s'il est réinstallé. Un toucher sur Installer le télécharge à nouveau.",
+                "Frees ${kb(inst.file.length())}. Its memory (sounds, settings) stays: it comes back if it is installed again. A tap on Install downloads it again."))
+            .setPositiveButton(tr("Supprimer", "Remove")) { _, _ ->
+                store.delete(e.id)
+                notify(tr("${e.name} supprimé du téléphone", "${e.name} removed from the phone"))
+                if (catalogList != null) renderCatalogList()
+            }
+            .setNegativeButton(tr("Annuler", "Cancel"), null)
+            .show()
+    }
+
+    /** 0.85: the ⋮ of a file brought from outside */
+    private fun importedMenu(f: File) {
+        val fw = "file:${f.name}"
+        val q = QuickPanel(this)
+        q.show(f.name.removeSuffix(".fwsc")) {
+            tiles(null,
+                QuickPanel.Tile("play", tr("Lancer", "Start"), false) { q.close(); selectFirmware(fw) },
+                QuickPanel.Tile("link", tr("Flasher", "Flash"), false) {
+                    q.close()
+                    val b = runCatching { f.readBytes() }.getOrNull()
+                    if (b == null) notify(tr("Fichier illisible", "Unreadable file"), long = true) else sheet?.let { fwm.flashFile(it, f.name.removeSuffix(".fwsc"), b) }
+                },
+                QuickPanel.Tile("sheet", tr("Fiche", "Page"), false) { q.close(); sheet?.push(f.name.removeSuffix(".fwsc")) { importedPage(f) } })
+            row(tr("Sur le téléphone · ${kb(f.length())}", "On the phone · ${kb(f.length())}"),
+                *listOfNotNull(
+                    if (stateFile(fw).exists()) QuickPanel.Chip(tr("Effacer sa mémoire", "Erase its memory"), danger = true) { q.close(); forgetState(fw) } else null,
+                    QuickPanel.Chip(tr("Supprimer", "Remove"), danger = true) {
+                        q.close()
+                        if (firmware == fw && (running || booting)) notify(tr("Il tourne : lance d'abord un autre firmware", "It is running: start another firmware first"), long = true)
+                        else AlertDialog.Builder(this@MainActivity)
+                            .setTitle(tr("Supprimer ${f.name.removeSuffix(".fwsc")} du téléphone ?", "Remove ${f.name.removeSuffix(".fwsc")} from the phone?"))
+                            .setMessage(tr("La copie dans Documents/FM1 Mix/Firmwares/Importes reste.", "The copy in Documents/FM1 Mix/Firmwares/Importes stays."))
+                            .setPositiveButton(tr("Supprimer", "Remove")) { _, _ -> f.delete(); if (catalogList != null) renderCatalogList() }
+                            .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+                    }).toTypedArray())
+        }
+    }
+
     /** a firmware's page: what it is, where it comes from, what can be done with it */
     private fun firmwarePage(e: FirmwareCatalog.Entry) {
         val p = sheet!!.page!!
@@ -3288,8 +3428,17 @@ class MainActivity : ComponentActivity() {
         }
         p.group(tr("Informations", "Information"))
         p.info("Version", e.version.ifEmpty { "—" })
-        p.info(tr("Auteur", "Author"), e.author.ifEmpty { "—" })
+        if (e.author.isNotEmpty()) {
+            val n = cat().entries.count { it.author.equals(e.author, true) }
+            p.nav(tr("Auteur", "Author"), e.author, if (n > 1) tr("ses $n firmwares dans la liste", "their $n firmwares in the list") else null) {
+                catalogAuthor = e.author; catalogQuery = ""; catalogFilter = ""; sheet?.pop() }
+        } else p.info(tr("Auteur", "Author"), "—")
         p.info("Licence", e.license)
+        e.stats?.let { st ->
+            st.installs?.let { p.info(tr("Installations", "Installs"), count(it) + (st.installs7?.let { w -> tr(" · $w cette semaine", " · $w this week") } ?: "")) }
+            st.stars?.let { p.info(tr("Étoiles GitHub", "GitHub stars"), count(it)) }
+            st.date?.let { p.info(tr("Publié le", "Released"), it.split("-").reversed().joinToString("/")) }
+        }
         e.kind?.let { p.info(tr("Genre", "Kind"), kindName(it)) }
         e.minMhz?.let { p.info(tr("Horloge minimale", "Minimum clock"), tr("$it MHz (mesurée par fm1-emu)", "$it MHz (measured by fm1-emu)")) }
         e.size?.let { p.info(tr("Taille", "Size"), kb(it)) }
@@ -3326,34 +3475,56 @@ class MainActivity : ComponentActivity() {
         tr("${if (recorder.rate == 44100) "44,1" else "48"} kHz · ${if (recorder.channels == 2) "stéréo" else "mono"}", "${if (recorder.rate == 44100) "44.1" else "48"} kHz · ${if (recorder.channels == 2) "stereo" else "mono"}")
     private fun clockName() = if (mhz == MHZ_AUTO) "Auto · ${clockFor(firmware)} MHz" else "$mhz MHz"
 
-    /** The settings, grouped; [midiOnly]: straight to the MIDI page (the MIDI light in the bar) */
     /**
-     * 0.68.6: the settings icon opens first a light window of shortcuts, one per category, straight to its page;
-     * "Tout ouvrir" at the bottom is the whole settings menu as before.
+     * 0.82: the settings icon opens a small tab under it (a third of the screen at most), not a page: one tile per
+     * category, straight to its page (the whole settings menu behind it, the back arrow goes there); "Tout ouvrir"
+     * is the whole menu. A tap outside closes it.
      */
-    private fun settingsShortcuts() {
-        val sh = Sheet(this).onClose { sheet = null; catalogList = null; fwm.closed(); midi.learner = null; teaching = null }
-        sheet = sh
-        migrateSessionProfiles()
-        sh.show(tr("Réglages", "Settings")) {
-            group(tr("Aller directement à", "Jump straight to"))
-            nav(tr("Firmware de l'émulé", "Emulated FM-1's firmware")) { sh.push("Firmwares") { catalogPage(sh) } }
-            nav(tr("Flasher le FM-1", "Flash the FM-1")) { fwm.open(sh) }
-            nav(tr("Projets", "Projects")) { sh.push(tr("Projets", "Projects")) { projectsMenuPage(sh) } }
-            nav(tr("Mes fichiers", "My files")) { sh.push(tr("Mes fichiers", "My files")) { filesPage(sh) } }
-            nav(tr("Sortie du son", "Sound output")) { sh.push(tr("Sortie du son", "Sound output")) { outputPage() } }
-            nav(tr("Mixeur et EQ", "Mixer and EQ")) { sh.push(tr("Mixeur et EQ", "Mixer and EQ")) { mixerPage() } }
-            nav(tr("Enregistreur", "Recorder")) { sh.push(tr("Enregistreur", "Recorder")) { recorderPage() } }
-            nav(tr("Contrôleurs MIDI", "MIDI controllers")) { sh.push(tr("Contrôleurs MIDI", "MIDI controllers")) { midiPage() } }
-            nav(tr("Sources et tempo", "Sources and tempo")) { sh.push(tr("Sources et tempo", "Sources and tempo")) { sourcesTempoPage() } }
-            nav(tr("Gestes", "Gestures")) { sh.push(tr("Gestes", "Gestures")) { gesturesPage() } }
-            nav(tr("Ma session", "My session")) { sh.push(tr("Ma session", "My session")) { interfacePage() } }
-            nav(tr("Avancé (vitesse, options bêta)", "Advanced (speed, beta options)")) { sh.push(tr("Avancé", "Advanced")) { advancedPage() } }
-            nav(tr("À propos et licences", "About and licences")) { sh.push(tr("À propos", "About")) { aboutPage() } }
-            group()
-            action(tr("Tout ouvrir", "Open everything"), tr("Le menu complet des réglages, avec les valeurs en cours", "The whole settings menu, with the current values")) {
-                sh.close(); openSettings()
-            }
+    private fun settingsShortcuts(anchor: View) {
+        val pad = dp(10)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply { setColor(0xFF1E1F22.toInt()); cornerRadius = dp(16).toFloat(); setStroke(dp(1), 0xFF3A3B40.toInt()) }
+            elevation = dp(12).toFloat()
+        }
+        var pop: android.widget.PopupWindow? = null
+        fun go(f: () -> Unit) { pop?.dismiss(); f() }
+        fun page(t: String, build: Sheet.Page.() -> Unit) = go { openSettings(); sheet?.push(t, build) }
+        val items: List<Pair<String, () -> Unit>> = listOf(
+            tr("Firmware", "Firmware") to { page(tr("Firmware", "Firmware")) { firmwareRootPage(sheet!!) } },
+            tr("Flasher", "Flash") to { go { openSettings(); sheet?.let { fwm.open(it) } } },
+            tr("Projets, sons", "Projects, sounds") to { page(tr("Projets et sons", "Projects and sounds")) { projectsSoundsPage(sheet!!) } },
+            tr("Banque", "Bank") to { go { openSettings(); fmLoad(); bankQuery = ""; sheet?.let { sh -> sh.push(tr("Banque de sons", "Sound bank")) { bankPage(sh) } } } },
+            tr("Son, mixage", "Sound, mix") to { page(tr("Son et mixage", "Sound and mix")) { outputPage(); mixerPage() } },
+            tr("Enregistreur", "Recorder") to { page(tr("Enregistreur", "Recorder")) { recorderPage() } },
+            "MIDI" to { page(tr("Contrôleurs MIDI", "MIDI controllers")) { midiPage() } },
+            tr("Tempo", "Tempo") to { page(tr("Tempo et sources", "Tempo and sources")) { tempoSourcesPage() } },
+            tr("Écran de jeu", "Screen") to { page(tr("Écran de jeu", "Playing screen")) { screenPage() } },
+            tr("Ma session", "My session") to { page(tr("Ma session", "My session")) { migrateSessionProfiles(); interfacePage() } },
+            tr("Astuces", "Tips") to { page(tr("Astuces", "Tips")) { tipsPage() } },
+            tr("Atelier", "Workshop") to { page(tr("Atelier", "Workshop")) { workshopPage() } },
+            tr("À propos", "About") to { page(tr("À propos", "About")) { aboutPage() } },
+            tr("Tout ouvrir", "Everything") to { go { openSettings() } },
+        )
+        var line: LinearLayout? = null
+        for ((k, it) in items.withIndex()) {
+            if (k % 3 == 0) { line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; box.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)).apply { if (k > 0) topMargin = dp(6) }) }
+            val last = k == items.size - 1
+            line!!.addView(TextView(this).apply {
+                text = it.first; textSize = 13f; gravity = Gravity.CENTER; maxLines = 1
+                setTextColor(if (last) 0xFF14161A.toInt() else 0xFFE9E6DF.toInt())
+                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); if (last) setColor(AMBER) else { setColor(0xFF2A2B2F.toInt()) } }
+                setOnClickListener { _ -> it.second() }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { if (k % 3 > 0) leftMargin = dp(6) })
+        }
+        // (the last line filled out, so its tiles keep their width)
+        while ((line?.childCount ?: 3) < 3) line!!.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(6) })
+        val w = minOf(resources.displayMetrics.widthPixels - dp(16), dp(420))
+        pop = android.widget.PopupWindow(box, w, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            isOutsideTouchable = true
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            elevation = dp(12).toFloat()
+            showAsDropDown(anchor, -w + anchor.width, dp(4))
         }
     }
 
@@ -3363,32 +3534,31 @@ class MainActivity : ComponentActivity() {
         if (midiOnly) { sh.show("MIDI") { midiPage() }; return }
         migrateSessionProfiles()
         sh.show(tr("Réglages", "Settings")) {
-            group(tr("Firmwares", "Firmwares"))
+            // 0.83: the audit: four groups, nine entries; each subject on one page
+            group(tr("Machine", "Machine"))
             val upd = updatesCount()
-            nav(tr("Firmware de l'émulé", "Emulated FM-1's firmware"), firmwareLabel(firmware).lowercase().replaceFirstChar { it.uppercase() },
-                if (upd > 0) tr("$upd mise${if (upd > 1) "s" else ""} à jour disponible${if (upd > 1) "s" else ""}", "$upd update${if (upd > 1) "s" else ""} available") else null) { sh.push("Firmwares") { catalogPage(sh) } }
-            nav(tr("Flasher le FM-1", "Flash the FM-1"), fwm.pluggedLabel(), tr("Choisir un firmware, sauvegarder, la banque, le secours", "Pick a firmware, back up, the bank, rescue")) { fwm.open(sh) }
-            group(tr("Projets", "Projects"))
-            nav(tr("Projets", "Projects"), projShown(), tr("Enregistrer, ouvrir, exporter", "Save, open, export")) { sh.push(tr("Projets", "Projects")) { projectsMenuPage(sh) } }
-            nav(tr("Mes fichiers", "My files"), null, tr("Avant de désinstaller, reprendre d'anciens fichiers, fichiers audio", "Before uninstalling, taking back old files, audio files")) {
-                sh.push(tr("Mes fichiers", "My files")) { filesPage(sh) } }
+            nav(tr("Firmware", "Firmware"), firmwareLabel(firmware).lowercase().replaceFirstChar { it.uppercase() },
+                if (upd > 0) tr("$upd mise${if (upd > 1) "s" else ""} à jour disponible${if (upd > 1) "s" else ""}", "$upd update${if (upd > 1) "s" else ""} available")
+                else tr("Firmware de l'émulé, flasher le FM-1", "The emulated FM-1's firmware, flashing the FM-1")) { sh.push(tr("Firmware", "Firmware")) { firmwareRootPage(sh) } }
+            nav(tr("Projets et sons", "Projects and sounds"), projShown(), tr("Projets, banque de sons, fichiers audio, réinstaller", "Projects, sound bank, audio files, reinstalling")) {
+                sh.push(tr("Projets et sons", "Projects and sounds")) { projectsSoundsPage(sh) } }
             group(tr("Son", "Sound"))
-            nav(tr("Sortie", "Output"), outName(), tr("Où va le son, alignement, limiteur", "Where the sound goes, alignment, limiter")) { sh.push(tr("Sortie du son", "Sound output")) { outputPage() } }
-            nav(tr("Mixeur et EQ", "Mixer and EQ"), mixSummary()) { sh.push(tr("Mixeur et EQ", "Mixer and EQ")) { mixerPage() } }
+            nav(tr("Son et mixage", "Sound and mix"), outName(), tr("Où va le son, volumes, balances, EQ, alignement, limiteur", "Where the sound goes, volumes, balances, EQ, alignment, limiter")) {
+                sh.push(tr("Son et mixage", "Sound and mix")) { outputPage(); mixerPage() } }
             nav(tr("Enregistreur", "Recorder"), recSources(), recFormat()) { sh.push(tr("Enregistreur", "Recorder")) { recorderPage() } }
             group(tr("Jeu", "Play"))
-            nav(tr("Contrôleurs MIDI", "MIDI controllers"), if (panelRemote.state == true) tr("PANEL", "PANEL") else MIDI_MODES[midiMode].first) { sh.push(tr("Contrôleurs MIDI", "MIDI controllers")) { midiPage() } }
-            nav(tr("Sources et tempo", "Sources and tempo"), masterName(), tr("Sources, qui donne le tempo, radio web", "Sources, who keeps time, web radio")) {
-                sh.push(tr("Sources et tempo", "Sources and tempo")) { sourcesTempoPage() } }
-            nav(tr("Gestes", "Gestures"), null, tr("Notes des touches, vitesse des potards, retour des effets", "Notes on the keys, knob speed, effects' return")) {
-                sh.push(tr("Gestes", "Gestures")) { gesturesPage() } }
-            group(tr("Performance", "Performance"))
+            nav(tr("Tempo et sources", "Tempo and sources"), masterName(), tr("Qui mène, horloges, sources et set-up, radio web", "Who leads, clocks, sources and set-up, web radio"), tag = TAG_MAYBE) {
+                sh.push(tr("Tempo et sources", "Tempo and sources")) { tempoSourcesPage() } }
+            nav(tr("MIDI et contrôleurs", "MIDI and controllers"), if (panelRemote.state == true) tr("PANEL", "PANEL") else MIDI_MODES[midiMode].first) { sh.push(tr("MIDI et contrôleurs", "MIDI and controllers")) { midiPage() } }
+            nav(tr("Écran de jeu", "Playing screen"), null, tr("Panneaux, piano, pads, faders, accords, effets du pad, touches et potards", "Panels, piano, pads, faders, chords, pad effects, keys and knobs")) {
+                sh.push(tr("Écran de jeu", "Playing screen")) { screenPage() } }
+            group(tr("Session", "Session"))
             nav(tr("Ma session", "My session"), prefs.getString("ifActive", null) ?: tr("tout activé", "everything on"),
-                tr("Les fonctions que tu gardes, la latence, la disposition de l'écran : avec ce que ça change, avant de charger", "The functions you keep, the delay, the screen layout: with what it changes, before loading")) {
+                tr("Les fonctions que tu gardes, la latence, l'aide du processeur : avec ce que ça change", "The functions you keep, the delay, the CPU help: with what it changes")) {
                 sh.push(tr("Ma session", "My session")) { interfacePage() } }
-            group(tr("Plus loin", "More"))
-            nav(tr("Avancé", "Advanced"), null, tr("Vitesse de l'émulateur, aide du processeur, mesure, diagnostic", "Emulator speed, CPU help, measure, diagnostic")) { sh.push(tr("Avancé", "Advanced")) { advancedPage() } }
-            nav(tr("À propos et licences", "About and licences"), "v$APP_VERSION") { sh.push(tr("À propos", "About")) { aboutPage() } }
+            nav(tr("Astuces", "Tips"), null, tr("Tous les gestes et raccourcis, et quelques « comment faire »", "Every gesture and shortcut, and a few \"how to\"")) {
+                sh.push(tr("Astuces", "Tips")) { tipsPage() } }
+            nav(tr("À propos", "About"), "v$APP_VERSION" + (if (Edition.SCENES) " · " + Edition.NAME else ""), tr("Licences ; l'Atelier : mesures et tests", "Licences; the workshop: measures and tests")) { sh.push(tr("À propos", "About")) { aboutPage() } }
             note(tr("Les pastilles disent quand un réglage agit : sans pastille, tout de suite.", "The pills say when a setting acts: no pill, at once."))
         }
     }
@@ -3415,104 +3585,76 @@ class MainActivity : ComponentActivity() {
         note(tr("Bouton ● en haut ; fichiers dans Musique/${Recorder.FOLDER}.", "● button at the top; files in Music/${Recorder.FOLDER}."))
     }
 
-    private fun Sheet.Page.sourcesTempoPage() {
-        val sh = sheet
-        group(tr("Sources", "Sources"))
-        nav(tr("Sources et set-up", "Sources and set-up"), tr("${setup.sources.size} sources", "${setup.sources.size} sources")) {
-            sh?.push(tr("Sources", "Sources")) { sourcesPage() } }
-        group(tr("Tempo", "Tempo"))
-        nav(tr("Tempo : qui mène, qui suit", "Tempo: who leads, who follows"), masterName(), tag = tr("↻ peut redémarrer l'émulé", "↻ may restart the emulated FM-1")) {
-            sh?.push(tr("Tempo", "Tempo")) { masterPage() } }
-        if (ifOn("radio")) {
-            group(tr("Radio web", "Web radio"))
-            nav(tr("Radio web", "Web radio"), radioName(), tr("Une radio du monde comme source : on l'entend et on peut l'enregistrer", "A radio from anywhere as a source: heard with the rest, and recordable")) {
-                sh?.push(tr("Radio web", "Web radio")) { radioPage() } }
-        }
+    /** 0.84: the tips: the "how to" guides first, then every gesture by family (Tips.kt), read only */
+    private fun Sheet.Page.tipsPage() {
+        group(tr("Comment faire", "How to"))
+        for (g in Tips.guides()) nav(g.name, null, g.sub) {
+            sheet?.push(g.name) { group(); for ((k, w) in g.steps.withIndex()) add(Tips.step(this@MainActivity, k + 1, w)) } }
+        group(tr("Gestes et raccourcis", "Gestures and shortcuts"))
+        for (f in Tips.families()) nav(f.name, "${f.tips.size}", f.sub) {
+            sheet?.push(f.name) { group(); for (t in f.tips) add(Tips.row(this@MainActivity, t)) } }
+        note(tr("Les pictogrammes : un rond, toucher ; deux ronds, double appui ; l'arc, appui long (sa durée dessous) ; la flèche, glisser ; deux points, deux doigts. À droite, l'endroit de l'écran.",
+            "The pictograms: a ring, tap; two rings, double tap; the arc, long press (its length below); the arrow, slide; two dots, two fingers. On the right, where on the screen."))
     }
 
-    private fun Sheet.Page.gesturesPage() {
-        val sh = sheet
+    /** 0.83: the firmware: the emulated one's, flashing the plugged one, and its flash chip */
+    private fun Sheet.Page.firmwareRootPage(sh: Sheet) {
         group()
-        nav(tr("Notes sur les touches", "Notes on the keys"), NOTE_NAMES[noteNames()]) { sh?.push(tr("Clavier", "Keyboard")) { keyboardPage() } }
-        nav(tr("Vitesse des potards", "Knob speed"), knobSpeedName()) { sh?.push(tr("Vitesse des potards", "Knob speed")) { knobSpeedPage() } }
-        if (ifOn("fx")) nav(tr("Retour à l'origine des effets", "Effects' return to rest"), fxReturnName()) { sh?.push(tr("Retour à l'origine", "Return to rest")) { fxReturnPage() } }
-    }
-
-    private fun betaCount() = listOf("inlinePair", "keepFlags", "core1Busy", "core1Thread").count { prefs.getBoolean(it, false) }
-
-    /**
-     * 0.68.6: the beta performance options, by expected gain (measured on PC; the phone's figures come from "Mesurer 10 s").
-     * Each has its "?" with a plain explanation; the first three do not change the sound and add up; the last is apart.
-     */
-    private fun Sheet.Page.betaPage() {
-        val sh = sheet
-        group(tr("Comment lire cette page", "How to read this page"))
-        text(tr("Les options sont rangées de la plus utile à la moins utile. Les trois premières ne changent pas le son (même son au bit près) et se cumulent : tu peux les mettre ensemble. La dernière est à part : essaie-la seule. Touche « ? » pour comprendre chacune.",
-            "The options are sorted from the most to the least useful. The first three do not change the sound (the same, bit for bit) and add up: you can turn them on together. The last one is apart: try it alone. Tap \"?\" to understand each."), 14f)
-        action(tr("Activer les trois sûres ensemble", "Turn the three safe ones on together"), tr("Recommandé pour essayer ; redémarre l'émulé", "Recommended to try; restarts the emulated FM-1"), tag = TAG_RESTART) {
-            prefs.edit().putBoolean("inlinePair", true).putBoolean("keepFlags", true).putBoolean("core1Busy", true).putBoolean("core1Thread", false).apply()
-            Native.setInlinePair(true); Native.setKeepFlags(true); Native.setCore1Busy(true); Native.setCore1Thread(false); restart(); sh?.refresh()
-        }
-        action(tr("Tout couper", "Turn everything off"), tr("Retour au fonctionnement normal", "Back to normal running"), tag = TAG_RESTART) {
-            prefs.edit().putBoolean("inlinePair", false).putBoolean("keepFlags", false).putBoolean("core1Busy", false).putBoolean("core1Thread", false).apply()
-            Native.setInlinePair(false); Native.setKeepFlags(false); Native.setCore1Busy(false); Native.setCore1Thread(false); restart(); sh?.refresh()
-        }
-        group(tr("Sûres : même son, elles se cumulent", "Safe: same sound, they add up"))
-        toggle(tr("1 · Filtres 64 bits compilés", "1 · Compiled 64-bit filters"),
-            tr("Gain attendu : le plus fort des trois (environ −15 % de calcul sur PC)", "Expected gain: the biggest of the three (about −15 % work on PC)"),
-            prefs.getBoolean("inlinePair", false), tag = TAG_RESTART,
-            help = tr("Les filtres de Shrub font des milliers de multiplications sur 64 bits par seconde. Normalement l'émulateur sort du code rapide pour chacune. Ici elles sont traduites directement : moins de temps perdu, même résultat exact (vérifié sur PC, et le code ARM sur 44 800 cas). Si rien ne change à la mesure, coupe-la.",
-                "Shrub's filters do thousands of 64-bit multiplications a second. Normally the emulator leaves the fast code for each one. Here they are translated directly: less time lost, the exact same result (checked on PC, and the ARM code on 44,800 cases). If the measure shows no change, turn it off.")) {
-            prefs.edit().putBoolean("inlinePair", it).apply(); Native.setInlinePair(it); restart(); sheet?.refresh()
-        }
-        toggle(tr("2 · Calcul 64 bits accéléré", "2 · Faster 64-bit maths"),
-            tr("Gain attendu : moyen (environ −9 % sur PC)", "Expected gain: medium (about −9 % on PC)"),
-            prefs.getBoolean("keepFlags", false), tag = TAG_RESTART,
-            help = tr("Avant, un calcul 64 bits obligeait l'émulateur à repasser par un mode lent pour garder les « drapeaux » du processeur à jour. Cette option les garde dans le code rapide. Même son au bit près. Elle s'additionne à la 1.",
-                "Before, a 64-bit calculation made the emulator fall back to a slow mode to keep the processor's \"flags\" up to date. This keeps them in the fast code. The same sound, bit for bit. It adds up with 1.")) {
-            prefs.edit().putBoolean("keepFlags", it).apply(); Native.setKeepFlags(it); restart(); sheet?.refresh()
-        }
-        toggle(tr("3 · Cœur 1 accéléré", "3 · Faster core 1"),
-            tr("Gain attendu : petit, surtout sur Shrub", "Expected gain: small, mostly on Shrub"),
-            prefs.getBoolean("core1Busy", false), tag = tr("bêta", "beta"),
-            help = tr("Le second cœur du firmware attend parfois en tournant à vide. Cette option lui évite les frais inutiles pendant cette attente. Même son au bit près, s'applique tout de suite.",
-                "The firmware's second core sometimes waits by spinning. This spares it the useless overhead during that wait. The same sound, bit for bit, acts at once.")) {
-            prefs.edit().putBoolean("core1Busy", it).apply(); Native.setCore1Busy(it); sheet?.refresh()
-        }
-        group(tr("À part : essaie-la seule", "Apart: try it alone"))
-        toggle(tr("4 · Cœur 1 sur son propre fil", "4 · Core 1 on its own thread"),
-            tr("Gain attendu : fort si le téléphone suit, mais le téléphone chauffe plus", "Expected gain: big if the phone keeps up, but it gets hotter"),
-            prefs.getBoolean("core1Thread", false), tag = tr("bêta", "beta"),
-            help = tr("Le second cœur du FM-1 émulé tourne sur un second cœur du téléphone, un peu en retard sur le premier. C'est le plus rapide sur le papier, mais le son n'est plus identique au bit près (pareil à l'oreille) et, mesuré à 120 et 240 MHz, il fait moins bien quand on le combine avec les autres. Essaie-la seule, avec « Mesurer 10 s », et coupe-la si le son craque.",
-                "The emulated FM-1's second core runs on a second phone core, a little behind the first. It is the fastest on paper, but the sound is no longer identical bit for bit (the same to the ear) and, measured at 120 and 240 MHz, it does worse when combined with the others. Try it alone with \"Measure 10 s\", and turn it off if the sound crackles.")) {
-            prefs.edit().putBoolean("core1Thread", it).apply(); Native.setCore1Thread(it); sheet?.refresh()
-        }
-        if (prefs.getBoolean("core1Thread", false) && (prefs.getBoolean("inlinePair", false) || prefs.getBoolean("keepFlags", false) || prefs.getBoolean("core1Busy", false)))
-            note(tr("⚠ La 4 est active avec d'autres : à 120 et 240 MHz, cette combinaison était plus lente que chacune seule. Coupe la 4 ou les autres.",
-                "⚠ Option 4 is on with others: at 120 and 240 MHz that combination was slower than each alone. Turn off 4 or the others."))
-        else note(tr("Pour comparer : « Mesurer 10 s » (Avancé › Mesurer) avant et après, sur le même firmware et la même vitesse.",
-            "To compare: \"Measure 10 s\" (Advanced › Measure) before and after, on the same firmware and speed."))
-    }
-
-    private fun Sheet.Page.advancedPage() {
-        val sh = sheet
-        group(tr("L'émulateur", "The emulator"))
-        nav(tr("Vitesse de l'émulateur", "Emulator speed"), clockName(), tr("Le MHz du firmware émulé (l'ancienne « Horloge »)", "The emulated firmware's MHz (the former \"Clock\")"), tag = TAG_RESTART) {
-            sh?.push(tr("Vitesse de l'émulateur", "Emulator speed")) { clockPage() } }
-        toggle(tr("Aide du processeur (ADPF)", "CPU help (ADPF)"),
-            tr("Essai : Android 13 et plus. Si le son craque davantage, laisse-la coupée", "A trial: Android 13 and later. If the sound crackles more, leave it off"),
-            prefs.getBoolean("adpf", false), tag = TAG_RESTART) {
-            prefs.edit().putBoolean("adpf", it).apply(); Native.setHint(it); restart()
-        }
-        nav(tr("Options bêta de performance", "Beta performance options"), betaCount().let { if (it == 0) tr("aucune", "none") else tr("$it active${if (it > 1) "s" else ""}", "$it on") },
-            tr("Accélérer les firmwares gourmands (Shrub) : classées par gain attendu, avec ce qui se combine", "Speed up the heavy firmwares (Shrub): sorted by expected gain, with what combines")) {
-            sh?.push(tr("Options bêta", "Beta options")) { betaPage() } }
+        val upd = updatesCount()
+        nav(tr("Firmware de l'émulé", "Emulated FM-1's firmware"), firmwareLabel(firmware).lowercase().replaceFirstChar { it.uppercase() },
+            if (upd > 0) tr("$upd mise${if (upd > 1) "s" else ""} à jour disponible${if (upd > 1) "s" else ""}", "$upd update${if (upd > 1) "s" else ""} available") else null) { sh.push("Firmwares") { catalogPage(sh) } }
+        nav(tr("Flasher le FM-1", "Flash the FM-1"), fwm.pluggedLabel(), tr("Choisir un firmware, sauvegarder, la banque, le secours", "Pick a firmware, back up, the bank, rescue")) { fwm.open(sh) }
+        group(tr("Ton FM-1", "Your FM-1"))
         toggle(tr("Puce flash récente", "Recent flash chip"), tr("UC25HQ80, des FM-1 récents", "UC25HQ80, on recent FM-1s"), newChip, tag = TAG_RESTART) {
             newChip = it; prefs.edit().putBoolean("newChip", it).apply(); restart()
         }
+    }
+
+    /** 0.83: projects, the sounds (the bank first), and the files around a reinstall */
+    private fun Sheet.Page.projectsSoundsPage(sh: Sheet) {
+        projectsMenuPage(sh)
+        filesPage(sh)
+    }
+
+    /** 0.83: the tempo and every clock (who leads, the plugged FM-1's Start/Stop), then the sources and the radio */
+    private fun Sheet.Page.tempoSourcesPage() {
+        val sh = sheet
+        masterPage()
+        group(tr("Horloge du FM-1 maître", "The clock master FM-1"))
+        toggle(tr("Les boucles suivent Start/Stop", "The loops follow Start/Stop"),
+            tr("Stop arrête les boucles qui jouent ; Start les relance toutes depuis leur début, sur le premier temps", "Stop stops the loops playing; Start starts them all again from their beginning, on the first beat"),
+            prefs.getBoolean("loopFollow", true)) { prefs.edit().putBoolean("loopFollow", it).apply(); Native.loopFollow(it) }
+        note(tr("Sauf quand l'émulé est le master (plus haut sur cette page), l'émulé reçoit l'horloge, Start et Stop du FM-1 branché, régularisés (l'heure d'arrivée de chaque top, remise sur le tempo) : règle son firmware sur l'horloge externe (clock in) pour qu'il suive.",
+            "Unless the emulated FM-1 is the master (above on this page), it gets the plugged FM-1's clock, Start and Stop, evened out (each tick's arrival put back on the tempo): set its firmware to the external clock (clock in) for it to follow."))
+        group(tr("Sources", "Sources"))
+        nav(tr("Sources et set-up", "Sources and set-up"), tr("${setup.sources.size} sources", "${setup.sources.size} sources"), tr("Plusieurs FM-1, cibles, set-up", "Several FM-1s, targets, set-up")) {
+            sh?.push(tr("Sources", "Sources")) { sourcesPage() } }
+        if (ifOn("radio")) nav(tr("Radio web", "Web radio"), radioName(), tr("Une radio du monde comme source : on l'entend et on peut l'enregistrer", "A radio from anywhere as a source: heard with the rest, and recordable")) {
+            sh?.push(tr("Radio web", "Web radio")) { radioPage() } }
+    }
+
+    /** 0.83: the playing screen: its panels, what is played at the bottom, the chords, the pad's effects, the keys and knobs */
+    private fun Sheet.Page.screenPage() {
+        screenGroups()
+        keyboardPage()
+        knobSpeedPage()
+        if (ifOn("fx")) fxReturnPage()
+    }
+
+    /** 0.83: the workshop (in About): the emulator's speed by hand, the risky speed-up, the measures, the diagnostic */
+    private fun Sheet.Page.workshopPage() {
+        val sh = sheet
+        group(tr("L'émulateur", "The emulator"))
+        nav(tr("Vitesse de l'émulateur", "Emulator speed"), clockName(), tr("Le MHz du firmware émulé ; « Auto » apprend celui du téléphone", "The emulated firmware's MHz; \"Auto\" learns the phone's"), tag = TAG_RESTART) {
+            sh?.push(tr("Vitesse de l'émulateur", "Emulator speed")) { clockPage() } }
+        toggle(tr("Cœur 1 sur son propre fil", "Core 1 on its own thread"),
+            tr("Essai : à 120 et 240 MHz, avec les accélérations toujours actives, il peut faire craquer le son", "A trial: at 120 and 240 MHz, with the speed-ups always on, it may make the sound crackle"),
+            prefs.getBoolean("core1Thread", false), tag = tr("bêta", "beta")) {
+            prefs.edit().putBoolean("core1Thread", it).apply(); Native.setCore1Thread(it); sheet?.refresh()
+        }
         group(tr("Mesures", "Measures"))
         nav(tr("Mesurer le coût des fonctions", "Measure what each function costs"), null,
-            tr("Processeur et latence de chaque partie du son, sur ce téléphone", "CPU and latency of each part of the sound, on this phone")) {
+            tr("Processeur et latence de chaque partie du son ; journal de test ; banc des effets", "CPU and latency of each part of the sound; test log; effects' bench")) {
             sh?.push(tr("Mesurer", "Measure")) { perfPage() } }
         nav(tr("Diagnostic audio USB", "USB audio diagnostic")) { sh?.push("Diagnostic") { diagnosticPage() } }
     }
@@ -3685,12 +3827,6 @@ class MainActivity : ComponentActivity() {
                 "No FM-1 with PANEL MIDI plugged over USB: its controls stay its own. (LOOM-8 or Skiff in their PANEL MIDI version, from the install pages of LOOM8-Remote and Skiff-Remote.)"))
             else -> toggle(tr("Piloter l'émulé", "Play the emulated one"), panelSub(), panelRemote.state == true) { panelRemote.set(it) }
         }
-        group(tr("Horloge du FM-1 maître", "The clock master FM-1"))
-        toggle(tr("Les boucles suivent Start/Stop", "The loops follow Start/Stop"),
-            tr("Stop arrête les boucles qui jouent ; Start les relance toutes depuis leur début, sur le premier temps", "Stop stops the loops playing; Start starts them all again from their beginning, on the first beat"),
-            prefs.getBoolean("loopFollow", true)) { prefs.edit().putBoolean("loopFollow", it).apply(); Native.loopFollow(it) }
-        note(tr("Sauf quand l'émulé est le master (Réglages › Qui donne le tempo), l'émulé reçoit l'horloge, Start et Stop du FM-1 branché, régularisés (l'heure d'arrivée de chaque top, remise sur le tempo) : règle son firmware sur l'horloge externe (clock in) pour qu'il suive.",
-            "Unless the emulated FM-1 is the master (Settings › Who keeps time), it gets the plugged FM-1's clock, Start and Stop, evened out (each tick's arrival put back on the tempo): set its firmware to the external clock (clock in) for it to follow."))
         group(tr("Ce que fait le MIDI reçu", "What received MIDI does"))
         for ((k, t, sub) in listOf(
             Triple(0, tr("Laisser passer tous les CC", "Let every CC through"), tr("Les contrôleurs reçus (potards, faders) vont au firmware émulé", "Controllers received (knobs, faders) go to the emulated firmware")),
@@ -3711,9 +3847,6 @@ class MainActivity : ComponentActivity() {
             taught.clear(); teaching = null
             sheet?.push(tr("Apprendre un clavier", "Teach a keyboard")) { learnPage() }
         }
-        toggle(tr("Reconnaître les claviers tout seul", "Recognise keyboards on their own"),
-            tr("Un clavier dont un profil existe est réglé dès qu'il est branché", "A keyboard with a profile is set up as soon as it is plugged in"), prefs.getBoolean("autoProfile", true)) {
-            prefs.edit().putBoolean("autoProfile", it).apply() }
         note(tr("remotefm1-panel : choisi tout seul quand le FM-1 prête ses contrôles, l'ancien réglage revient après.", "remotefm1-panel: chosen on its own when the FM-1 lends its controls, the previous setting comes back after."))
     }
 
@@ -3928,6 +4061,21 @@ class MainActivity : ComponentActivity() {
         group()
         action(tr("Composer à partir de l'état actuel", "Compose from the current state"), tr("Coche ce que tu gardes ; le retard et la charge estimés se recalculent à chaque case", "Tick what you keep; the delay and load estimates follow each box")) {
             val c = nowChoice(tr("Ma composition", "My composition")); ifDraft = c; sheet?.push(tr("Composer", "Compose")) { interfaceDetailPage(c, null) } }
+        group(tr("Performance", "Performance"))
+        toggle(tr("Aide du processeur (ADPF)", "CPU help (ADPF)"),
+            tr("Android 13 et plus. Si le son craque davantage, laisse-la coupée", "Android 13 and later. If the sound crackles more, leave it off"),
+            prefs.getBoolean("adpf", false), tag = TAG_RESTART) {
+            prefs.edit().putBoolean("adpf", it).apply(); Native.setHint(it); restart()
+        }
+        note(tr("Les accélérations sûres (filtres et calcul 64 bits, cœur 1) sont toujours actives. La vitesse de l'émulateur se règle dans chaque composition ; les tests sont dans À propos › Atelier.",
+            "The safe speed-ups (64-bit filters and maths, core 1) are always on. The emulator's speed is set in each composition; the tests are in About › Workshop."))
+        note(tr("Une fonction retirée n'est plus faite par le moteur (pas de charge) et sa page disparaît à la prochaine ouverture de l'app ; ce que tu avais réglé revient quand tu la remets. Les poids viennent d'un banc de mesure sur ordinateur (deux cœurs) : ils servent à comparer les fonctions entre elles. Sur ton téléphone, « Mesurer » les met à l'échelle.",
+            "A function turned off is no longer made by the engine (no load) and its page goes the next time the app opens; what you had set comes back when you turn it on again. The weights come from a bench on a computer (two cores): they compare the functions with each other. On your phone, \"Measure\" scales them."))
+    }
+
+    /** a composition: its toggles, what it changes (estimated), and what to do with it */
+    /** 0.83: the playing screen's groups (from "Ma session"): the panels, what is played at the bottom, the pad's effects */
+    private fun Sheet.Page.screenGroups() {
         group(tr("Panneaux", "Panels"))
         nav(tr("Ordre des panneaux du haut", "Order of the top panels"), orderSummary(false), tag = TAG_NEXT) {
             sheet?.push(tr("Panneaux du haut", "Top panels")) { panelOrderPage(false) } }
@@ -3958,17 +4106,9 @@ class MainActivity : ComponentActivity() {
         group(tr("Effets du pad", "Pad effects"))
         for ((k, t) in listOf(3 to tr("3 effets à la fois · prudent", "3 effects at once · careful"), 5 to tr("5 effets à la fois", "5 effects at once"), 7 to tr("Sans limite · un par piste (7)", "No limit · one per track (7)")))
             choice(t, null, FxState.maxActive == k) { FxState.maxActive = k; prefs.edit().putInt("fxMax", k).apply(); sheet?.refresh() }
-        toggle(tr("Couper le dernier effet si le téléphone ne suit plus", "Cut the last effect when the phone cannot keep up"),
-            tr("Filet de sécurité : le son charge à plus de 85 % ou l'émulation à plus de 98 % pendant 2 s", "Safety net: the sound over 85 % busy, or the emulation over 98 %, for 2 s"),
-            prefs.getBoolean("fxGuard", true),
-            help = tr("Chaque effet coûte du temps de calcul (la page « Mesurer » donne le coût de chacun). Sans limite, c'est ce filet qui protège le son : si le processeur sature deux secondes de suite, l'effet ajouté en dernier est coupé et l'app te le dit. Désactive-le si tu préfères tout garder, au risque de coupures.",
-                "Each effect costs computing time (the \"Measure\" page gives each one's cost). With no limit this net protects the sound: if the processor stays saturated for two seconds, the effect added last is cut and the app says so. Turn it off if you would rather keep everything, at the risk of drop-outs.")) {
-            prefs.edit().putBoolean("fxGuard", it).apply() }
-        note(tr("Une fonction retirée n'est plus faite par le moteur (pas de charge) et sa page disparaît à la prochaine ouverture de l'app ; ce que tu avais réglé revient quand tu la remets. Les poids viennent d'un banc de mesure sur ordinateur (deux cœurs) : ils servent à comparer les fonctions entre elles. Sur ton téléphone, « Mesurer » les met à l'échelle.",
-            "A function turned off is no longer made by the engine (no load) and its page goes the next time the app opens; what you had set comes back when you turn it on again. The weights come from a bench on a computer (two cores): they compare the functions with each other. On your phone, \"Measure\" scales them."))
+        note(tr("Si le téléphone sature deux secondes de suite, l'effet ajouté en dernier est coupé et l'app te le dit.", "If the phone stays saturated for two seconds, the effect added last is cut and the app says so."))
     }
 
-    /** a composition: its toggles, what it changes (estimated), and what to do with it */
     private fun Sheet.Page.interfaceDetailPage(base: InterfaceChoices.Choice, idx: Int?) {
         val d = ifDraft ?: base
         val now = nowChoice()
@@ -4182,6 +4322,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun Sheet.Page.aboutPage() {
+        group(tr("Atelier", "Workshop"))
+        nav(tr("Atelier", "Workshop"), null, tr("Vitesse de l'émulateur à la main, essais, mesures, diagnostic", "Emulator speed by hand, trials, measures, diagnostic")) {
+            sheet?.push(tr("Atelier", "Workshop")) { workshopPage() } }
         group()
         text(tr("FM1 Mix $APP_VERSION, bêta. Un FM-1 émulé sur le téléphone, mixé avec un vrai FM-1 en USB, enregistré, découpé.", "FM1 Mix $APP_VERSION, beta. An emulated FM-1 on the phone, mixed with a real FM-1 over USB, recorded, sliced."))
         group("Licences")
@@ -4856,10 +4999,10 @@ class MainActivity : ComponentActivity() {
     private fun perfContext(): List<String> {
         val c = ArrayList<String>()
         c.add(firmwareLabel(firmware) + " · " + clockName())
-        c.add(tr("cœur 1 accéléré (bêta) : ", "core 1 boost (beta): ") + if (prefs.getBoolean("core1Busy", false)) tr("oui", "yes") else tr("non", "no"))
+        c.add(tr("cœur 1 accéléré : toujours", "core 1 boost: always"))
         c.add(tr("cœur 1 sur son fil (bêta) : ", "core 1 on its thread (beta): ") + if (prefs.getBoolean("core1Thread", false)) tr("oui", "yes") else tr("non", "no"))
-        c.add(tr("calcul 64 bits accéléré (bêta) : ", "faster 64-bit maths (beta): ") + if (prefs.getBoolean("keepFlags", false)) tr("oui", "yes") else tr("non", "no"))
-        c.add(tr("filtres 64 bits compilés (bêta) : ", "compiled 64-bit filters (beta): ") + if (prefs.getBoolean("inlinePair", false)) tr("oui", "yes") else tr("non", "no"))
+        c.add(tr("calcul 64 bits accéléré : toujours", "faster 64-bit maths: always"))
+        c.add(tr("filtres 64 bits compilés : toujours", "compiled 64-bit filters: always"))
         val fx = (0 until FxState.TRACKS).filter { FxState.selected[it] >= 0 }.map { t ->
             (FxState.catalog?.let { cat -> cat.all.getOrNull(FxState.selected[t])?.let { cat.shown(it.label) } } ?: "?") + " (" + FxState.name(t) + ")" }
         if (fx.isNotEmpty()) c.add(tr("effets : ", "effects: ") + fx.joinToString(", "))
@@ -5198,6 +5341,7 @@ class MainActivity : ComponentActivity() {
             send = { b -> if (running) Native.midiIn(b, b.size) }
             sendFm = { b -> clockOut.sendNow(b) }
             onChange = { saveChords(); invalidate() }
+            palette = prefs.getInt("chordPalette", 0)
             onPickScale = { pickChordScale() }
             onPickKey = { pickChordKey() }
             onPickOct = { pickChordOct() }
@@ -5256,13 +5400,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pickChordScale() {
-        val names = Chords.SCALES.map { (if (Lang.fr) it.fr else it.en) + "\n" + (if (Lang.fr) it.hintFr else it.hintEn) }.toTypedArray()
-        AlertDialog.Builder(this).setTitle(tr("Gamme : les sept accords des boutons", "Scale: the seven buttons' chords"))
+        val names = Chords.SCALES.map { (if (Lang.fr) it.fr else it.en) + " (" + (if (Lang.fr) it.hintFr else it.hintEn) + ")" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(tr("Gamme", "Scale"))
             .setSingleChoiceItems(names, chordState.scale) { dlg, i -> chordState.scale = i; saveChords(); chordsView.releaseAll(); chordsView.invalidate(); dlg.dismiss() }
             .setNegativeButton(tr("Annuler", "Cancel"), null).show()
     }
 
     private fun Sheet.Page.chordsPage() {
+        group(tr("Couleurs du panneau", "Panel colours"))
+        for ((k, pl) in ChordsView.PALETTES.withIndex())
+            choice(if (Lang.fr) pl.fr else pl.en, null, chordsView.palette == k) { chordsView.palette = k; prefs.edit().putInt("chordPalette", k).apply(); sheet?.refresh() }
         group(tr("Jeu de directions", "Set of directions"))
         for ((k, nm) in Chords.SETS.withIndex()) {
             val dirs = Chords.DIR_NAMES[k].joinToString(" · ") { if (Lang.fr) it.first else it.second }
@@ -5403,7 +5550,7 @@ class MainActivity : ComponentActivity() {
     /** a MIDI device was opened: a keyboard we have a profile for is set up at once; another is told about once */
     private fun recognizeKeyboard(names: List<String>) {
         if (names.isEmpty() || names.any { Fm1Id.looksLikeFm1(0, 0, it, false) }) return   // (an FM-1: the panel's own path)
-        if (!prefs.getBoolean("autoProfile", true) || panelRemote.state == true) return
+        if (panelRemote.state == true) return      // 0.83: keyboards with a profile are always recognised
         val k = MidiProfiles.find(knownProfiles(), names)
         val label = names.first()
         if (k == null) {

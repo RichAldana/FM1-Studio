@@ -24,7 +24,8 @@ import android.view.View
  * with another to change the chord. A finger may slide from one button to the next. Chips above: key and octave (tap a
  * side: one step; hold 0.7 s: the menu), scale (the seven chords: modes, harmonic minor, chord sets), mode (full, strum, lead;
  * hold 0.7 s in strum: its speed), output (emulated, FM-1 or both; hold 0.7 s: the MIDI channel), hold (the chord keeps sounding until the next). The notes go to the firmware as
- * MIDI notes ([send]). Drawn like the pads (square keys, a set-back zone with an LED, a raised zone for the finger).
+ * MIDI notes ([send]). 0.82: plain square keys (the 808 look is the pads'), the chord's name small at the bottom, the
+ * key played lit around its edge; the direction held named above the stick; colours from a palette ([PALETTES]).
  */
 class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
     /** raw MIDI bytes toward the emulated firmware, and toward the plugged FM-1 (see [ChordState.out]) */
@@ -38,6 +39,30 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
     var onPickScale: () -> Unit = {}
     var onPickStrum: () -> Unit = {}
     var onPickChan: () -> Unit = {}
+
+    /** the colours: an index in [PALETTES] */
+    var palette = 0
+        set(v) { field = v.coerceIn(0, PALETTES.size - 1); invalidate() }
+
+    /** a palette: the panel's ground, the keys, their text, the six chips (key, scale, octave, mode, hold, output),
+     *  the chips' text, the light around what is played, the guide's light (the key the progression expects) */
+    class Palette(val fr: String, val en: String, val ground: Int, val key: Int, val keyText: Int, val chips: IntArray, val chipText: Int, val lit: Int, val guide: Int)
+
+    companion object {
+        val PALETTES = listOf(
+            Palette("Origine", "Original", 0xFF2A2B2F.toInt(), 0xFFEFE6D0.toInt(), 0xFF2A261D.toInt(),
+                intArrayOf(0xFFB8B1A6.toInt(), 0xFFE6B52E.toInt(), 0xFF7E9FA8.toInt(), 0xFFD8392B.toInt(), 0xFFEE7A2A.toInt(), 0xFF5E9E7A.toInt()), 0xFF16130F.toInt(), 0xFFFF6A3D.toInt(), 0xFFE6A010.toInt()),
+            Palette("Nuit", "Night", 0xFF17181B.toInt(), 0xFF33363D.toInt(), 0xFFE9E6DF.toInt(),
+                intArrayOf(0xFF8C8F96.toInt(), 0xFFC9A24A.toInt(), 0xFF6F8C96.toInt(), 0xFFB5544A.toInt(), 0xFFC2763F.toInt(), 0xFF5F8A70.toInt()), 0xFF101114.toInt(), 0xFFF2A93B.toInt(), 0xFF8C7A4A.toInt()),
+            Palette("Pastel", "Pastel", 0xFF26272B.toInt(), 0xFFF4F1EA.toInt(), 0xFF2B2B2B.toInt(),
+                intArrayOf(0xFFA7C7E7.toInt(), 0xFFF6D186.toInt(), 0xFFB5E3D8.toInt(), 0xFFF4A6A6.toInt(), 0xFFFFC898.toInt(), 0xFFC3B1E1.toInt()), 0xFF23232A.toInt(), 0xFFFF7A70.toInt(), 0xFFF6D186.toInt()),
+            Palette("Ambre", "Amber", 0xFF1E1F22.toInt(), 0xFF2C2E33.toInt(), 0xFFF2A93B.toInt(),
+                intArrayOf(0xFFF2A93B.toInt(), 0xFFD98E2B.toInt(), 0xFF8A8F98.toInt(), 0xFF6B7079.toInt(), 0xFFB97A2A.toInt(), 0xFF4F545C.toInt()), 0xFF141518.toInt(), 0xFFFFD27A.toInt(), 0xFF7A5A26.toInt()),
+            Palette("Tropical", "Tropical", 0xFF1F2A2E.toInt(), 0xFFE8F1EE.toInt(), 0xFF1F2A2E.toInt(),
+                intArrayOf(0xFF2EC4B6.toInt(), 0xFFFFBF69.toInt(), 0xFF8AB0AB.toInt(), 0xFFFF6B6B.toInt(), 0xFFFF9F1C.toInt(), 0xFF3D9970.toInt()), 0xFF132024.toInt(), 0xFFFF9F1C.toInt(), 0xFF2EC4B6.toInt()),
+        )
+    }
+    private val pal get() = PALETTES[palette]
 
     var powered = false
         set(v) { field = v; if (!v) releaseAll(); invalidate() }
@@ -70,7 +95,7 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
 
     private val chipRect = Array(6) { RectF() }
     private val keyRect = Array(7) { RectF() }
-    private var jcx = 0f; private var jcy = 0f; private var jR = 0f
+    private var jcx = 0f; private var jcy = 0f; private var jR = 0f; private var labelY = 0f
 
     /** the buttons: 2 4 6 on top, 1 3 5 7 below (degrees 1, 3, 5 on top; 0, 2, 4, 6 below) */
     private val TOP = intArrayOf(1, 3, 5)
@@ -85,9 +110,10 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         for (i in 0..5) chipRect[i].set(m + i * (cw + gap), m, m + i * (cw + gap) + cw, m + chipH)
         val y0 = m + chipH + gap + 3f * d
         val ah = h - m - y0
-        val rw = minOf(ah, w * 0.30f)
+        val lblH = 18f * d                                        // the direction's name, above the stick
+        val rw = minOf(ah - lblH, w * 0.30f)
         val right = w - rw - 2 * m
-        jR = rw / 2f; jcx = w - m - jR; jcy = y0 + ah / 2f
+        jR = rw / 2f; jcx = w - m - jR; jcy = y0 + lblH + (ah - lblH) / 2f; labelY = y0 + lblH * 0.72f
         val topH = (ah - gap) * 0.38f
         val botH = ah - gap - topH
         val tw = (right - m - 2 * gap) / 3f
@@ -175,38 +201,35 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
 
     private fun heldOf(deg: Int): Held? = (touches.values.firstOrNull { it is Held && it.degree == deg } as Held?) ?: latched?.takeIf { it.degree == deg }
 
-    /** a pad-like block: set-back body, raised finger zone below [ledH], flat colour, lit edge, flanks (as the pads) */
-    private fun block(q: RectF, color: Int, pressed: Boolean, ledH: Float) {
-        val dy = if (pressed) 2f * d else 0f
-        val top = q.top + dy; val bottom = q.bottom + dy
+    /** a plain square key: flat colour, a thin darker edge; played: its edge lit ([lit]) with a soft glow */
+    private fun flatKey(q: RectF, color: Int, lit: Int?, dashed: Boolean = false) {
+        val rad = 5f * d
         fill.style = Paint.Style.FILL; fill.shader = null
-        fill.color = 0xFF0A0A0B.toInt(); r.set(q.left - 1f * d, top - 1f * d, q.right + 1f * d, bottom + 1.5f * d); fill.style = Paint.Style.FILL; r.let { fillRect(it) }
-        if (!pressed) { fill.color = 0x99000000.toInt(); r.set(q.left + 1f * d, top + 2.5f * d, q.right + 1f * d, bottom + 3f * d); fillRect(r) }
-        fill.color = shade(color, 0.70f); r.set(q.left, top, q.right, bottom); fillRect(r)
-        val fy = top + ledH
-        fill.color = color; r.set(q.left, fy, q.right, bottom); fillRect(r)
-        fill.color = shade(color, 1.45f); r.set(q.left, fy, q.right, fy + 1.6f * d); fillRect(r)
-        fill.color = shade(color, 0.65f); r.set(q.left, fy + 1.6f * d, q.right, fy + 2.4f * d); fillRect(r)
-        fill.color = shade(color, 0.60f); r.set(q.left, bottom - 1.6f * d, q.right, bottom); fillRect(r)
-        fill.color = shade(color, 1.18f); r.set(q.left, fy, q.left + 1.4f * d, bottom); fillRect(r)
-        fill.color = shade(color, 0.80f); r.set(q.right - 1.4f * d, fy, q.right, bottom); fillRect(r)
+        fill.color = color; canvas?.drawRoundRect(q, rad, rad, fill)
+        fill.style = Paint.Style.STROKE
+        if (lit != null) {
+            fill.color = (lit and 0x00FFFFFF) or 0x55000000; fill.strokeWidth = 6f * d
+            if (!dashed) canvas?.drawRoundRect(q, rad, rad, fill)
+            fill.color = if (dashed) (lit and 0x00FFFFFF) or 0xAA000000.toInt() else lit; fill.strokeWidth = if (dashed) 1.6f * d else 2.4f * d
+            fill.pathEffect = if (dashed) android.graphics.DashPathEffect(floatArrayOf(5f * d, 4f * d), 0f) else null
+            r.set(q.left + 1f * d, q.top + 1f * d, q.right - 1f * d, q.bottom - 1f * d); canvas?.drawRoundRect(r, rad, rad, fill)
+            fill.pathEffect = null
+        } else {
+            fill.color = shade(color, 0.72f); fill.strokeWidth = 1f * d
+            r.set(q.left + 0.5f * d, q.top + 0.5f * d, q.right - 0.5f * d, q.bottom - 0.5f * d); canvas?.drawRoundRect(r, rad, rad, fill)
+        }
+        fill.style = Paint.Style.FILL
     }
+
     private var canvas: Canvas? = null
     private fun fillRect(rr: RectF) { canvas?.drawRect(rr, fill) }
-
-    private fun led(cx: Float, cy: Float, rad: Float, on: Boolean, lit: Int) {
-        if (on) { fill.color = (lit and 0x00FFFFFF) or 0x55000000; canvas?.drawCircle(cx, cy, rad * 2f, fill) }
-        fill.color = if (on) lit else shade(lit, 0.18f)
-        canvas?.drawCircle(cx, cy, rad, fill)
-    }
 
     override fun onDraw(c: Canvas) {
         canvas = c
         layout()
-        c.drawColor(0xFF2A2B2F.toInt())
+        c.drawColor(pal.ground)
         val dim = if (powered) 1f else 0.4f
-        // the chips
-        val chipColor = intArrayOf(0xFFB8B1A6.toInt(), 0xFFE6B52E.toInt(), 0xFF7E9FA8.toInt(), 0xFFD8392B.toInt(), 0xFFEE7A2A.toInt(), 0xFF5E9E7A.toInt())
+        // the chips: flat, their colours; HOLD on: lit around
         val label = arrayOf(tr("TONALITÉ", "KEY"), tr("GAMME", "SCALE"), "OCTAVE", "MODE", "HOLD", tr("SORTIE", "OUT") + " c" + (st.channel + 1))
         val value = arrayOf(
             Chords.noteName(st.key),
@@ -218,46 +241,33 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         for (i in 0..5) {
             val q = chipRect[i]
             val on = i == 4 && st.hold
-            block(q, shade(chipColor[i], dim), on, q.height() * 0.34f)
-            val dy = if (on) 2f * d else 0f
-            txt.color = 0xFF16130F.toInt()
-            txt.textSize = 7f * d; c.drawText(label[i], q.centerX(), q.top + dy + q.height() * 0.27f, txt)
+            flatKey(q, shade(pal.chips[i], dim), if (on) pal.lit else null)
+            txt.color = pal.chipText
+            txt.textSize = 7f * d; c.drawText(label[i], q.centerX(), q.top + q.height() * 0.32f, txt)
             txt.textSize = minOf(11f * d, q.height() * 0.3f)
-            c.drawText(value[i], q.centerX(), q.bottom + dy - q.height() * 0.2f, txt)
+            c.drawText(value[i], q.centerX(), q.bottom - q.height() * 0.2f, txt)
             if (i == 0 || i == 2) {
                 txt.textSize = 11f * d
-                c.drawText("‹", q.left + 6f * d, q.bottom + dy - q.height() * 0.2f, txt); c.drawText("›", q.right - 6f * d, q.bottom + dy - q.height() * 0.2f, txt)
+                c.drawText("‹", q.left + 6f * d, q.bottom - q.height() * 0.2f, txt); c.drawText("›", q.right - 6f * d, q.bottom - q.height() * 0.2f, txt)
             }
         }
-        // the seven buttons
+        // the seven keys: the chord's name only, small, at the bottom; played: lit around; the progression's next: a dashed light
         val want = Chords.expected(st)
-        val hintDir = Chords.hint(st)
         for (deg in 0..6) {
             val q = keyRect[deg]
             val hd = heldOf(deg)
             val pressed = hd != null && powered
-            val ledH = q.height() * 0.28f
-            block(q, shade(0xFFEFE6D0.toInt(), if (pressed) 0.9f else dim), pressed, ledH)
-            val dy = if (pressed) 2f * d else 0f
             val dirNow = hd?.dir ?: joyDir
             val name = (if (hd != null) hd.name.ifEmpty { null } else null) ?: Chords.build(st, deg, dirNow).name
-            // the set-back zone: the number and the degree, the steps of the progression, the LED
-            txt.color = 0xFF3D372C.toInt(); txt.textSize = 8f * d; txt.textAlign = Paint.Align.LEFT
-            c.drawText((deg + 1).toString() + " " + Chords.roman(st.scale, deg), q.left + 5f * d, q.top + dy + ledH * 0.68f, txt)
-            val steps = Chords.stepsOf(st, deg)
-            if (steps.isNotEmpty()) { txt.color = 0xFF9A6408.toInt(); txt.textAlign = Paint.Align.RIGHT; c.drawText(steps.joinToString("·"), q.right - 16f * d, q.top + dy + ledH * 0.68f, txt) }
-            txt.textAlign = Paint.Align.CENTER
-            led(q.right - 8f * d, q.top + dy + ledH / 2f, 2.6f * d, powered && (pressed || deg == want), if (pressed) 0xFFFF4A3A.toInt() else 0xFFE6A010.toInt())
-            // the finger zone: the chord's name, and the colour the progression suggests
-            txt.color = 0xFF2A261D.toInt(); txt.textSize = minOf((q.height() - ledH) * 0.42f, 15f * d)
-            c.drawText(name, q.centerX(), q.top + dy + ledH + (q.height() - ledH) * 0.58f, txt)
-            if (hd != null && dirNow >= 0) {
-                txt.color = 0xFF8F3126.toInt(); txt.textSize = 8f * d
-                c.drawText(ARROW[dirNow] + " " + dirName(dirNow), q.centerX(), q.bottom + dy - 5f * d, txt)
-            } else if (deg == want && hintDir >= 0) {
-                txt.color = 0xFF9A6408.toInt(); txt.textSize = 8f * d
-                c.drawText(ARROW[hintDir] + " " + dirName(hintDir), q.centerX(), q.bottom - 5f * d, txt)
-            }
+            val lit = if (pressed) pal.lit else if (powered && deg == want) pal.guide else null
+            flatKey(q, shade(pal.key, if (pressed) 1.08f else dim), lit, dashed = !pressed && lit != null)
+            txt.color = pal.keyText; txt.textSize = minOf(q.height() * 0.2f, 11.5f * d)
+            c.drawText(name, q.centerX(), q.bottom - 8f * d, txt)
+        }
+        // the direction held, above the stick
+        if (joyDir >= 0) {
+            txt.color = pal.lit; txt.textSize = 11f * d
+            c.drawText(ARROW[joyDir] + " " + dirName(joyDir), jcx, labelY, txt)
         }
         // the stick
         fill.style = Paint.Style.FILL; fill.shader = null
@@ -267,7 +277,7 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         for (k in 0..7) {
             val a = Math.toRadians(k * 45.0 - 90.0)
             val on = dirIndex(k) == joyDir
-            fill.color = if (on) 0xFFE6B52E.toInt() else 0xFF3F7A5C.toInt()
+            fill.color = if (on) pal.lit else shade(pal.chips[5], 0.8f)
             c.drawCircle(jcx + (jR * 0.92f * Math.cos(a)).toFloat(), jcy + (jR * 0.92f * Math.sin(a)).toFloat(), if (on) 3.6f * d else 2.2f * d, fill)
         }
         val kr = jR * 0.36f
@@ -275,10 +285,6 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         fill.shader = LinearGradient(0f, jcy + joyDy - kr, 0f, jcy + joyDy + kr, shade(0xFFEFE9DC.toInt(), dim), shade(0xFFBDB59F.toInt(), dim), Shader.TileMode.CLAMP)
         c.drawCircle(jcx + joyDx, jcy + joyDy, kr, fill); fill.shader = null
         fill.color = shade(0xFFD9D1BE.toInt(), dim); c.drawCircle(jcx + joyDx, jcy + joyDy, kr * 0.62f, fill)
-        if (joyDir >= 0) {
-            txt.color = 0xFFE6B52E.toInt(); txt.textSize = 9f * d
-            c.drawText(dirName(joyDir), jcx, jcy + jR * 0.7f, txt)
-        }
     }
 
     /** the compass dots run clockwise from the top: N, NE, E, SE, S, SW, W, NW */

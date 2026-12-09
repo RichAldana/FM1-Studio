@@ -55,4 +55,9 @@ fun main() {
     check(Chords.expected(st) == 0 && Chords.stepsOf(st, 4) == listOf(2), "guide")
     check(Chords.PROGS.all { p -> p.degrees.all { it in 1..7 } && (p.dirs.isEmpty() || p.dirs.size == p.degrees.size) }, "progs")
     println("OK")
+    // 0.82, as on the reference: ↗ is the dominant 7th, on a minor chord too (bluesy); a diminished one stays half-diminished
+    st.scale = 0; st.key = 0; st.joySet = 0; st.mode = 0
+    check(Chords.build(st, 1, Chords.NE).name == "D7" && Chords.build(st, 6, Chords.NE).name == "Bm7b5", "↗ dominant 7th on ii, half-dim on vii")
+    check(Chords.DIR_NAMES[0].map { it.first } == listOf("Rêveur", "Maj/Min", "Bluesy", "Sombre", "Jazzy", "Doux", "Ouvrir", "Luxuriant"), "the reference's names")
+    println("OK 0.82")
 }

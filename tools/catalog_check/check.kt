@@ -37,12 +37,13 @@ fun main(args: Array<String>) {
     // with the Hub: a newer Felucca, Felucca's kind and SHA-256 when the package is the same, Chordism added
     val hub = C.parseHub("""{"firmwares": [
         {"id": "felucca", "version": "9.9.9", "pkg": "fw/felucca-9.9.9.fwsc", "sha256": "ABC", "size": 1000, "kind": "synth"},
-        {"id": "sloop", "version": "${base.entries.first { it.id == "sloop" }.version}", "pkg": "${base.entries.first { it.id == "sloop" }.pkg!!.removePrefix(C.HUB)}", "sha256": "def", "size": 2000, "kind": "groovebox"}]}""")
+        {"id": "sloop", "version": "${base.entries.first { it.id == "sloop" }.version}", "pkg": "${base.entries.first { it.id == "sloop" }.pkg!!.removePrefix(C.HUB)}", "sha256": "def", "size": 2000, "kind": "groovebox", "installs": 19065, "installs7": 412, "stars": 970, "published": "2026-11-04T10:00:00Z"}]}""")
     val all = C.merge(base, hub)
     val f2 = all.entries.first { it.id == "felucca" }
     check(f2.version == "9.9.9" && f2.pkg == C.HUB + "fw/felucca-9.9.9.fwsc" && f2.sha256 == "abc" && f2.minMhz == fel.minMhz, "merge: the Hub's newer version, its package and SHA-256, the clock kept")
     val s2 = all.entries.first { it.id == "sloop" }
     check(s2.sha256 == "def" && s2.kind == "groovebox" && s2.size == 2000L, "merge: the same package: the Hub's SHA-256, size and kind")
+    check(s2.stats?.installs == 19065 && s2.stats?.installs7 == 412 && s2.stats?.stars == 970 && s2.stats?.date == "2026-11-04" && f2.stats?.installs == null, "merge: the Hub's installs, stars and date (0.85)")
     check(all.entries.first().id == "chordism" && all.entries.size == n + 1, "merge: Chordism added, first (the default)")
     check(C.kinds(all) == listOf("synth", "groovebox") || C.kinds(all).toSet() == setOf("synth", "groovebox"), "kinds for the filters: ${C.kinds(all)}")
     check(C.search(all, "acid groovebox").isNotEmpty() && C.search(all, "zzzz").isEmpty() && C.search(all, "", "groovebox").map { it.id } == listOf("sloop"), "search by words and by kind")

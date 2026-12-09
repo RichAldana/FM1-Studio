@@ -344,12 +344,15 @@ static SHORT: AtomicU32 = AtomicU32::new(0);
 static BUSY: AtomicU32 = AtomicU32::new(0);
 static PLAYED: AtomicU32 = AtomicU32::new(0);
 static POS: AtomicU32 = AtomicU32::new(0);
+/// the loudest sample the scene wrote (before the effects and the loops' strip), since it was last read
+static PEAK: AtomicU32 = AtomicU32::new(0);
 
-/// [calls, short, busy, sounds loaded, calls that played, frames played since the start (thousands)]
-pub fn debug() -> [f32; 6] {
+/// [calls, short, busy, sounds loaded, calls that played, frames played since the start (thousands), the scene's
+/// peak since the last read (0..1, before the effects)]
+pub fn debug() -> [f32; 7] {
     let sounds = lock().sounds.iter().filter(|s| s.is_some()).count();
     [CALLS.load(Relaxed) as f32, SHORT.load(Relaxed) as f32, BUSY.load(Relaxed) as f32, sounds as f32,
-     PLAYED.load(Relaxed) as f32, f32::from_bits(POS.load(Relaxed)) / 1000.0]
+     PLAYED.load(Relaxed) as f32, f32::from_bits(POS.load(Relaxed)) / 1000.0, PEAK.swap(0, Relaxed) as f32 / 32767.0]
 }
 
 /// [state, bar, pass, tag]
@@ -412,6 +415,7 @@ pub fn process(parts: &mut [f32], n2: usize) {
         BAR.store(((g.pos / c.fpb()) as f32).to_bits(), Relaxed);
     }
     POS.store((g.pos as f32).to_bits(), Relaxed);
+    PEAK.fetch_max(parts.iter().fold(0f32, |m, v| m.max(v.abs())).min(1e9) as u32, Relaxed);
     PASS.store(g.pass, Relaxed);
 }
 
