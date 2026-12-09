@@ -1021,6 +1021,17 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 - Raccourci ⋮ : tuiles mises à jour (Banque, Tempo, Écran de jeu, Atelier).
 - À vérifier : le son et la charge sur un firmware gourmand (Shrub), maintenant que les 3 accélérations sont actives d'office.
 
+## 0.86.0 — exporter un son en FLAC, AAC ou Opus
+- [ ] `0.86.0` **[téléphone]** Banque de sons › un son › « Exporter une copie » : FLAC, AAC 256/192/128, Opus 160/128/96, chacun avec sa taille estimée.
+- [ ] `0.86.0` **[téléphone]** Les copies vont dans Musique/FM1 Mix/Export, au même niveau que Drum, Basse… (le dossier est créé au premier export).
+- [ ] `0.86.0` **[téléphone]** Fin d'enregistrement : la fenêtre du nom propose « Exporter aussi » (Pas d'export par défaut) et, si un format est choisi, « Supprimer le WAV après l'export ». Enregistrer, puis le message annonce l'export. Le choix est retenu pour la prise suivante.
+- [ ] `0.86.0` **[téléphone]** Avec la suppression cochée : le WAV disparaît de la banque après un export réussi ; Android peut demander une confirmation. Un WAV joué par une boucle est gardé (message).
+- [ ] `0.86.0` **[téléphone]** Prise à plusieurs sources (plusieurs fichiers) : un export par fichier.
+- [ ] `0.86.0` **[téléphone]** Banque › un son : message « Export en … », puis « nom · taille, à côté du son ». Le fichier est dans le même dossier de famille (Fichiers › Music › FM1 Mix › famille), l'original WAV est intact.
+- [ ] `0.86.0` **[téléphone]** Lire chaque copie dans un lecteur (FLAC, .m4a, .ogg) : durée juste, pas de craquement ni de décalage de hauteur (surtout l'Opus, rééchantillonné à 48 kHz).
+- [ ] `0.86.0` **[téléphone]** Envoyer le .m4a par WhatsApp ou le lire sur un autre téléphone. Un jam long (30 Mo) : l'export aboutit en quelques secondes, sans bloquer l'écran.
+- [ ] `0.86.0` **[téléphone]** Un son en mono, un son très court : l'export marche. Les copies apparaissent dans Fichiers audio (pas dans la banque, qui ne montre que les WAV).
+
 ## 0.85.0 — catalogue des firmwares : supprimer, trier, filtrer par auteur
 - [ ] `0.85.0` **[téléphone]** Catalogue (bouton fourche) : un firmware installé a un petit ⋮ après sa pastille. Il ouvre un mini-volet : Lancer, Flasher, Fiche, et « Sur le téléphone · taille » avec Supprimer (et Effacer sa mémoire s'il en a une).
 - [ ] `0.85.0` **[téléphone]** Supprimer : une confirmation, puis la ligne repasse à « Installer · taille ». Le relancer : sa mémoire revient.

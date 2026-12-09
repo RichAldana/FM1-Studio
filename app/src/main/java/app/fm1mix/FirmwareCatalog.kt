@@ -86,7 +86,7 @@ object FirmwareCatalog {
         Remote("loom8-remote", "LOOM8-Remote", "RichAldana/LOOM8-Remote", "loom", "Charles Vestal (LOOM-8), RichAldana (PANEL MIDI)", "GPL-3.0-only",
             "LOOM-8 avec PANEL MIDI : les touches et boutons du vrai FM-1 jouent l'émulé de FM1 Mix. Un groovebox de poche.",
             "0.25-pm1", "https://richaldana.github.io/LOOM8-REMOTE/install/"),
-        Remote("skiff-remote", "Skiff-Remote", "RichAldana/Skiff-Remote", "skiff", "Skiff (Charles Vestal), RichAldana (PANEL MIDI)", "GPL-3.0",
+        Remote("skiff-remote", "Skiff-Remote", "RichAldana/Skiff-Remote", "skiff", "illuminus5 (Skiff), RichAldana (PANEL MIDI)", "GPL-3.0",
             "Skiff avec PANEL MIDI : les contrôles du vrai FM-1 jouent l'émulé de FM1 Mix.",
             "2.7.2-pm1", "https://richaldana.github.io/SKIFF-REMOTE/webapp/installer/"),
     )

@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.85.0"
+const val APP_VERSION = "0.86.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -680,6 +680,22 @@ class MainActivity : ComponentActivity() {
                 else notify(tr("Ce son vient d'une ancienne installation : Android ne laisse pas l'app le déplacer.", "This sound comes from an earlier installation: Android does not let the app move it."), long = true)
             }
         }
+        // 0.86: a lighter copy of a finished sound
+        group(tr("Exporter une copie", "Export a copy"))
+        toggle(tr("Supprimer le WAV après l'export", "Delete the WAV after the export"),
+            tr("Seulement si l'export a réussi, et jamais un son joué par une boucle", "Only if the export worked, and never a sound a loop plays"), prefs.getBoolean("ex.delWav", false)) {
+            prefs.edit().putBoolean("ex.delWav", it).apply(); sh.refresh() }
+        for (o in AudioExport.OPTIONS) {
+            val sz = if (a.ms > 0) "≈ " + mb(o.about(a.ms, a.size)) else null
+            action(o.title, sz) {
+                val inLoop = used >= 0
+                exportFiles(listOf(Triple(a.uri, a.name, a.folder)), o, prefs.getBoolean("ex.delWav", false) && !inLoop,
+                    if (inLoop && prefs.getBoolean("ex.delWav", false)) tr("Le WAV est joué par la boucle ${used + 1} : il est gardé.", "The WAV is played by loop ${used + 1}: it is kept.") else null) {
+                    fmLoad(); if (sheet === sh) { sh.pop(); sh.refresh() } }
+            }
+        }
+        note(tr("La copie va dans le dossier « ${AudioExport.EXPORT} » de Musique/${Recorder.FOLDER}, à côté des familles. FLAC : sans perte, environ moitié moins lourd. AAC : passe partout (WhatsApp, iPhone, SoundCloud). Opus : plus léger à qualité égale, moins de lecteurs le lisent.",
+            "The copy goes to the \"${AudioExport.EXPORT}\" folder of Music/${Recorder.FOLDER}, beside the families. FLAC: lossless, about half the size. AAC: plays everywhere (WhatsApp, iPhone, SoundCloud). Opus: lighter at the same quality, fewer players read it."))
         group()
         action(tr("Renommer", "Rename")) {
             askText(tr("Nom du son", "Sound name"), SoundBank.stem(a.name)) { n ->
@@ -694,6 +710,40 @@ class MainActivity : ComponentActivity() {
             else notify(tr("Son supprimé.", "Sound deleted."))
             fmLoad(); sh.pop(); sh.refresh()
         }
+    }
+
+    private var exporting = false
+
+    /**
+     * 0.86: each sound of [items] (uri, file name, folder) as [o] into Music/FM1 Mix/Export, off the screen's thread. When
+     * [delWav] and every export worked, the original WAVs go (Android may ask once). [extra]: a word to add to the end message.
+     */
+    private fun exportFiles(items: List<Triple<android.net.Uri, String, String>>, o: AudioExport.Option, delWav: Boolean, extra: String? = null, after: () -> Unit = {}) {
+        if (exporting) { notify(tr("Un export est déjà en cours", "An export is already running")); return }
+        exporting = true
+        notify(tr("Export en ${o.title.substringBefore(" ·")}…", "Exporting as ${o.title.substringBefore(" ·")}…"), long = true)
+        Thread {
+            val done = ArrayList<android.net.Uri>()
+            var last: Pair<String, Long>? = null
+            var err: String? = null
+            for ((uri, name, _) in items) {
+                val r = runCatching { AudioExport.export(this, uri, AudioExport.exportRel(), SoundBank.stem(name), o) }
+                r.onSuccess { last = it; done.add(uri) }.onFailure { err = it.message ?: it.javaClass.simpleName }
+            }
+            ui.post {
+                exporting = false
+                val removed = if (delWav && err == null && done.isNotEmpty()) FileTools.delete(this, done) else null
+                if (removed != null && removed.ask.isNotEmpty())
+                    runCatching { confirmDelete.launch(androidx.activity.result.IntentSenderRequest.Builder(FileTools.deleteRequest(this, removed.ask)).build()) }
+                val what = if (done.size == 1) "${last?.first} · ${mb(last?.second ?: 0)}" else tr("${done.size} fichiers", "${done.size} files")
+                val msg = if (done.isEmpty()) tr("Export impossible : ", "Cannot export: ") + (err ?: "")
+                    else tr("$what, dans ${AudioExport.EXPORT}", "$what, in ${AudioExport.EXPORT}") +
+                        (if (removed != null) tr(" · WAV supprimé", " · WAV deleted") else "") +
+                        (if (err != null) tr(" · une erreur : $err", " · one error: $err") else "") + (extra?.let { " · $it" } ?: "")
+                notify(msg, long = true)
+                after()
+            }
+        }.start()
     }
 
     private fun Sheet.Page.confirmDeletePage(sh: Sheet, used: Map<String, Int>) {
@@ -3003,6 +3053,34 @@ class MainActivity : ComponentActivity() {
             addView(famBox)
         }
         fun fam() = fams[famBox.selectedItemPosition.coerceIn(0, fams.size - 1)]
+        // 0.86: a lighter copy at once, into Export (the choice is remembered)
+        val exOpts = listOf<AudioExport.Option?>(null) + AudioExport.OPTIONS
+        val exBox = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                exOpts.map { it?.title ?: tr("Pas d'export", "No export") })
+            setSelection(prefs.getInt("ex.rec", 0).coerceIn(0, exOpts.size - 1))
+            contentDescription = tr("Exporter aussi", "Also export")
+        }
+        val delBox = CheckBox(this).apply {
+            text = tr("Supprimer le WAV après l'export", "Delete the WAV after the export")
+            isChecked = prefs.getBoolean("ex.delWav", false)
+            visibility = if (exBox.selectedItemPosition > 0) View.VISIBLE else View.GONE
+        }
+        exBox.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { delBox.visibility = if (pos > 0) View.VISIBLE else View.GONE }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        box.addView(TextView(this).apply { text = tr("Exporter aussi (dossier Export)", "Also export (Export folder)"); setPadding(0, dp(12), 0, 0) })
+        box.addView(exBox)
+        box.addView(delBox)
+        /** after the take is kept: the export chosen, on the files just written */
+        fun exportKept() {
+            val o = exOpts[exBox.selectedItemPosition.coerceIn(0, exOpts.size - 1)]
+            prefs.edit().putInt("ex.rec", exBox.selectedItemPosition).putBoolean("ex.delWav", delBox.isChecked).apply()
+            if (o == null) return
+            val items = recorder.lastKept.mapNotNull { u -> SoundBank.where(this, u)?.let { Triple(u, it.first, it.second) } }
+            if (items.isNotEmpty()) exportFiles(items, o, delBox.isChecked) { fmLoad() }
+        }
         AlertDialog.Builder(this)
             .setTitle(if (err.isEmpty()) tr("Nom de l'enregistrement", "Recording name") else tr("Enregistrement interrompu ($err)", "Recording interrupted ($err)"))
             .setMessage(Recorder.listOf(recorder.sources).let { l -> if (l.size > 1) tr("${l.size} fichiers : ", "${l.size} files: ") + l.joinToString(", ") { "« nom - ${Recorder.sourceName(it)} »" } else null })
@@ -3010,10 +3088,12 @@ class MainActivity : ComponentActivity() {
             .setPositiveButton(tr("Enregistrer", "Record")) { _, _ ->
                 notify(tr("Enregistré : ", "Saved: ") + keepTake(field.text.toString(), fam()), long = true)
                 recView.hasTake = true
+                exportKept()
             }
             .setNeutralButton(tr("Enregistrer et découper", "Save and slice")) { _, _ ->
                 keepTake(field.text.toString(), fam())
                 recView.hasTake = true
+                exportKept()
                 openSlicer(recorder.lastKept.firstOrNull())
             }
             .setNegativeButton(tr("Supprimer", "Remove")) { _, _ -> recorder.discard() }
