@@ -17,10 +17,20 @@ android {
     // a fixed debug key, so that a new build installs over the previous one
     signingConfigs {
         getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            // A published version is signed with the private key (the release workflow decodes it and sets these);
+            // everything else (a build on a computer, a test) keeps the public debug key.
+            val ks = System.getenv("FM1_KEYSTORE")
+            if (ks != null && file(ks).exists()) {
+                storeFile = file(ks)
+                storePassword = System.getenv("FM1_KS_PASS")
+                keyAlias = System.getenv("FM1_KEY_ALIAS") ?: "fm1mix"
+                keyPassword = System.getenv("FM1_KS_PASS")
+            } else {
+                storeFile = file("debug.keystore")
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
     buildTypes {

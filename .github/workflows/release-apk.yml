@@ -13,7 +13,8 @@
 #   - GitHub: Actions tab > "Publish the app" > Run workflow: the version is versionName in app/build.gradle.kts;
 #   - push a tag v0.22 (the version is the tag's).
 # It refuses a version already published: raise versionName (and versionCode) first.
-# The APK is signed with the repository's key (app/debug.keystore): every version installs over the last one.
+# The APK is signed with a private key kept in two secrets (FM1_KEYSTORE_B64: the .jks in base64; FM1_KS_PASS: its
+# password; alias fm1mix): every version installs over the last one. Without them the run stops.
 name: Publish the app
 on:
   workflow_dispatch: {}
@@ -90,6 +91,20 @@ jobs:
           bash build-native.sh
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.9' }
+      - name: The private signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.FM1_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.FM1_KS_PASS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "::error::secrets FM1_KEYSTORE_B64 and FM1_KS_PASS are missing: a published version must not be signed with the public debug key"; exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "FM1_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          echo "::add-mask::$KS_PASS"
+          echo "FM1_KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
+          echo "FM1_KEY_ALIAS=fm1mix" >> "$GITHUB_ENV"
       - run: gradle :app:assembleDebug --stacktrace
       - name: Publish the release
         env:
