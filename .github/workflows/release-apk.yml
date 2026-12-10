@@ -100,7 +100,7 @@ jobs:
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
             echo "::error::secrets FM1_KEYSTORE_B64 and FM1_KS_PASS are missing: a published version must not be signed with the public debug key"; exit 1
           fi
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/release.jks" || { echo "::error::FM1_KEYSTORE_B64 is not base64 text: paste the content of fm1mix-release.jks.base64.txt, not the .jks file"; exit 1; }
           echo "FM1_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           echo "::add-mask::$KS_PASS"
           echo "FM1_KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
