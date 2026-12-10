@@ -115,6 +115,9 @@ class Recorder(private val ctx: Context) {
         }
         val voice = voiceGain > 0f && sources and SRC_MIX != 0
         Native.micMixGain(if (voice) voiceGain else 0f)
+        // 0.87: one microphone choice, made here: a plugged one (headset, USB, Bluetooth) when there is one, else the phone's
+        micExternal = MicIn.pick(ctx, true, fm1InputId()) != null
+        micName = if (micExternal) tr("micro branché", "plugged mic") else tr("micro du téléphone", "phone mic")
         micError = if (sources and SRC_MIC != 0 || voice || (armed && micTrigger)) mic.start(ctx, micExternal, fm1InputId()) else ""
         val err = Native.recStart(fds.toIntArray(), srcs.map { engineCode(it) }.toIntArray(), bits, rate, channels, if (armed) 1 else 0, bars)
         if (err.isNotEmpty()) {

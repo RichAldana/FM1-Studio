@@ -1021,6 +1021,22 @@ Journal de test activé (Avancé › Journal de test), puis dans cet ordre, en n
 - Raccourci ⋮ : tuiles mises à jour (Banque, Tempo, Écran de jeu, Atelier).
 - À vérifier : le son et la charge sur un firmware gourmand (Shrub), maintenant que les 3 accélérations sont actives d'office.
 
+## 0.87.1 — effets : stutter, tape stop, Texture, reverbs
+- [ ] `0.87.1` **[téléphone]** Stutter : monter le doigt accélère les répétitions progressivement sur toute la hauteur du pad (plus de ronflement dès le bas), sans passer sous 1/16 de la tranche.
+- [ ] `0.87.1` **[téléphone]** Tape stop : la chute en hauteur se fait sur toute la hauteur du pad (bas : léger ralentissement, haut : arrêt complet, sur les ~7 % du haut).
+- [ ] `0.87.1` **[téléphone]** Texture (granulaire) : audible sur tout le pad, plus présente (moins de son sec), position de lecture plus en arrière. Dire si ça sonne enfin « granulaire ».
+- [ ] `0.87.1` **[téléphone]** Hall et Ressort : audibles dès le bas du pad ; on entend la différence entre eux et Nuage diffus.
+- [ ] `0.87.1` **[téléphone]** Cosmos et Reverb rétro : plus de saturation en haut du pad (niveau plus bas, résonance 0,8 au lieu de 0,95). Vérifier sur un son fort.
+
+## 0.87.0 — réglages avant la version publique
+- [ ] `0.87.0` **[téléphone]** Vider une boucle d'un emplacement : transposition, calage, ADSR, pan, EQ, niveau… tout revient aux valeurs d'un emplacement neuf (l'effet et le mouvement de la boucle restent).
+- [ ] `0.87.0` **[téléphone]** « Cœur 1 sur son fil » n'est plus dans l'Atelier : toujours actif. Vérifier à 120 et 240 MHz sur un firmware gourmand : pas de craquement.
+- [ ] `0.87.0` **[téléphone]** Enregistreur : un seul choix « Enregistrer le micro » (micro branché sinon celui du téléphone), fichier séparé « nom - micro ». Plus de « ma voix dans le mix ».
+- [ ] `0.87.0` **[téléphone]** Toucher la pastille % CPU du bandeau ouvre l'Atelier (vitesse de l'émulateur).
+- [ ] `0.87.0` **[téléphone]** Panneau d'effets : tap sur la pastille BPM = TAP ; maintenir 0,7 s = potard 40-240, glisser puis relâcher garde la valeur ; double tap = BPM de départ. Pas de potard en synchro MIDI.
+- [ ] `0.87.0` **[téléphone]** Menu des raccourcis : une colonne, « Ma session » en premier, « Tout ouvrir » en dernier, défilement si l'écran est petit.
+- [ ] `0.87.0` **[téléphone]** Écouter une prise enregistrée et la comparer au direct : noter si l'écart de tonalité persiste (aucune cause trouvée dans le code : même EQ, même fréquence).
+
 ## 0.86.0 — exporter un son en FLAC, AAC ou Opus
 - [ ] `0.86.0` **[téléphone]** Banque de sons › un son › « Exporter une copie » : FLAC, AAC 256/192/128, Opus 160/128/96, chacun avec sa taille estimée.
 - [ ] `0.86.0` **[téléphone]** Les copies vont dans Musique/FM1 Mix/Export, au même niveau que Drum, Basse… (le dossier est créé au premier export).

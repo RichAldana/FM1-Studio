@@ -332,6 +332,17 @@ class LoopBank(private val ctx: Context) {
         Native.loopClear(i)
         s.uri?.let { u -> runCatching { ctx.contentResolver.releasePersistableUriPermission(Uri.parse(u), Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
         s.uri = null; s.name = ""; s.seconds = 0f; s.wave = FloatArray(0); s.missing = false
+        // 0.87: an emptied slot is a new one: every setting back to what a new slot has
+        s.dir = 0; s.once = false; s.trig = 0; s.quant = 4; s.note = -1; s.after = (i + 3) % 4; s.levelDb = -30; s.stop = 1
+        s.volPct = 100; s.afterMin = 2; s.afterMax = 2
+        s.atkMs = 2; s.decMs = 0; s.susPct = 100; s.relMs = 5
+        s.sync = 0; s.panPct = 0; s.label = ""
+        s.from = 0f; s.to = 0f; s.fileSec = 0f
+        s.semi = 0; s.cents = 0; s.follow = false; s.originBars = 0; s.originBpm = 0f
+        s.eqLo = 0; s.eqMid = 0; s.eqHi = 0
+        Native.loopSet(i, s.dir, s.once, s.trig, s.quant, s.note, s.after, s.levelDb.toFloat(), s.stop, s.volPct / 100f,
+            s.afterMin, s.afterMax, s.atkMs.toFloat(), s.decMs.toFloat(), s.susPct / 100f, s.relMs.toFloat(), s.sync, s.panPct / 100f)
+        Native.setEq(4 + i, 0f, 0f, 0f)
         save(i)
         onChange?.invoke()
     }

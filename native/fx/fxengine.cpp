@@ -135,7 +135,7 @@ class TapeStop : public IEffect {
     double r = 0;             // the read head (frames, may lag the write head)
     double speed = 1;
     float fall = 0.6f;
-    float depth = 0.f;        // the speed it falls to
+    float depth = 1.f;        // how far it falls, 0..1 (the pitch goes down evenly: 4 octaves at 0.93; above, a full stop)
     bool down = false;
     int join = 0;             // frames of the crossfade back to live left
     double sr = 44100;
@@ -163,7 +163,8 @@ public:
                 outL[i] = inL[i];
                 outR[i] = inR[i];
             } else {
-                if (down) speed = std::max((double)depth, speed - fallStep);
+                const double target = depth >= 0.93f ? 0.0 : std::pow(2.0, -(double)depth * 4.3);
+                if (down) speed = std::max(target, speed - fallStep);
                 else speed = std::min(1.0, speed + upStep);
                 // read with linear interpolation
                 double rp = r;
@@ -188,7 +189,7 @@ public:
     }
     void setParam(int i, float v) override {
         if (i == 0) fall = std::min(3.0f, std::max(0.03f, v));
-        if (i == 1) depth = std::min(0.95f, std::max(0.f, v));
+        if (i == 1) depth = std::min(1.0f, std::max(0.f, v));
     }
     void onTouch(bool d) override {
         down = d;
@@ -312,7 +313,11 @@ class Stutter : public IEffect {
     float relGain = 1;
     double lastBeat = -1;
     void newPeriod() {
-        period = std::max<size_t>(256, (size_t)(sliceLen / (1.0 + ramp * std::min(rep, 24))));
+        // each repeat is shorter than the one before by a fixed ratio (0.65 at the top of the pad): the speed-up is
+        // heard over the whole height, and stops at a sixteenth of the slice (a buzz below that is no longer a repeat)
+        const double ratio = 1.0 - 0.35 * std::min(1.0, (double)ramp);
+        const double floorLen = std::min((double)sliceLen, std::max(384.0, (double)sliceLen / 16.0));
+        period = (size_t)std::max(floorLen, (double)sliceLen * std::pow(ratio, std::min(rep, 30)));
         played = std::max<size_t>(64, (size_t)(period * gate));
         pos = 0;
     }
@@ -371,7 +376,7 @@ public:
     void setParam(int i, float v) override {
         if (i == 0) lengthBeats = std::min(1.0f, std::max(1.0f / 16.0f, v));
         if (i == 1) gate = std::min(1.0f, std::max(0.1f, v));
-        if (i == 2) ramp = std::min(4.0f, std::max(0.f, v));
+        if (i == 2) ramp = std::min(1.0f, std::max(0.f, v));
     }
     void onTouch(bool d) override {
         if (d) { armed = true; release = false; relGain = 1; }

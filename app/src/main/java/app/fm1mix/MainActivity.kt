@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.86.0"
+const val APP_VERSION = "0.87.1"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -722,6 +722,10 @@ class MainActivity : ComponentActivity() {
         if (exporting) { notify(tr("Un export est déjà en cours", "An export is already running")); return }
         exporting = true
         notify(tr("Export en ${o.title.substringBefore(" ·")}…", "Exporting as ${o.title.substringBefore(" ·")}…"), long = true)
+        // (a window, not only the status line: the sheet may hide it, and an export takes a few seconds)
+        val wait = AlertDialog.Builder(this).setCancelable(false)
+            .setTitle(tr("Export en cours", "Exporting"))
+            .setMessage(tr("${o.title} · ${items.size} fichier(s)…", "${o.title} · ${items.size} file(s)…")).show()
         Thread {
             val done = ArrayList<android.net.Uri>()
             var last: Pair<String, Long>? = null
@@ -741,6 +745,11 @@ class MainActivity : ComponentActivity() {
                         (if (removed != null) tr(" · WAV supprimé", " · WAV deleted") else "") +
                         (if (err != null) tr(" · une erreur : $err", " · one error: $err") else "") + (extra?.let { " · $it" } ?: "")
                 notify(msg, long = true)
+                runCatching { wait.dismiss() }
+                AlertDialog.Builder(this)
+                    .setTitle(if (done.isEmpty()) tr("Export impossible", "Export failed") else tr("Export terminé", "Export done"))
+                    .setMessage(if (done.isEmpty()) (err ?: "") else msg + "\n\n" + tr("Dossier : Musique/${Recorder.FOLDER}/${AudioExport.EXPORT}", "Folder: Music/${Recorder.FOLDER}/${AudioExport.EXPORT}"))
+                    .setPositiveButton("OK", null).show()
                 after()
             }
         }.start()
@@ -821,7 +830,7 @@ class MainActivity : ComponentActivity() {
         lowLatency = prefs.getBoolean("lowLatency", false)
         offsetMs = prefs.getInt("offsetMs", 0)
         limiter = prefs.getBoolean("limiter", true)
-        recorder.voiceGain = prefs.getFloat("recVoice", 0f)
+        recorder.voiceGain = 0f                  // 0.87: the voice in the mix is gone (the microphone is its own file)
         setMicExternal(prefs.getBoolean("recMicExt", false))
         recorder.fm1InputId = { runCatching { audio.usbInput()?.id }.getOrNull() }
         recorder.sources = if (prefs.contains("recSrc")) prefs.getInt("recSrc", Recorder.SRC_MIX)
@@ -1092,6 +1101,9 @@ class MainActivity : ComponentActivity() {
             textSize = 13f * k; setTextColor(0xFFFF8F8F.toInt()); gravity = Gravity.CENTER; maxLines = 1
             background = pill(0, 0xFF4A4B50.toInt(), sz(14))
             text = "–"
+            // 0.87: a tap: the speed and measures page (Atelier)
+            contentDescription = tr("Charge du processeur : touche pour régler la vitesse", "CPU load: tap to set the speed")
+            setOnClickListener { openSettings(); sheet?.push(tr("Atelier", "Workshop")) { workshopPage() } }
         }
         bar.addView(cpu, lp(46, 34))
         bar.addView(TextView(this).apply {
@@ -1514,7 +1526,7 @@ class MainActivity : ComponentActivity() {
         Native.setHint(prefs.getBoolean("adpf", false))
         // 0.83: the three safe speed-ups are always on (same sound); "core 1 on its own thread" stays a test (Atelier)
         Native.setCore1Busy(true)
-        Native.setCore1Thread(prefs.getBoolean("core1Thread", false))
+        Native.setCore1Thread(true)             // 0.87: always on (no more option)
         Native.setKeepFlags(true)
         Native.setInlinePair(true)
         if (::keysPanel.isInitialized) showOctave()
@@ -3556,9 +3568,9 @@ class MainActivity : ComponentActivity() {
     private fun clockName() = if (mhz == MHZ_AUTO) "Auto · ${clockFor(firmware)} MHz" else "$mhz MHz"
 
     /**
-     * 0.82: the settings icon opens a small tab under it (a third of the screen at most), not a page: one tile per
-     * category, straight to its page (the whole settings menu behind it, the back arrow goes there); "Tout ouvrir"
-     * is the whole menu. A tap outside closes it.
+     * 0.82: the settings icon opens a small tab under it, not a page: one line per category, straight to its page (the
+     * whole settings menu behind it, the back arrow goes there); "Tout ouvrir" is the whole menu. A tap outside closes it.
+     * 0.87: one column, "Ma session" first.
      */
     private fun settingsShortcuts(anchor: View) {
         val pad = dp(10)
@@ -3571,6 +3583,7 @@ class MainActivity : ComponentActivity() {
         fun go(f: () -> Unit) { pop?.dismiss(); f() }
         fun page(t: String, build: Sheet.Page.() -> Unit) = go { openSettings(); sheet?.push(t, build) }
         val items: List<Pair<String, () -> Unit>> = listOf(
+            tr("Ma session", "My session") to { page(tr("Ma session", "My session")) { migrateSessionProfiles(); interfacePage() } },
             tr("Firmware", "Firmware") to { page(tr("Firmware", "Firmware")) { firmwareRootPage(sheet!!) } },
             tr("Flasher", "Flash") to { go { openSettings(); sheet?.let { fwm.open(it) } } },
             tr("Projets, sons", "Projects, sounds") to { page(tr("Projets et sons", "Projects and sounds")) { projectsSoundsPage(sheet!!) } },
@@ -3580,32 +3593,33 @@ class MainActivity : ComponentActivity() {
             "MIDI" to { page(tr("Contrôleurs MIDI", "MIDI controllers")) { midiPage() } },
             tr("Tempo", "Tempo") to { page(tr("Tempo et sources", "Tempo and sources")) { tempoSourcesPage() } },
             tr("Écran de jeu", "Screen") to { page(tr("Écran de jeu", "Playing screen")) { screenPage() } },
-            tr("Ma session", "My session") to { page(tr("Ma session", "My session")) { migrateSessionProfiles(); interfacePage() } },
             tr("Astuces", "Tips") to { page(tr("Astuces", "Tips")) { tipsPage() } },
             tr("Atelier", "Workshop") to { page(tr("Atelier", "Workshop")) { workshopPage() } },
             tr("À propos", "About") to { page(tr("À propos", "About")) { aboutPage() } },
             tr("Tout ouvrir", "Everything") to { go { openSettings() } },
         )
-        var line: LinearLayout? = null
         for ((k, it) in items.withIndex()) {
-            if (k % 3 == 0) { line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; box.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)).apply { if (k > 0) topMargin = dp(6) }) }
             val last = k == items.size - 1
-            line!!.addView(TextView(this).apply {
-                text = it.first; textSize = 13f; gravity = Gravity.CENTER; maxLines = 1
+            box.addView(TextView(this).apply {
+                text = it.first; textSize = 15f; gravity = Gravity.CENTER_VERTICAL; maxLines = 1
+                setPadding(dp(14), 0, dp(14), 0)
                 setTextColor(if (last) 0xFF14161A.toInt() else 0xFFE9E6DF.toInt())
-                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); if (last) setColor(AMBER) else { setColor(0xFF2A2B2F.toInt()) } }
+                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(if (last) AMBER else 0xFF2A2B2F.toInt()) }
                 setOnClickListener { _ -> it.second() }
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { if (k % 3 > 0) leftMargin = dp(6) })
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)).apply { if (k > 0) topMargin = dp(5) })
         }
-        // (the last line filled out, so its tiles keep their width)
-        while ((line?.childCount ?: 3) < 3) line!!.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(6) })
-        val w = minOf(resources.displayMetrics.widthPixels - dp(16), dp(420))
-        pop = android.widget.PopupWindow(box, w, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+        // (a column: as tall as the screen allows, then it scrolls)
+        val w = minOf(resources.displayMetrics.widthPixels - dp(16), dp(210))
+        val maxH = resources.displayMetrics.heightPixels - dp(120)
+        val scroller = android.widget.ScrollView(this).apply { addView(box); isVerticalScrollBarEnabled = false }
+        pop = android.widget.PopupWindow(scroller, w, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
             isOutsideTouchable = true
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             elevation = dp(12).toFloat()
             showAsDropDown(anchor, -w + anchor.width, dp(4))
         }
+        box.post { if (scroller.height > maxH) pop?.update(w, maxH) }
     }
 
     private fun openSettings(midiOnly: Boolean = false) {
@@ -3727,11 +3741,6 @@ class MainActivity : ComponentActivity() {
         group(tr("L'émulateur", "The emulator"))
         nav(tr("Vitesse de l'émulateur", "Emulator speed"), clockName(), tr("Le MHz du firmware émulé ; « Auto » apprend celui du téléphone", "The emulated firmware's MHz; \"Auto\" learns the phone's"), tag = TAG_RESTART) {
             sh?.push(tr("Vitesse de l'émulateur", "Emulator speed")) { clockPage() } }
-        toggle(tr("Cœur 1 sur son propre fil", "Core 1 on its own thread"),
-            tr("Essai : à 120 et 240 MHz, avec les accélérations toujours actives, il peut faire craquer le son", "A trial: at 120 and 240 MHz, with the speed-ups always on, it may make the sound crackle"),
-            prefs.getBoolean("core1Thread", false), tag = tr("bêta", "beta")) {
-            prefs.edit().putBoolean("core1Thread", it).apply(); Native.setCore1Thread(it); sheet?.refresh()
-        }
         group(tr("Mesures", "Measures"))
         nav(tr("Mesurer le coût des fonctions", "Measure what each function costs"), null,
             tr("Processeur et latence de chaque partie du son ; journal de test ; banc des effets", "CPU and latency of each part of the sound; test log; effects' bench")) {
@@ -4019,31 +4028,18 @@ class MainActivity : ComponentActivity() {
             }
         note(tr("Un fichier par source cochée, alignés au même instant : « nom - mix », « nom - émulé », « nom - FM-1 », « nom - boucles ». Le mix seul garde le nom tel quel.",
             "One file per source ticked, aligned to the same instant: \"name - mix\", \"name - emulated\", \"name - FM-1\", \"name - loops\". The mix alone keeps the name as it is."))
-        // the microphone: the phone's own, or a plugged one (one at a time; the FM-1's USB input is its own source above)
-        group(tr("Micro (enregistré seul : ni dans le mix ni dans le mixeur, pas de larsen)", "Microphone (recorded alone: not in the mix nor in the mixer, no feedback)"))
-        val micOn = recorder.sources and Recorder.SRC_MIC != 0
-        for ((ext, title, sub) in listOf(
-            Triple(false, tr("Le micro du téléphone", "The phone's microphone"), tr("Celui intégré au téléphone, même si un casque est branché", "The one built into the phone, even with a headset plugged in")),
-            Triple(true, tr("Un micro branché", "A plugged microphone"), tr("Casque avec micro, micro USB ou Bluetooth ; jamais l'entrée USB du FM-1", "Headset with a mic, USB or Bluetooth microphone; never the FM-1's USB input"))))
-            toggle(title, sub, micOn && recorder.micExternal == ext, tag = TAG_REC) {
-                if (it) { needMic(); setMicExternal(ext) }
-                val now = if (it) recorder.sources or Recorder.SRC_MIC else recorder.sources and Recorder.SRC_MIC.inv()
-                if (now == 0) notify(tr("Au moins une source", "At least one source"))
-                else { recorder.sources = now; prefs.edit().putInt("recSrc", now).apply(); refreshRecChips() }
-                sheet?.refresh()
-            }
-        // 0.68.6: the voice in the mix's file (heard nowhere else: no feedback)
-        group(tr("Ma voix dans le mix enregistré", "My voice in the recorded mix"))
-        for ((g, title, sub) in listOf(
-            Triple(0f, tr("Sans ma voix", "Without my voice"), tr("Le mix ne garde que ce que joue le téléphone", "The mix keeps only what the phone plays")),
-            Triple(1.5f, tr("Voix normale", "Normal voice"), tr("Ta voix et les sons autour, mêlés au mix enregistré", "Your voice and the sounds around, mixed into the recorded mix")),
-            Triple(3f, tr("Voix forte", "Loud voice"), tr("Pour un micro faible ou une voix douce (le limiteur protège contre la saturation)", "For a weak microphone or a soft voice (the limiter guards against clipping)"))))
-            choice(title, sub, recorder.voiceGain == g, tag = TAG_REC) {
-                if (g > 0f) needMic()
-                recorder.voiceGain = g; prefs.edit().putFloat("recVoice", g).apply(); sheet?.refresh()
-            }
-        note(tr("Tu t'entends seulement dans le fichier, jamais dans le casque ni les haut-parleurs. Avec un casque ou un micro branché, choisis-le plus haut (« Un micro branché »). Garde le limiteur de l'enregistreur actif pour éviter la saturation.",
-            "You hear yourself only in the file, never in the headphones or speakers. With a headset or plugged mic, pick it above (\"A plugged microphone\"). Keep the recorder's limiter on to avoid clipping."))
+        // 0.87: one choice for the microphone (a plugged one is taken when there is one, else the phone's); no voice level to set
+        group(tr("Micro", "Microphone"))
+        toggle(tr("Enregistrer le micro", "Record the microphone"),
+            tr("Un fichier à part (« nom - micro… »), enregistré seul (ni dans le mix ni dans le mixeur : pas de larsen). Un micro branché (casque, USB, Bluetooth) est pris s'il y en a un, sinon celui du téléphone.",
+                "A separate file (\"name - mic…\"), recorded alone (not in the mix nor the mixer: no feedback). A plugged microphone (headset, USB, Bluetooth) is used when there is one, else the phone's."),
+            recorder.sources and Recorder.SRC_MIC != 0, tag = TAG_REC) {
+            if (it) needMic()
+            val now = if (it) recorder.sources or Recorder.SRC_MIC else recorder.sources and Recorder.SRC_MIC.inv()
+            if (now == 0) notify(tr("Au moins une source", "At least one source"))
+            else { recorder.sources = now; prefs.edit().putInt("recSrc", now).apply(); refreshRecChips() }
+            sheet?.refresh()
+        }
         note(tr("Le micro n'est ouvert que pendant un enregistrement qui le prend. Selon les téléphones, il ne peut pas tourner en même temps que l'entrée USB du FM-1.",
             "The microphone is opened only during a recording that takes it. On some phones it cannot run at the same time as the FM-1's USB input."))
     }
@@ -5080,7 +5076,7 @@ class MainActivity : ComponentActivity() {
         val c = ArrayList<String>()
         c.add(firmwareLabel(firmware) + " · " + clockName())
         c.add(tr("cœur 1 accéléré : toujours", "core 1 boost: always"))
-        c.add(tr("cœur 1 sur son fil (bêta) : ", "core 1 on its thread (beta): ") + if (prefs.getBoolean("core1Thread", false)) tr("oui", "yes") else tr("non", "no"))
+        c.add(tr("cœur 1 sur son fil : toujours", "core 1 on its thread: always"))
         c.add(tr("calcul 64 bits accéléré : toujours", "faster 64-bit maths: always"))
         c.add(tr("filtres 64 bits compilés : toujours", "compiled 64-bit filters: always"))
         val fx = (0 until FxState.TRACKS).filter { FxState.selected[it] >= 0 }.map { t ->
