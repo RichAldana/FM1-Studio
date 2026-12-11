@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.88.1"
+const val APP_VERSION = "0.88.2"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -823,8 +823,9 @@ class MainActivity : ComponentActivity() {
             runCatching { Project.migrate(this) }
             prefs.edit().putBoolean("projMoved", true).apply()
         }
-        Updates.schedule(this, Updates.enabled(this))
-        ui.postDelayed({ checkUpdate(false) }, 6000)
+        // (0.88.2: never a reason for the app not to open: whatever goes wrong here is only noted)
+        runCatching { Updates.schedule(this, Updates.enabled(this)) }.onFailure { TestLog.add("Mises à jour : ${it}") }
+        ui.postDelayed({ runCatching { checkUpdate(false) }.onFailure { e -> TestLog.add("Mises à jour : $e") } }, 6000)
         firmware = prefs.getString("firmware", DEFAULT_FW) ?: DEFAULT_FW
         if (firmware.startsWith("asset:")) firmware = "cat:chordism"      // (0.9 and before: Chordism built in)
         loadFirmwarePrefs()
@@ -3183,7 +3184,7 @@ class MainActivity : ComponentActivity() {
         if (Updates.repo().isEmpty()) return
         if (!manual && (!Updates.enabled(this) || System.currentTimeMillis() - prefs.getLong("updLast", 0L) < 6 * 3600_000L)) return
         Thread {
-            val info = Updates.fetch()
+            val info = runCatching { Updates.fetch() }.getOrNull()
             ui.post {
                 if (isFinishing) return@post
                 if (info != null) prefs.edit().putLong("updLast", System.currentTimeMillis()).apply()
