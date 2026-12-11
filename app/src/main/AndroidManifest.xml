@@ -4,6 +4,9 @@
     <!-- the firmware lists and the firmwares themselves, downloaded when one is chosen -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 0.88.1: the notification of a new version, and its check kept after a restart of the phone -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 0.56: to see the recordings of an earlier installation again, and to delete them -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
@@ -37,6 +40,7 @@
             android:exported="false"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize" />
+        <service android:name=".UpdateJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <!-- "Envoyer…": a project handed to mail or a messaging app, read-only, for that one send -->
         <provider
             android:name="androidx.core.content.FileProvider"

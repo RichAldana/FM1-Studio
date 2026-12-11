@@ -41,9 +41,6 @@ fun main() {
     check((0..6).map { nm(it, -1) } == listOf("C", "Eb", "Ab", "E", "A", "Fm", "Bb"), "mediants ${(0..6).map { nm(it, -1) }}")
     check(Chords.roman(8, 2) == "III+" && Chords.roman(12, 1) == "bIII", "roman")
     st.scale = 0
-    // lead mode: one note
-    st.scale = 0; st.key = 0; st.mode = 2
-    check(Chords.build(st, 0, -1).notes.toList() == listOf(48) && Chords.build(st, 0, Chords.N).notes.toList() == listOf(60) && Chords.build(st, 0, Chords.E).notes.toList() == listOf(49), "lead")
     // directions
     check(Chords.direction(10f, 0f, 3f) == Chords.E && Chords.direction(0f, -10f, 3f) == Chords.N && Chords.direction(-7f, -7f, 3f) == Chords.NW
         && Chords.direction(0f, 10f, 3f) == Chords.S && Chords.direction(7f, 7f, 3f) == Chords.SE && Chords.direction(1f, 1f, 3f) == -1, "direction")

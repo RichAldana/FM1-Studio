@@ -14,11 +14,11 @@ class ChordState {
     var key = 0            // tonic, 0 = C .. 11 = B
     var scale = 0          // index in [Chords.SCALES]
     var oct = 0            // -2..2
-    var mode = 0           // 0 full, 1 strum, 2 lead
+    var mode = 0           // 0 full, 1 strum down (low to high), 2 strum up (high to low), 3 flowing (from one chord to the next, note by note)
     var prog = -1          // index in [Chords.PROGS], -1 = free
     var step = 0           // where the progression guide is
     var joySet = 0         // index in [Chords.SETS]
-    var strumMs = 80       // 40, 80 or 200 ms between two notes of a strum
+    var strumMs = 80       // 40, 80 or 200 ms between two notes of a strum, or of a change in the flowing mode
     var channel = 0        // MIDI channel 0..15 (the firmware's)
     var vel = 100
     var out = 0            // where the notes go: 0 the emulated firmware, 1 the plugged FM-1 (its sequencer sends them back), 2 both
@@ -191,19 +191,12 @@ object Chords {
 
     /**
      * The chord of button [degree] (0..6). [dir] is the direction held (0..7, see [NW]), or -1 for none.
-     * In lead mode ([ChordState.mode] 2) one note comes out: the root, moved by the joystick (up/down: an octave,
-     * left/right: a semitone).
+     * The mode (strum, flowing) changes how the notes come out, not which: that is the panel's ([ChordsView]).
      */
     fun build(st: ChordState, degree: Int, dir: Int): Built {
         val sc = SCALES[st.scale].steps
         val q = quality(st.scale, degree)
         val rootPc = st.key + sc[degree]
-        if (st.mode == 2) {
-            var n = BASE_NOTE + ((rootPc % 12) + 12) % 12 + 12 * st.oct
-            when (dir) { N -> n += 12; S -> n -= 12; E -> n += 1; W -> n -= 1 }
-            n = n.coerceIn(0, 127)
-            return Built(intArrayOf(n), noteName(n))
-        }
         val mod = if (dir in 0..7) modifier(st.joySet, dir, q) else Mod(0, BASE_SUFFIX[q], BASE[q])
         val rpc = (((rootPc + mod.shift) % 12) + 12) % 12
         val root = BASE_NOTE + rpc + 12 * st.oct

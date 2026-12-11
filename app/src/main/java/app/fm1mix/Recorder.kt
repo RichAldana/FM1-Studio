@@ -171,21 +171,29 @@ class Recorder(private val ctx: Context) {
      * Give the files their name ([name] for the mix; "[name] - émulé", "[name] - FM-1" for two tracks) and show them, in
      * [family]'s folder of the sound bank (null: loose in Music/FM1 Mix, as before 0.71).
      */
-    fun keep(name: String, family: SoundBank.Family? = null): String {
+    fun keep(name: String, family: SoundBank.Family? = null, only: Set<Int>? = null): String {
         val base = clean(name)
-        for (p in parts) {
+        // 0.87.2: [only]: the tracks to keep (their numbers in [trackLabels]); the others are deleted. One track kept
+        // takes the name as typed, with no " - micro" after it; several need it to tell them apart.
+        val all = parts
+        val kept = all.withIndex().filter { only == null || it.index in only }.map { it.value }
+        all.withIndex().filter { only != null && it.index !in only }.forEach { runCatching { cr.delete(it.value.uri, null, null) } }
+        for (p in kept) {
             val v = ContentValues().apply {
-                put(MediaStore.Audio.Media.DISPLAY_NAME, "$base${p.suffix}.wav")
+                put(MediaStore.Audio.Media.DISPLAY_NAME, "$base${if (kept.size > 1) p.suffix else ""}.wav")
                 if (family != null) put(MediaStore.Audio.Media.RELATIVE_PATH, SoundBank.relPath(family))
                 put(MediaStore.Audio.Media.IS_PENDING, 0)
             }
             runCatching { cr.update(p.uri, v, null, null) }
         }
-        lastKept = parts.map { it.uri }
-        val n = parts.size
+        lastKept = kept.map { it.uri }
+        val n = kept.size
         parts = emptyList()
-        return "Musique/$FOLDER/" + (family?.let { it.folder + "/" } ?: "") + base + if (n > 1) tr(" ($n pistes)", " ($n tracks)") else if (sources == SRC_MIX) ".wav" else tr(" (${sourceName(listOf(sources)[0])})", " (${sourceName(listOf(sources)[0])})")
+        return "Musique/$FOLDER/" + (family?.let { it.folder + "/" } ?: "") + base + if (n > 1) tr(" ($n pistes)", " ($n tracks)") else ".wav"
     }
+
+    /** 0.87.2: the tracks of the take waiting to be kept ("Mix", "émulé", "FM-1", "micro"…), to tick which ones to keep */
+    val trackLabels: List<String> get() = parts.map { it.suffix.removePrefix(" - ").ifEmpty { "Mix" } }
 
     fun discard() {
         parts.forEach { runCatching { cr.delete(it.uri, null, null) } }

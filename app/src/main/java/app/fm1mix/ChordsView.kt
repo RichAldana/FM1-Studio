@@ -22,8 +22,8 @@ import android.view.View
 /**
  * The seven buttons are the seven chords of a scale (the engine is [Chords]); hold one with a finger and push the stick
  * with another to change the chord. A finger may slide from one button to the next. Chips above: key and octave (tap a
- * side: one step; hold 0.7 s: the menu), scale (the seven chords: modes, harmonic minor, chord sets), mode (full, strum, lead;
- * hold 0.7 s in strum: its speed), output (emulated, FM-1 or both; hold 0.7 s: the MIDI channel), hold (the chord keeps sounding until the next). The notes go to the firmware as
+ * side: one step; hold 0.7 s: the menu), scale (the seven chords: modes, harmonic minor, chord sets), mode (full, strum down, strum up, flowing;
+ * hold 0.7 s in any but full: its speed), output (emulated, FM-1 or both; hold 0.7 s: the MIDI channel), hold (the chord keeps sounding until the next). The notes go to the firmware as
  * MIDI notes ([send]). 0.82: plain square keys (the 808 look is the pads'), the chord's name small at the bottom, the
  * key played lit around its edge; the direction held named above the stick; colours from a palette ([PALETTES]).
  */
@@ -82,6 +82,9 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         var name = ""
         var alive = true
     }
+    private val FLOW get() = st.mode == 3
+    /** how long a chord of the flowing mode goes on after the finger left, for the next one to flow from it */
+    private val FLOW_TAIL = 1000L
     private class JoyTouch
     private class ChipTouch(val i: Int, val x: Float, val longRun: Runnable?)
 
@@ -143,16 +146,43 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         val b = Chords.build(st, h.degree, h.dir)
         h.name = b.name
         handler.removeCallbacksAndMessages(h)
+        if (FLOW) { flow(h, b.notes); return }
         val now = b.notes.toSet()
         for (n in h.notes) if (n !in now) noteOff(n)
         val keep = h.notes.filter { it in now }.toMutableList()
-        val gapMs = if (first && st.mode == 1 && b.notes.size > 1) st.strumMs else 0
-        for ((i, n) in b.notes.withIndex()) {
+        val strum = first && (st.mode == 1 || st.mode == 2) && b.notes.size > 1
+        val gapMs = if (strum) st.strumMs else 0
+        val order = if (st.mode == 2) b.notes.sortedDescending() else b.notes.sorted()      // down: low to high; up: high to low
+        for ((i, n) in order.withIndex()) {
             if (n in keep) continue
             if (gapMs == 0 || i == 0) { noteOn(n); keep.add(n) }
             else handler.postAtTime({ if (h.alive) { noteOn(n); h.notes = h.notes + n } }, h, SystemClock.uptimeMillis() + i.toLong() * gapMs)
         }
         h.notes = keep.toIntArray()
+    }
+
+    /**
+     * 0.87.2, the flowing mode: the chord does not cut, it melts into the next. The notes both chords share keep
+     * sounding; each new note comes in, one after the other ([ChordState.strumMs] apart), and the old note nearest to
+     * it goes out a little later, so two notes overlap and every voice moves by the shortest way.
+     */
+    private fun flow(h: Held, target: IntArray) {
+        val now = target.toSet()
+        val old = h.notes.toList()
+        val gone = old.filter { it !in now }.sorted().toMutableList()
+        val add = target.filter { it !in old }.sorted()
+        val step = st.strumMs.toLong()
+        val over = step * 2 + 120L
+        val t0 = SystemClock.uptimeMillis()
+        for ((i, n) in add.withIndex()) {
+            val partner = gone.minByOrNull { Math.abs(it - n) }?.also { gone.remove(it) }
+            val at = if (old.isEmpty()) t0 else t0 + i * step           // nothing sounded before: the chord comes in at once
+            if (at <= t0) { noteOn(n); h.notes = h.notes + n }
+            else handler.postAtTime({ if (h.alive) { noteOn(n); h.notes = h.notes + n } }, h, at)
+            if (partner != null) handler.postAtTime({ if (h.alive) { noteOff(partner); h.notes = h.notes.filter { it != partner }.toIntArray() } }, h, at + over)
+        }
+        // more notes before than after: the extra ones fade out after the others
+        for (n in gone) handler.postAtTime({ if (h.alive) { noteOff(n); h.notes = h.notes.filter { it != n }.toIntArray() } }, h, t0 + add.size * step + over)
     }
 
     private fun stop(h: Held) {
@@ -164,11 +194,20 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
     }
 
     /** a finger leaves its button: the chord stops, or, with HOLD, stays until the next */
-    private fun leave(h: Held) { if (st.hold) { latched?.let { if (it !== h) stop(it) }; latched = h } else stop(h) }
+    private fun leave(h: Held) {
+        if (st.hold) { latched?.let { if (it !== h) stop(it) }; latched = h }
+        else if (FLOW && h.notes.isNotEmpty()) {          // flowing: the chord goes on a moment, for the next one to flow from it
+            latched?.let { if (it !== h) stop(it) }; latched = h
+            handler.postAtTime({ if (latched === h) stop(h) }, h, SystemClock.uptimeMillis() + FLOW_TAIL)
+        } else stop(h)
+    }
 
     private fun start(id: Int, deg: Int) {
-        latched?.let { stop(it) }
+        val prev = latched
         val h = Held(deg)
+        if (FLOW && prev != null && prev.alive) {           // flowing: the new chord takes over the notes still sounding
+            handler.removeCallbacksAndMessages(prev); prev.alive = false; h.notes = prev.notes; prev.notes = IntArray(0); latched = null
+        } else prev?.let { stop(it) }
         touches[id] = h
         h.dir = joyDir
         if (deg == Chords.expected(st)) { st.step++; onChange() }
@@ -199,7 +238,7 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         if (dir < 0) "" else Chords.DIR_NAMES[st.joySet][dir].let { if (Lang.fr) it.first else it.second }
 
     private val ARROW = arrayOf("↖", "↑", "↗", "←", "→", "↙", "↓", "↘")
-    private val MODES get() = if (Lang.fr) arrayOf("PLEIN", "STRUM", "LEAD") else arrayOf("FULL", "STRUM", "LEAD")
+    private val MODES get() = if (Lang.fr) arrayOf("PLEIN", "STRUM ↓", "STRUM ↑", "FLUIDE") else arrayOf("FULL", "STRUM ↓", "STRUM ↑", "FLOW")
 
     private fun heldOf(deg: Int): Held? = (touches.values.firstOrNull { it is Held && it.degree == deg } as Held?) ?: latched?.takeIf { it.degree == deg }
 
@@ -370,7 +409,7 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         val long: (() -> Unit)? = when (i) {
             0 -> { { onPickKey() } }
             2 -> { { onPickOct() } }
-            3 -> if (st.mode == 1) { { onPickStrum() } } else null
+            3 -> if (st.mode != 0) { { onPickStrum() } } else null
             5 -> { { onPickChan() } }
             else -> null
         }
@@ -386,7 +425,7 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
             0 -> { st.key = Math.floorMod(st.key + (if (left) -1 else 1), 12); onChange() }
             1 -> onPickScale()
             2 -> { val was = st.oct; st.oct = (st.oct + (if (left) -1 else 1)).coerceIn(-2, 2); onChange(); if (st.oct != was) onOctMoved(st.oct - was) }
-            3 -> { st.mode = (st.mode + 1) % 3; onChange() }
+            3 -> { st.mode = (st.mode + 1) % 4; onChange() }
             4 -> {
                 st.hold = !st.hold
                 if (!st.hold) { latched?.let { stop(it) }; if (joystickHeld) { joystickHeld = false; joyDx = 0f; joyDy = 0f; setJoy(-1) } }

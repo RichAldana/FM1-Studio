@@ -12,6 +12,7 @@ import org.json.JSONObject
 object Edition {
     const val SCENES = false
     const val NAME = ""
+    const val UPDATE_REPO = "RichAldana/FM1-Studio"
 
     fun openScenes(a: Activity, bpm: Float) {}
 

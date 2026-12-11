@@ -22,7 +22,7 @@ object SoundBank {
     /** the families, in the order they are shown; [folder] is the name of its folder (never changed once files are in it) */
     enum class Family(val folder: String, val fr: String, val en: String, val color: Int) {
         DRUM("Drum", "Drum", "Drum", 0xFFF2A93B.toInt()), BASS("Basse", "Basse", "Bass", 0xFF3FB8A5.toInt()),
-        LEAD("Lead", "Lead", "Lead", 0xFFE8D35A.toInt()), VOICE("Voix", "Voix", "Voice", 0xFFE5617D.toInt()),
+        LEAD("Lead", "Lead", "Lead", 0xFFE8D35A.toInt()), ARP("Arpeggio", "Arpeggio", "Arpeggio", 0xFFE08FD0.toInt()), VOICE("Voix", "Voix", "Voice", 0xFFE5617D.toInt()),
         PAD("Pad", "Pad", "Pad", 0xFF5B8DEF.toInt()), DRONE("Drone", "Drone", "Drone", 0xFF8C9BD9.toInt()),
         FX("FX", "FX", "FX", 0xFFB48CF2.toInt()), SKETCH("Brouillon", "Brouillon", "Sketch", 0xFFA7ADB6.toInt()),
         JAM("Jam", "Jam", "Jam", 0xFFF08A5D.toInt()), SONG("Song", "Song", "Song", 0xFF6CC48A.toInt()),

@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.87.2"
+const val APP_VERSION = "0.88.1"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -330,6 +330,7 @@ class MainActivity : ComponentActivity() {
         else notify(tr("Sans l'autorisation Bluetooth, le contrôleur ne peut pas être cherché.", "Without the Bluetooth permission the controller cannot be looked for."), long = true)
         sheet?.refresh()
     }
+    private val askNotif = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (running) { audio.stop(); audioMsg = audio.start(ok) }
     }
@@ -822,6 +823,8 @@ class MainActivity : ComponentActivity() {
             runCatching { Project.migrate(this) }
             prefs.edit().putBoolean("projMoved", true).apply()
         }
+        Updates.schedule(this, Updates.enabled(this))
+        ui.postDelayed({ checkUpdate(false) }, 6000)
         firmware = prefs.getString("firmware", DEFAULT_FW) ?: DEFAULT_FW
         if (firmware.startsWith("asset:")) firmware = "cat:chordism"      // (0.9 and before: Chordism built in)
         loadFirmwarePrefs()
@@ -3107,6 +3110,14 @@ class MainActivity : ComponentActivity() {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { delBox.visibility = if (pos > 0) View.VISIBLE else View.GONE }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
+        // 0.87.2: several tracks: tick the ones to keep (all by default); one kept = the name as typed
+        val labels = recorder.trackLabels
+        val trackBoxes = labels.map { l -> CheckBox(this).apply { text = l; isChecked = true } }
+        if (labels.size > 1) {
+            box.addView(TextView(this).apply { text = tr("Pistes à garder", "Tracks to keep"); setPadding(0, dp(12), 0, 0) })
+            trackBoxes.forEach { box.addView(it) }
+        }
+        fun keepSet(): Set<Int>? = if (labels.size > 1) trackBoxes.withIndex().filter { it.value.isChecked }.map { it.index }.toSet() else null
         box.addView(TextView(this).apply { text = tr("Exporter aussi (dossier Export)", "Also export (Export folder)"); setPadding(0, dp(12), 0, 0) })
         box.addView(exBox)
         box.addView(delBox)
@@ -3120,20 +3131,35 @@ class MainActivity : ComponentActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle(if (err.isEmpty()) tr("Nom de l'enregistrement", "Recording name") else tr("Enregistrement interrompu ($err)", "Recording interrupted ($err)"))
-            .setMessage(Recorder.listOf(recorder.sources).let { l -> if (l.size > 1) tr("${l.size} fichiers : ", "${l.size} files: ") + l.joinToString(", ") { "« nom - ${Recorder.sourceName(it)} »" } else null })
+            .setMessage(Recorder.listOf(recorder.sources).let { l -> if (l.size > 1) tr("${l.size} pistes : ", "${l.size} tracks: ") + l.joinToString(", ") { "« nom - ${Recorder.sourceName(it)} »" } + tr(". Une seule gardée : le nom tel que tu l'écris.", ". Only one kept: the name as you type it.") else null })
             .setView(box)
             .setPositiveButton(tr("Enregistrer", "Record")) { _, _ ->
-                notify(tr("Enregistré : ", "Saved: ") + keepTake(field.text.toString(), fam()), long = true)
+                notify(tr("Enregistré : ", "Saved: ") + keepTake(field.text.toString(), fam(), keepSet()), long = true)
                 recView.hasTake = true
                 exportKept()
             }
             .setNeutralButton(tr("Enregistrer et découper", "Save and slice")) { _, _ ->
-                keepTake(field.text.toString(), fam())
+                keepTake(field.text.toString(), fam(), keepSet())
                 recView.hasTake = true
                 exportKept()
                 openSlicer(recorder.lastKept.firstOrNull())
             }
-            .setNegativeButton(tr("Supprimer", "Remove")) { _, _ -> recorder.discard() }
+            .setNegativeButton(tr("Supprimer", "Remove")) { _, _ ->
+                if (labels.size <= 1) recorder.discard()
+                else {   // several tracks: which ones really go (none ticked by default); the name and family typed are kept for those left
+                    val name = field.text.toString(); val f = fam()
+                    val boxes = labels.map { l -> CheckBox(this).apply { text = l; isChecked = false } }
+                    val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); boxes.forEach { addView(it) } }
+                    AlertDialog.Builder(this).setTitle(tr("Quelles pistes garder ?", "Which tracks to keep?")).setView(col)
+                        .setPositiveButton(tr("Garder la sélection", "Keep the selection")) { _, _ ->
+                            val keep = boxes.withIndex().filter { it.value.isChecked }.map { it.index }.toSet()
+                            if (keep.isEmpty()) recorder.discard()
+                            else { notify(tr("Enregistré : ", "Saved: ") + keepTake(name, f, keep), long = true); recView.hasTake = true }
+                        }
+                        .setNegativeButton(tr("Tout supprimer", "Delete all")) { _, _ -> recorder.discard() }
+                        .setCancelable(false).show()
+                }
+            }
             .setOnCancelListener { keepTake(recorder.defaultName, fam()); recView.hasTake = true }
             .show()
         field.requestFocus()
@@ -3144,12 +3170,40 @@ class MainActivity : ComponentActivity() {
         SoundBank.byFolder(prefs.getString("bankFamName", null)) ?: SoundBank.Family.OTHER
 
     /** keep the take in [fam]'s folder of the sound bank, with its tempo and bars noted */
-    private fun keepTake(name: String, fam: SoundBank.Family): String {
+    private fun keepTake(name: String, fam: SoundBank.Family, only: Set<Int>? = null): String {
         val bars = recorder.bars
-        val where = recorder.keep(name, fam)
+        val where = recorder.keep(name, fam, only)
         prefs.edit().putString("bankFamName", fam.folder).apply()
         for (u in recorder.lastKept) SoundBank.where(this, u)?.let { SoundBank.remember(this, it.second, it.first, loopBank.tempo, bars) }
         return where
+    }
+
+    /** 0.88.1: is there a newer version on the releases' page; [manual]: said even when there is none, and even for a skipped one */
+    private fun checkUpdate(manual: Boolean) {
+        if (Updates.repo().isEmpty()) return
+        if (!manual && (!Updates.enabled(this) || System.currentTimeMillis() - prefs.getLong("updLast", 0L) < 6 * 3600_000L)) return
+        Thread {
+            val info = Updates.fetch()
+            ui.post {
+                if (isFinishing) return@post
+                if (info != null) prefs.edit().putLong("updLast", System.currentTimeMillis()).apply()
+                when {
+                    info == null -> if (manual) notify(tr("Impossible de lire la page des versions (réseau ?)", "Could not read the releases page (network?)"), true)
+                    Updates.newer(info.version, APP_VERSION) -> if (manual || prefs.getString("updSkip", null) != info.version) showUpdate(info)
+                    manual -> notify(tr("À jour : v$APP_VERSION", "Up to date: v$APP_VERSION"), true)
+                }
+            }
+        }.start()
+    }
+
+    private fun showUpdate(i: Updates.Info) {
+        AlertDialog.Builder(this)
+            .setTitle(tr("Nouvelle version ${i.version}", "New version ${i.version}"))
+            .setMessage(tr("Tu as la ${APP_VERSION}.\n\n", "You have ${APP_VERSION}.\n\n") + i.notes.replace("\r", "").let { if (it.length > 700) it.take(700) + "…" else it })
+            .setPositiveButton(tr("Télécharger", "Download")) { _, _ -> open(Updates.apkUrl()) }
+            .setNeutralButton(tr("Plus tard", "Later"), null)
+            .setNegativeButton(tr("Ignorer cette version", "Skip this version")) { _, _ -> prefs.edit().putString("updSkip", i.version).apply() }
+            .show()
     }
 
     /** The slicer, on [uri] (a recording) or with its list of recordings. */
@@ -4423,6 +4477,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun Sheet.Page.aboutPage() {
+        group(tr("Mises à jour", "Updates"))
+        if (Updates.repo().isEmpty()) note(tr("Cette édition n'a pas encore de page de versions connue : rien n'est vérifié.", "This edition has no known releases page yet: nothing is checked."))
+        else {
+            toggle(tr("Prévenir d'une nouvelle version", "Tell me about a new version"),
+                tr("L'app lit la page des versions GitHub (${Updates.repo()}) à l'ouverture, et toutes les 12 h en arrière-plan pour une notification. Rien n'est installé tout seul.",
+                    "The app reads the GitHub releases page (${Updates.repo()}) when it opens, and every 12 h in the background for a notification. Nothing is installed by itself."),
+                Updates.enabled(this@MainActivity)) { on ->
+                prefs.edit().putBoolean("updatesOn", on).apply()
+                Updates.schedule(this@MainActivity, on)
+                if (on && android.os.Build.VERSION.SDK_INT >= 33) askNotif.launch("android.permission.POST_NOTIFICATIONS")
+            }
+            action(tr("Vérifier maintenant", "Check now"), "v$APP_VERSION") { checkUpdate(true) }
+        }
         group(tr("Atelier", "Workshop"))
         nav(tr("Atelier", "Workshop"), null, tr("Vitesse de l'émulateur à la main, essais, mesures, diagnostic", "Emulator speed by hand, trials, measures, diagnostic")) {
             sheet?.push(tr("Atelier", "Workshop")) { workshopPage() } }
@@ -5325,7 +5392,9 @@ class MainActivity : ComponentActivity() {
     /** a firmware has just opened with none linked and profiles made for it: a window offers them, once (or until "never") */
     private fun offerFaders() {
         if (prefs.getString(fwKey("faderProfile"), null) != null || prefs.getBoolean(fwKey("faderOfferOff"), false)) return
-        val list = suggestedFaders()
+        // 0.87.2: the ones made for this firmware first, then every other profile (a firmware with none made for it was never offered)
+        val mine = suggestedFaders()
+        val list = mine + faderProfiles().filter { p -> mine.none { it.first == p.first } }
         if (list.isEmpty()) return
         val fw = firmware
         ui.postDelayed({
@@ -5431,7 +5500,7 @@ class MainActivity : ComponentActivity() {
         chordState.key = prefs.getInt("chordKey", 0).coerceIn(0, 11)
         chordState.scale = prefs.getInt("chordScale", 0).coerceIn(0, Chords.SCALES.size - 1)
         chordState.oct = prefs.getInt("chordOct", 0).coerceIn(-2, 2)
-        chordState.mode = prefs.getInt("chordMode", 0).coerceIn(0, 2)
+        chordState.mode = prefs.getInt("chordMode", 0).coerceIn(0, 3)      // 0.87.2: 0 full, 1 strum down, 2 strum up, 3 flowing (a saved "lead" is now strum up)
         chordState.prog = -1                  // (the progression guide is no longer offered; the list stays in ChordEngine)
         chordState.joySet = prefs.getInt("chordSet", 0).coerceIn(0, Chords.SETS.size - 1)
         chordState.strumMs = prefs.getInt("chordStrum", 80)
@@ -5496,7 +5565,7 @@ class MainActivity : ComponentActivity() {
     private fun pickChordStrum() {
         val ms = intArrayOf(200, 80, 40)
         val names = arrayOf(tr("Lent · 200 ms entre deux notes", "Slow · 200 ms between notes"), tr("Moyen · 80 ms", "Medium · 80 ms"), tr("Rapide · 40 ms", "Fast · 40 ms"))
-        AlertDialog.Builder(this).setTitle(tr("Vitesse du strum", "Strum speed"))
+        AlertDialog.Builder(this).setTitle(if (chordState.mode == 3) tr("Vitesse du fondu", "Flow speed") else tr("Vitesse du strum", "Strum speed"))
             .setSingleChoiceItems(names, ms.indexOf(chordState.strumMs).coerceAtLeast(1)) { dlg, i -> chordState.strumMs = ms[i]; prefs.edit().putInt("chordStrum", ms[i]).apply(); dlg.dismiss() }
             .setNegativeButton(tr("Annuler", "Cancel"), null).show()
     }
@@ -5529,13 +5598,13 @@ class MainActivity : ComponentActivity() {
         slider(tr("Vélocité", "Velocity"), chordState.vel, 20, 127, { it.toString() }) { chordState.vel = it; prefs.edit().putInt("chordVel", it).apply() }
         note(tr("Le canal doit être celui que le firmware émulé écoute (le canal « séquenceur » de ton firmware, par exemple). Les notes partent directement vers l'entrée MIDI du firmware, quel que soit le mode MIDI.",
             "The channel must be the one the emulated firmware listens to (your firmware's \"sequencer\" channel, say). The notes go straight to the firmware's MIDI input, whatever the MIDI mode."))
-        group(tr("Strum", "Strum"))
+        group(tr("Vitesse du strum et du fondu", "Strum and flow speed"))
         for ((ms, t) in listOf(200 to tr("Lent · 200 ms entre deux notes", "Slow · 200 ms between notes"), 80 to tr("Moyen · 80 ms", "Medium · 80 ms"), 40 to tr("Rapide · 40 ms", "Fast · 40 ms")))
             choice(t, null, chordState.strumMs == ms) { chordState.strumMs = ms; prefs.edit().putInt("chordStrum", ms).apply(); sheet?.refresh() }
         note(tr("Sortie « FM-1 » : les notes vont au FM-1 branché (même canal que ci-dessus) et ton séquenceur peut les enregistrer puis les renvoyer à l'émulé ; « Les 2 » les envoie aux deux. Il faut un FM-1 en USB.",
             "Output \"FM-1\": the notes go to the plugged FM-1 (same channel as above) and your sequencer can record them and send them back to the emulated one; \"Both\" sends to both. A FM-1 over USB is needed."))
-        note(tr("Les pastilles du panneau : tonalité et octave (touche un côté : un cran ; maintiens 0,7 s : le menu), gamme (les sept accords : modes, mineure harmonique, ensembles d'accords), mode (plein, strum, lead ; maintiens 0,7 s en strum : la vitesse), hold (l'accord continue de sonner jusqu'au suivant, le joystick reste où tu l'as laissé), sortie (émulé, FM-1 ou les deux ; maintiens 0,7 s : le canal MIDI).",
-            "The panel's chips: key and octave (tap a side: one step; hold 0.7 s: the menu), scale (the seven chords: modes, harmonic minor, chord sets), mode (full, strum, lead; hold 0.7 s in strum: the speed), hold (the chord keeps sounding until the next, the stick stays where you left it), output (emulated, FM-1 or both; hold 0.7 s: the MIDI channel)."))
+        note(tr("Les pastilles du panneau : tonalité et octave (touche un côté : un cran ; maintiens 0,7 s : le menu), gamme (les sept accords : modes, mineure harmonique, ensembles d'accords), mode (plein, strum ↓, strum ↑, fluide : l\'accord glisse note par note vers le suivant ; maintiens 0,7 s hors plein : la vitesse), hold (l'accord continue de sonner jusqu'au suivant, le joystick reste où tu l'as laissé), sortie (émulé, FM-1 ou les deux ; maintiens 0,7 s : le canal MIDI).",
+            "The panel's chips: key and octave (tap a side: one step; hold 0.7 s: the menu), scale (the seven chords: modes, harmonic minor, chord sets), mode (full, strum down, strum up, flowing: the chord melts note by note into the next; hold 0.7 s outside full: the speed), hold (the chord keeps sounding until the next, the stick stays where you left it), output (emulated, FM-1 or both; hold 0.7 s: the MIDI channel)."))
     }
 
     private fun Sheet.Page.faderProfilesPage() {
