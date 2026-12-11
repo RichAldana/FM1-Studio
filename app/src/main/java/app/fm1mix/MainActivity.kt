@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.87.1"
+const val APP_VERSION = "0.87.2"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var catalog: FirmwareCatalog.Catalog? = null
     @Volatile private var downloading: String? = null
     private var downloadPct = -1
+    private var lastDownloadUi = 0L
     private var sheet: Sheet? = null
     private var running = false
     private var booting = false
@@ -1292,7 +1293,10 @@ class MainActivity : ComponentActivity() {
                 store.download(e, { k, total ->
                     val size = e.size
                     val pct = if (total > 0) (k * 100 / total).toInt() else if (size != null && size > 0) (k * 100 / size).toInt() else -1
-                    if (pct != downloadPct) { downloadPct = pct; ui.post { onDownload() } }
+                    // 0.87.2: the screen follows at most every 0.8 s (each time it rebuilt the whole list: a hundred times,
+                    // while the running firmware already uses the phone, that was the freeze)
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (pct != downloadPct) { downloadPct = pct; if (now - lastDownloadUi > 800) { lastDownloadUi = now; ui.post { onDownload() } } }
                 })
             }
             // (the package as published, into the bank's Initial too: Documents/FM1 Mix/Firmwares/Initial)
@@ -2936,6 +2940,27 @@ class MainActivity : ComponentActivity() {
         octave = (octave + d).coerceIn(-4, 4)
         fwPut("oct", octave)
         showOctave()
+        // 0.87.2: the chords panel follows (when linked): its octave moves by the same step, within its ±2
+        if (!octSyncing && chordOctLink() && ::chordsView.isInitialized) {
+            val n = (chordState.oct + d).coerceIn(-2, 2)
+            if (n != chordState.oct) { chordState.oct = n; saveChords(); chordsView.invalidate() }
+        }
+    }
+
+    private var octSyncing = false
+    private fun chordOctLink() = prefs.getBoolean("chordOctLink", true)
+
+    /** 0.87.2: the chords panel's octave moved by [d]: the emulated FM-1's OCT- / OCT+ are pressed the same number of times */
+    private fun chordOctToEmu(d: Int) {
+        if (d == 0 || !chordOctLink() || !running) return
+        val id = if (d < 0) 0 else 1
+        for (i in 0 until kotlin.math.abs(d)) {
+            ui.postDelayed({
+                Native.key(id, true)
+                octSyncing = true; moveOctave(if (d < 0) -1 else 1); octSyncing = false
+            }, i * 160L)
+            ui.postDelayed({ Native.key(id, false) }, i * 160L + 70L)
+        }
     }
 
     private fun showOctave() {
@@ -5421,6 +5446,7 @@ class MainActivity : ComponentActivity() {
             onPickScale = { pickChordScale() }
             onPickKey = { pickChordKey() }
             onPickOct = { pickChordOct() }
+            onOctMoved = { d -> chordOctToEmu(d) }
             onPickStrum = { pickChordStrum() }
             onPickChan = { pickChordChan() }
         }
@@ -5455,7 +5481,7 @@ class MainActivity : ComponentActivity() {
     private fun pickChordOct() {
         val names = (-2..2).map { (if (it > 0) "+" else "") + it }.toTypedArray()
         AlertDialog.Builder(this).setTitle(tr("Octave des accords", "Chords' octave"))
-            .setSingleChoiceItems(names, chordState.oct + 2) { dlg, i -> chordState.oct = i - 2; saveChords(); chordsView.invalidate(); dlg.dismiss() }
+            .setSingleChoiceItems(names, chordState.oct + 2) { dlg, i -> val was = chordState.oct; chordState.oct = i - 2; saveChords(); chordsView.invalidate(); dlg.dismiss(); chordOctToEmu(chordState.oct - was) }
             .setNegativeButton(tr("Annuler", "Cancel"), null).show()
     }
 
@@ -5483,6 +5509,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun Sheet.Page.chordsPage() {
+        group(tr("Octave", "Octave"))
+        toggle(tr("Octave liée à l'émulé", "Octave linked to the emulated FM-1"),
+            tr("OCT- / OCT+ de l'émulé (écran ou FM-1 branché) déplacent l'octave des accords, et l'octave du panneau d'accords appuie sur OCT- / OCT+ de l'émulé",
+                "The emulated FM-1's OCT- / OCT+ (screen or plugged FM-1) move the chords' octave, and the chords panel's octave presses the emulated OCT- / OCT+"),
+            chordOctLink()) { prefs.edit().putBoolean("chordOctLink", it).apply() }
         group(tr("Couleurs du panneau", "Panel colours"))
         for ((k, pl) in ChordsView.PALETTES.withIndex())
             choice(if (Lang.fr) pl.fr else pl.en, null, chordsView.palette == k) { chordsView.palette = k; prefs.edit().putInt("chordPalette", k).apply(); sheet?.refresh() }

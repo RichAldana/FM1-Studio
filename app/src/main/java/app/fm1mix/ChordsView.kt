@@ -36,6 +36,8 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
     var onChange: () -> Unit = {}
     var onPickKey: () -> Unit = {}
     var onPickOct: () -> Unit = {}
+    /** 0.87.2: the octave moved by this many steps from the chip (the emulated FM-1's OCT buttons follow) */
+    var onOctMoved: (Int) -> Unit = {}
     var onPickScale: () -> Unit = {}
     var onPickStrum: () -> Unit = {}
     var onPickChan: () -> Unit = {}
@@ -383,7 +385,7 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         when (t.i) {
             0 -> { st.key = Math.floorMod(st.key + (if (left) -1 else 1), 12); onChange() }
             1 -> onPickScale()
-            2 -> { st.oct = (st.oct + (if (left) -1 else 1)).coerceIn(-2, 2); onChange() }
+            2 -> { val was = st.oct; st.oct = (st.oct + (if (left) -1 else 1)).coerceIn(-2, 2); onChange(); if (st.oct != was) onOctMoved(st.oct - was) }
             3 -> { st.mode = (st.mode + 1) % 3; onChange() }
             4 -> {
                 st.hold = !st.hold
