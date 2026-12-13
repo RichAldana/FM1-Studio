@@ -1204,3 +1204,10 @@ pub extern "system" fn Java_app_fm1mix_Native_padBounce(env: JNIEnv, _c: JClass,
         Err(_) => std::ptr::null_mut(),
     }
 }
+
+/// The sequencer's ⏻: asleep, the audio thread skips it
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padEnable(_e: JNIEnv, _c: JClass, on: jni::sys::jboolean) {
+    crate::pads::ENABLED.store(on != 0, std::sync::atomic::Ordering::Relaxed);
+    if on == 0 { crate::pads::play(false); }
+}

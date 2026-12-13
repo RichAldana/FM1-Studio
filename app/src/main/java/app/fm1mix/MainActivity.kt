@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.90.1"
+const val APP_VERSION = "0.90.3"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -920,6 +920,7 @@ class MainActivity : ComponentActivity() {
         }
         bankPads.onChange = { seqView.invalidate() }
         Native.padGain(prefs.getInt("padsGain", 100) / 100f)
+        Native.padEnable(bankPads.on && ifOn("seq"))
         if (ifOn("seq")) bankPads.restore()
         motionView = MotionView(this).apply { onPatternMenu = { t, k -> patternMenu(t, k) } }
         startMotion()
@@ -1556,7 +1557,7 @@ class MainActivity : ComponentActivity() {
         Native.setHint(prefs.getBoolean("adpf", false))
         // 0.83: the three safe speed-ups are always on (same sound); "core 1 on its own thread" stays a test (Atelier)
         Native.setCore1Busy(true)
-        Native.setCore1Thread(true)             // 0.87: always on (no more option)
+        Native.setCore1Thread(prefs.getBoolean("core1Par", true))   // 0.90.2: on by default, a switch again (Atelier): it may lengthen the queue, so the latency
         Native.setKeepFlags(true)
         Native.setInlinePair(true)
         if (::keysPanel.isInitialized) showOctave()
@@ -2435,6 +2436,7 @@ class MainActivity : ComponentActivity() {
 
     /** 0.89: the pattern rendered as a WAV (pads.rs bounce): a name, how many times, where (Export, or a family of the bank) */
     private fun exportPattern() {
+        if (!bankPads.on) { notify(tr("Allume d'abord le séquenceur (⏻)", "Turn the sequencer on first (⏻)")); return }
         Native.fxInfo(loopTempo)
         val bpm = loopTempo[0].takeIf { it > 0f } ?: prefs.getInt("appBpm", 120).toFloat()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
@@ -2771,7 +2773,8 @@ class MainActivity : ComponentActivity() {
                 val pcm = HashMap<Int, ShortArray>()
                 for (i in 0 until 4) if (loopBank.slots[i].uri != null) Native.loopPcm(i)?.let { pcm[i] = it }
                 val pads = HashMap<Int, ShortArray>()
-                for (i in 0 until BankPads.PADS) if (!bankPads.pads[i].empty()) Native.padPcm(i)?.let { pads[i] = it }
+                // (asleep, its sounds are not in memory: the project keeps their place, not their sound)
+                if (bankPads.on) for (i in 0 until BankPads.PADS) if (!bankPads.pads[i].empty()) Native.padPcm(i)?.let { pads[i] = it }
                 Project.Snapshot(name, json, state, pkg, pcm, pads) to fp
             })
         }
@@ -4037,6 +4040,12 @@ class MainActivity : ComponentActivity() {
         group(tr("L'émulateur", "The emulator"))
         nav(tr("Vitesse de l'émulateur", "Emulator speed"), clockName(), tr("Le MHz du firmware émulé ; « Auto » apprend celui du téléphone", "The emulated firmware's MHz; \"Auto\" learns the phone's"), tag = TAG_RESTART) {
             sh?.push(tr("Vitesse de l'émulateur", "Emulator speed")) { clockPage() } }
+        toggle(tr("Cœur 1 sur son propre fil", "Core 1 on its own thread"),
+            tr("Plus de marge pour les firmwares gourmands. Si le son arrive en retard sur le jeu, coupe-le : quand ce fil prend du retard, l'app allonge sa file pour éviter les craquements (jusqu'à 40 ms de plus).",
+                "More headroom for heavy firmwares. If the sound comes late after you play, turn it off: when this thread falls behind, the app lengthens its queue to avoid crackles (up to 40 ms more)."),
+            prefs.getBoolean("core1Par", true)) {
+            prefs.edit().putBoolean("core1Par", it).apply(); Native.setCore1Thread(it); sheet?.refresh()
+        }
         group(tr("Mesures", "Measures"))
         nav(tr("Mesurer le coût des fonctions", "Measure what each function costs"), null,
             tr("Processeur et latence de chaque partie du son ; journal de test ; banc des effets", "CPU and latency of each part of the sound; test log; effects' bench")) {
@@ -5385,7 +5394,7 @@ class MainActivity : ComponentActivity() {
         val c = ArrayList<String>()
         c.add(firmwareLabel(firmware) + " · " + clockName())
         c.add(tr("cœur 1 accéléré : toujours", "core 1 boost: always"))
-        c.add(tr("cœur 1 sur son fil : toujours", "core 1 on its thread: always"))
+        c.add(tr("cœur 1 sur son fil : ", "core 1 on its thread: ") + if (prefs.getBoolean("core1Par", true)) tr("oui", "yes") else tr("non", "no"))
         c.add(tr("calcul 64 bits accéléré : toujours", "faster 64-bit maths: always"))
         c.add(tr("filtres 64 bits compilés : toujours", "compiled 64-bit filters: always"))
         val fx = (0 until FxState.TRACKS).filter { FxState.selected[it] >= 0 }.map { t ->

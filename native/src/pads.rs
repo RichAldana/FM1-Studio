@@ -87,6 +87,8 @@ static HIT: [AtomicU8; PADS] = [const { AtomicU8::new(0) }; PADS];
 static HIT_REC: [AtomicBool; PADS] = [const { AtomicBool::new(false) }; PADS];
 static RELEASE: [AtomicBool; PADS] = [const { AtomicBool::new(false) }; PADS];
 static PLAY_ASK: AtomicU8 = AtomicU8::new(0);          // 1 start, 2 stop
+/// 0.90.3: the sequencer's ⏻ (asleep: nothing is done in the audio thread)
+pub static ENABLED: AtomicBool = AtomicBool::new(false);
 pub static GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
 /// the screen's view: playing, the step (float, -1 none), the steps
 static INFO: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
@@ -251,7 +253,7 @@ fn start(s: &mut State, pad: usize, vel: u8, wait: usize) {
 /// One block: `out` (stereo interleaved, the 16-bit scale) gets the pads added
 pub fn process(out: &mut [f32], n2: usize) {
     let n = n2 / 2;
-    if n == 0 || out.len() < n2 { return; }
+    if n == 0 || out.len() < n2 || !ENABLED.load(Relaxed) { return; }
     let mut g = match STATE.try_lock() { Ok(g) => g, Err(_) => return };
     let Some(s) = g.as_mut() else {
         // (nothing loaded yet: nothing to play; touches are dropped)
@@ -436,6 +438,7 @@ mod tests {
         *STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *TEST_GRID.lock().unwrap() = (0.0, 120.0 / 60.0 / SR, false);
         PLAY_ASK.store(0, Relaxed);
+        ENABLED.store(true, Relaxed);
         for p in 0..PADS { HIT[p].store(0, Relaxed); RELEASE[p].store(false, Relaxed); }
     }
 

@@ -84,7 +84,7 @@ class BankPads(private val ctx: Context, private val prefs: SharedPreferences) {
         decode(o)
         for (i in 0 until PADS) files[i]?.let { pads[i].uri = Uri.fromFile(it).toString() }
         save()
-        push()
+        if (on) push()
         onChange?.invoke()
     }
 
@@ -94,7 +94,22 @@ class BankPads(private val ctx: Context, private val prefs: SharedPreferences) {
     /** at the opening: the settings, the pattern, then the sounds read again (quietly) */
     fun restore() {
         runCatching { decode(JSONObject(prefs.getString("bankPads", null) ?: return@runCatching)) }
-        push()
+        if (on) push()
+    }
+
+    /** 0.90.3: the sequencer's ⏻. Asleep: its sounds let go, nothing done in the sound; the settings and the pattern
+     *  stay (kept). Awake: the sounds read again. Asleep at the opening unless it was left on. */
+    var on = prefs.getBoolean("padsOn", false)
+        private set
+
+    fun power(v: Boolean) {
+        if (v == on) return
+        on = v
+        prefs.edit().putBoolean("padsOn", v).apply()
+        Native.padEnable(v)
+        if (v) push()
+        else for (i in 0 until PADS) { Native.padClear(i); pads[i].busy = false }
+        onChange?.invoke()
     }
 
     private fun decode(o: JSONObject) {

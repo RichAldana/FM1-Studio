@@ -89,6 +89,7 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
 
     override fun onDraw(c: Canvas) {
         hits.clear()
+        if (!bank.on) { drawAsleep(c); return }
         Native.padInfo(info)
         val playing = info[0] > 0.5f
         val pos = info[1]
@@ -103,8 +104,11 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
         val y1 = pad + hh - 2f * d
         val gap = 6f * d
 
-        // the header, left to right: ▶ ● PADS/PAS 16 SW ⋮; then, in what is left, the title or the pad chosen
+        // the header, left to right: ⏻ ▶ ● PAS 16 SW ⋮; then, in what is left, the title or the pad chosen
         var x = pad
+        x += chip(c, x, y0, y1, "⏻", green, true, 34f * d)
+        hit(r) { bank.power(false); rec = false; invalidate() }
+        x += gap
         x += chip(c, x, y0, y1, if (playing) "■" else "▶", green, playing, 40f * d)
         hit(r) { Native.padPlay(!playing); if (playing) rec = false; invalidate() }
         x += gap
@@ -187,6 +191,27 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
         }
         // (it moves: drawn again at the next frame)
         if (playing || (0 until 16).any { info[3 + it] > 0.02f }) postInvalidateOnAnimation()
+    }
+
+    /** asleep: the page says so, and ⏻ wakes it */
+    private fun drawAsleep(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        c.drawColor(0xFF232427.toInt())
+        val pad = 10f * d
+        chip(c, pad, pad + 2f * d, pad + 32f * d, "⏻", 0xFF5A5C62.toInt(), false, 34f * d)
+        hit(RectF(r)) { bank.power(true); invalidate() }
+        p.typeface = cond; p.textAlign = Paint.Align.CENTER
+        p.textSize = 20f * d; p.color = ink
+        c.drawText(tr("Séquenceur éteint", "Sequencer off"), w / 2f, h / 2f - 18f * d, p)
+        p.textSize = 13f * d; p.color = dim; p.typeface = Typeface.DEFAULT
+        c.drawText(tr("Il ne charge rien et ne calcule rien.", "It loads nothing and computes nothing."), w / 2f, h / 2f + 6f * d, p)
+        c.drawText(tr("Ses pads et son motif sont gardés.", "Its pads and pattern are kept."), w / 2f, h / 2f + 24f * d, p)
+        // a big ⏻ in the middle, too
+        r.set(w / 2f - 60f * d, h / 2f + 44f * d, w / 2f + 60f * d, h / 2f + 84f * d)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.5f * d; p.color = green; c.drawRoundRect(r, 10f * d, 10f * d, p)
+        p.style = Paint.Style.FILL; p.typeface = cond; p.textSize = 15f * d; p.color = green
+        c.drawText(tr("⏻ Allumer", "⏻ Turn on"), r.centerX(), r.centerY() + 5f * d, p)
+        hit(RectF(r)) { bank.power(true); invalidate() }
     }
 
     private fun ellipsize(t: String, wMax: Float): String {
@@ -295,11 +320,11 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
                 val first = e.actionMasked == MotionEvent.ACTION_DOWN
                 if (first) { downHit = null; longPad = -1; longStep = -1; longFired = false; downX = x; downY = y }
                 // the strip (PAS): the bar shown
-                if (mode == 1 && stripRect.contains(x, y)) {
+                if (bank.on && mode == 1 && stripRect.contains(x, y)) {
                     val s = ((x - stripRect.left) / stripRect.width() * bank.steps).toInt().coerceIn(0, bank.steps - 1)
                     page = s / 16; invalidate(); return true
                 }
-                val k = cellAt(x, y)
+                val k = if (bank.on) cellAt(x, y) else -1
                 if (k >= 0) {
                     if (mode == 0) {
                         val pd = bank.pads[k]

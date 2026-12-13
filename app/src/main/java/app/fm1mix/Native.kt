@@ -186,6 +186,8 @@ object Native {
     external fun padGain(g: Float)
     /** [playing, step (float, -1 none), steps] then the 16 pads' lights (0..1): 19 values */
     external fun padInfo(out: FloatArray)
+    /** the sequencer's ⏻ (asleep: the audio thread skips it) */
+    external fun padEnable(on: Boolean)
     /** pad [pad]'s sound as it holds it (44.1 kHz stereo 16-bit), for a project; null when empty */
     external fun padPcm(pad: Int): ShortArray?
     /** the pattern played [repeats] times at [bpm] (44.1 kHz stereo 16-bit, with what still rings); null when nothing plays */
