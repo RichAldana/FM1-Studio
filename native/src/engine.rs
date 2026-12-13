@@ -866,6 +866,7 @@ impl Engine {
         laps.skip();
         crate::loops::process_split(&mut parts[..], n2, &xf[..], ext_late);
         crate::scene::process(&mut parts[..], n2);           // the scene player (scene.rs): into the same parts
+        crate::pads::process(&mut parts[crate::loops::SLOTS * n2..(crate::loops::SLOTS + 1) * n2], n2);   // the bank pads (pads.rs): dry, into the loops' strip
         laps.lap(crate::perf::LOOPS);
         eq[0].process(&mut ef[..]);
         eq[1].process(&mut xf[..]);

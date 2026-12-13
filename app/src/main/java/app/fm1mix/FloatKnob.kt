@@ -52,8 +52,11 @@ class FloatKnob(private val d: Float) {
     }
 
     /** the finger moved to [y]: the step it now gives; true when it changed (the host plays the tick, applies it) */
+    /** how far the finger goes for one step (0.89: smaller for a knob of many values, the BPM's) */
+    var stepDp = STEP_DP
+
     fun move(y: Float): Boolean {
-        val steps = ((startY - y) / (STEP_DP * d)).toInt()
+        val steps = ((startY - y) / (stepDp * d)).toInt()
         val k = (startIndex + steps).coerceIn(0, maxOf(0, labels.size - 1))
         if (k == index) return false
         index = k

@@ -7,6 +7,7 @@ pub mod state;
 pub mod fx;
 pub mod loops;
 pub mod scene;
+pub mod pads;
 pub mod radio;
 pub mod hint;
 pub mod flac;

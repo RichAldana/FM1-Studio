@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.88.2"
+const val APP_VERSION = "0.90.1"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -47,6 +47,9 @@ class MainActivity : ComponentActivity() {
     /** the loop player (Loops.kt, native/src/loops.rs): its page in the middle zone */
     private val loopBank by lazy { LoopBank(this) }
     private lateinit var loopsView: LoopsView
+    /** 0.89: the bank pads and their sequencer (BankPads.kt, SeqView.kt, native/src/pads.rs) */
+    private val bankPads by lazy { BankPads(this, prefs) }
+    private lateinit var seqView: SeqView
     /** the motions (Motion.kt): their page in the middle zone */
     private lateinit var motionView: MotionView
     private val motionFile get() = File(filesDir, "motion.json")
@@ -281,6 +284,11 @@ class MainActivity : ComponentActivity() {
         "com.android.externalstorage.documents", "primary:" + android.os.Environment.DIRECTORY_MUSIC + "/" + Recorder.FOLDER))) { uri ->
         if (uri != null) pickedLoop(pickSlot, uri)
     }
+    private var pickPadIndex = 0
+    private val pickPad = registerForActivityResult(OpenInFolder(android.provider.DocumentsContract.buildDocumentUri(
+        "com.android.externalstorage.documents", "primary:" + android.os.Environment.DIRECTORY_MUSIC + "/" + Recorder.FOLDER))) { uri ->
+        if (uri != null) bankPads.load(pickPadIndex, uri) { e -> if (e.isNotEmpty()) notify(e, long = true) }
+    }
     private val pickProject = registerForActivityResult(OpenInFolder(Project.folderUri())) { uri ->
         if (uri != null) openProject(uri)
     }
@@ -361,9 +369,9 @@ class MainActivity : ComponentActivity() {
 
     // ------------------------------------------------------------------ 0.56: the panels (their order, how to change page)
 
-    private val PANEL_IDS = listOf("fm1", "fx", "motion", "loops", "rec")
+    private val PANEL_IDS = listOf("fm1", "fx", "motion", "loops", "rec", "seq")
     private fun panelName(id: String) = when (id) {
-        "fm1" -> "FM-1"; "fx" -> tr("Effets", "Effects"); "motion" -> "Motion"; "loops" -> tr("Boucles", "Loops"); else -> tr("Enregistreur", "Recorder")
+        "fm1" -> "FM-1"; "fx" -> tr("Effets", "Effects"); "motion" -> "Motion"; "loops" -> tr("Boucles", "Loops"); "seq" -> tr("Séquenceur", "Sequencer"); else -> tr("Enregistreur", "Recorder")
     }
     /** every panel, in the order chosen (the original one by default; a panel not listed goes after) */
     private fun orderOf(key: String, all: List<String>): List<String> {
@@ -892,6 +900,11 @@ class MainActivity : ComponentActivity() {
             onSettings = { i -> loopSettings(i) }
             onTrigger = { i -> loopTriggerSheet(i) }
             onPassage = { i -> loopBank.slots[i].uri?.let { openPassage(i, android.net.Uri.parse(it)) } }
+            onOrigin = { i ->
+                val sh = Sheet(this@MainActivity).onClose { sheet = null; loopsView.invalidate() }
+                sheet = sh
+                sh.show(tr("Tempo d'origine · boucle ${i + 1}", "Its own tempo · loop ${i + 1}")) { loopOriginPage(i, sh) }
+            }
             onCaler = { toggleCaler() }
             onBadge = { i -> fitSheet(i) }
             caler = prefs.getBoolean("loopCaler", false)
@@ -900,6 +913,14 @@ class MainActivity : ComponentActivity() {
         loopsView.onTransport = { Native.appTransport(!Native.appRunning()) }
         loopBank.onChange = { loopsView.invalidate() }
         loopBank.restore()
+        seqView = SeqView(this, bankPads).apply {
+            onPick = { i -> choosePadSound(i) }
+            onPadMenu = { i -> padMenu(i) }
+            onMenu = { seqMenu() }
+        }
+        bankPads.onChange = { seqView.invalidate() }
+        Native.padGain(prefs.getInt("padsGain", 100) / 100f)
+        if (ifOn("seq")) bankPads.restore()
         motionView = MotionView(this).apply { onPatternMenu = { t, k -> patternMenu(t, k) } }
         startMotion()
         // (the middle pages: the emulator, the pad, the effects' sequencer, the loops, the recorder: 0.29.3's order;
@@ -909,12 +930,13 @@ class MainActivity : ComponentActivity() {
         // (a page whose function is turned off in Mon interface is not there; the page kept is told by its place among all five)
         val fxPage = FxPadView(this)
         val midAll = listOf(Triple("", panel as View, "FM-1"), Triple("fx", fxPage as View, tr("Effets", "Effects")), Triple("motion", motionView as View, "Motion"),
-            Triple("loops", loopsView as View, tr("Boucles", "Loops")), Triple("rec", recView as View, tr("Enregistreur", "Recorder")))
+            Triple("loops", loopsView as View, tr("Boucles", "Loops")), Triple("rec", recView as View, tr("Enregistreur", "Recorder")),
+            Triple("seq", seqView as View, tr("Séquenceur", "Sequencer")))
         panelViews = midAll.associate { (if (it.first.isEmpty()) "fm1" else it.first) to it.second }
         // (in the order the user gave in Ma session › Panneaux; the page kept is still told by its place among all five)
         val midShown = midAll.filter { it.first.isEmpty() || ifOn(it.first) }.sortedBy { panelOrder().indexOf(if (it.first.isEmpty()) "fm1" else it.first) }
         val mid = SwipeZone(this, midShown.map { it.second }, midShown.map { it.third },
-            midShown.indexOfFirst { it === midAll[startMid.coerceIn(0, 4)] }.coerceAtLeast(0)) { prefs.edit().putInt("pageMid2", midAll.indexOfFirst { a -> a === midShown[it] }).apply() }
+            midShown.indexOfFirst { it === midAll[startMid.coerceIn(0, midAll.size - 1)] }.coerceAtLeast(0)) { prefs.edit().putInt("pageMid2", midAll.indexOfFirst { a -> a === midShown[it] }).apply() }
         seedFaderProfiles()
         Faders.decode(prefs.getString("faders", null))
         applyLinkedFaders()
@@ -1900,6 +1922,31 @@ class MainActivity : ComponentActivity() {
                 setOnClickListener { Native.fxTap(); if (clockMaster() == 2 && emuTempo() == 0) { Native.fxInfo(loopTempo); prefs.edit().putInt("appBpm", loopTempo[0].toInt()).apply() }; fill() }
             })
             box.addView(head)
+            // 0.89: the tempo set here (when nothing outside gives it): − 1, a slider, + 1
+            if (loopTempo[2] < 0.5f) {
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(2)) }
+                val bpmNow = loopTempo[0].toInt().coerceIn(Bpm.MIN, Bpm.MAX)
+                val bar = android.widget.SeekBar(this).apply { max = Bpm.MAX - Bpm.MIN; progress = bpmNow - Bpm.MIN }
+                fun setTo(v: Int) {
+                    val b = v.coerceIn(Bpm.MIN, Bpm.MAX)
+                    Bpm.note(loopTempo[0]); Bpm.set(this, b.toFloat())
+                    (head.getChildAt(0) as? TextView)?.text = "$b"
+                    if (bar.progress != b - Bpm.MIN) bar.progress = b - Bpm.MIN
+                }
+                fun step(t: String, dv: Int) = text(t, 18f, 0xFFF3E9DA.toInt(), true).apply {
+                    gravity = Gravity.CENTER; background = pill(0xFF3A3B40.toInt(), 0, dp(9)); setPadding(dp(14), dp(4), dp(14), dp(4))
+                    setOnClickListener { Native.fxInfo(loopTempo); setTo(loopTempo[0].toInt() + dv) }
+                }
+                bar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, user: Boolean) { if (user) setTo(p + Bpm.MIN) }
+                    override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
+                    override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
+                })
+                row.addView(step("−", -1))
+                row.addView(bar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(step("+", 1))
+                box.addView(row)
+            }
             // the four masters
             val seg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(6)) }
             for ((k, name) in listOf(tr("Auto", "Auto"), "FM-1", tr("Émulé", "Emulated"), "App").withIndex()) {
@@ -2290,6 +2337,168 @@ class MainActivity : ComponentActivity() {
      * A sound for slot [i]: the app's own, in Music/FM1 Mix (its recordings, then the slicer's cuts, newest first), or
      * any WAV through the system's picker (opened in that folder).
      */
+    // ------------------------------------------------------------------ 0.89: the bank pads (SeqView, BankPads, pads.rs)
+
+    /** pad [i]'s sound: the bank by family, the slices (one, or a whole slicing over the 16 pads), another WAV */
+    private fun choosePadSound(i: Int) {
+        class Found(val name: String, val uri: android.net.Uri, val folder: String, val ms: Long)
+        val recs = ArrayList<Found>()
+        val cuts = ArrayList<Found>()
+        val coll = android.provider.MediaStore.Audio.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val root = android.os.Environment.DIRECTORY_MUSIC + "/" + Recorder.FOLDER
+        runCatching {
+            contentResolver.query(coll, arrayOf(android.provider.MediaStore.Audio.Media._ID, android.provider.MediaStore.Audio.Media.DISPLAY_NAME,
+                    android.provider.MediaStore.Audio.Media.RELATIVE_PATH, android.provider.MediaStore.Audio.Media.DURATION),
+                "${android.provider.MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?", arrayOf("$root%"),
+                "${android.provider.MediaStore.Audio.Media.DISPLAY_NAME} ASC")?.use { c ->
+                while (c.moveToNext() && recs.size + cuts.size < 600) {
+                    val n = c.getString(1) ?: continue
+                    if (!n.lowercase().endsWith(".wav")) continue
+                    val rel = (c.getString(2) ?: "").trimEnd('/')
+                    val f = Found(n.removeSuffix(".wav").removeSuffix(".WAV"), android.content.ContentUris.withAppendedId(coll, c.getLong(0)),
+                        rel.removePrefix(root).trim('/'), c.getLong(3))
+                    if (f.folder.isEmpty() || SoundBank.familyOf(f.folder) != null) recs += f else cuts += f
+                }
+            }
+        }
+        fun dur(ms: Long) = if (ms <= 0) null else if (ms < 60_000) "%.1f s".format(ms / 1000.0) else "%d:%02d".format(ms / 60_000, ms / 1000 % 60)
+        fun take(f: Found, fam: String) = bankPads.load(i, f.uri, f.name, fam) { e -> if (e.isNotEmpty()) notify(e, long = true) }
+        val sh = Sheet(this).onClose { sheet = null }
+        sheet = sh
+        sh.show(tr("Pad ${i + 1} · un son", "Pad ${i + 1} · a sound")) {
+            if (recs.isEmpty() && cuts.isEmpty())
+                note(tr("Rien encore dans Musique/FM1 Mix : enregistre ou découpe d'abord, ou prends un autre fichier.",
+                    "Nothing in Music/FM1 Mix yet: record or slice first, or take another file."))
+            if (cuts.isNotEmpty()) {
+                // a whole slicing over the pads, from this one on (the slicer's pieces, in their order)
+                val byCut = cuts.groupBy { it.folder }
+                group(tr("Une découpe entière sur les pads", "A whole slicing over the pads"))
+                for ((folder, l) in byCut) {
+                    val name = folder.substringAfterLast('/').ifEmpty { folder }
+                    val n = minOf(l.size, 16 - i)
+                    nav(name, tr("${l.size} morceaux", "${l.size} pieces"), tr("Sur les pads ${i + 1} à ${i + n}", "Over pads ${i + 1} to ${i + n}")) {
+                        sh.close()
+                        val sorted = l.sortedWith(compareBy({ it.name.length }, { it.name }))
+                        for ((k, f) in sorted.take(n).withIndex()) bankPads.load(i + k, f.uri, f.name, "") { e -> if (e.isNotEmpty()) notify(e, long = true) }
+                    }
+                }
+            }
+            if (recs.isNotEmpty()) {
+                val byFam = recs.groupBy { SoundBank.familyOf(it.folder) }
+                for (fam in SoundBank.Family.values()) {
+                    val l = byFam[fam] ?: continue
+                    group(fam.label)
+                    for (f in l) nav(f.name, dur(f.ms)) { sh.close(); take(f, fam.folder) }
+                }
+                byFam[null]?.let { l ->
+                    group(tr("Enregistrements", "Recordings"))
+                    for (f in l) nav(f.name, dur(f.ms)) { sh.close(); take(f, "") }
+                }
+            }
+            if (cuts.isNotEmpty()) {
+                group(tr("Morceaux de découpes", "Slice pieces"))
+                for (f in cuts) nav(f.name, dur(f.ms), f.folder.removePrefix("Découpes").trim('/').ifEmpty { null }) { sh.close(); take(f, "") }
+            }
+            group()
+            nav(tr("Autre fichier WAV…", "Another WAV file…"), null, tr("Ouvre Musique/FM1 Mix, et tout le reste", "Opens Music/FM1 Mix, and everything else")) {
+                sh.close(); pickPadIndex = i; pickPad.launch(arrayOf("audio/wav", "audio/x-wav", "audio/wave", "audio/*"))
+            }
+        }
+    }
+
+    /** pad [i]'s settings */
+    private fun padMenu(i: Int) {
+        val pd = bankPads.pads[i]
+        if (pd.empty()) { choosePadSound(i); return }
+        val sh = Sheet(this).onClose { sheet = null; seqView.invalidate() }
+        sheet = sh
+        sh.show(tr("Pad ${i + 1} · ", "Pad ${i + 1} · ") + pd.name) {
+            group(tr("Son", "Sound"))
+            nav(tr("Changer de son", "Change the sound"), pd.name) { sh.close(); choosePadSound(i) }
+            action(tr("Écouter", "Listen")) { Native.padHit(i, BankPads.VEL, false); ui.postDelayed({ Native.padRelease(i) }, 600) }
+            group(tr("Jeu", "Playing"))
+            slider(tr("Volume", "Volume"), pd.volPct, 0, 200, { "$it %" }) { pd.volPct = it; bankPads.apply(i); bankPads.save() }
+            slider(tr("Panoramique", "Pan"), pd.pan, -100, 100, { if (it == 0) tr("centre", "centre") else if (it < 0) "G ${-it}" else "D $it" }) { pd.pan = it; bankPads.apply(i); bankPads.save() }
+            slider(tr("Hauteur (la vitesse suit)", "Pitch (the speed follows)"), pd.semi, -24, 24, { if (it > 0) "+$it" else "$it" }) { pd.semi = it; bankPads.apply(i); bankPads.save() }
+            toggle(tr("À l'envers", "Reversed"), null, pd.reverse) { pd.reverse = it; bankPads.apply(i); bankPads.save() }
+            toggle(tr("Tant que tenu (gate)", "As long as held (gate)"), tr("Le son s'arrête quand le doigt se lève, et à l'arrêt du motif", "The sound stops when the finger lifts, and when the pattern stops"), pd.gate) {
+                pd.gate = it; bankPads.apply(i); bankPads.save() }
+            group(tr("Groupe de coupure", "Choke group"))
+            note(tr("Les pads d'un même groupe se coupent l'un l'autre (charleston ouvert et fermé).", "Pads of the same group cut each other (open and closed hi-hat)."))
+            for (g in 0..4) choice(if (g == 0) tr("Aucun", "None") else tr("Groupe $g", "Group $g"), null, pd.choke == g) {
+                pd.choke = g; bankPads.apply(i); bankPads.save(); sh.refresh() }
+            group(tr("Motif", "Pattern"))
+            action(tr("Effacer ses pas", "Clear its steps")) { bankPads.clearSteps(i); notify(tr("Pas du pad ${i + 1} effacés", "Pad ${i + 1}'s steps cleared")) }
+            action(tr("Vider le pad", "Empty the pad"), tr("Son, réglages et pas", "Sound, settings and steps"), danger = true) { sh.close(); bankPads.clear(i) }
+        }
+    }
+
+    /** 0.89: the pattern rendered as a WAV (pads.rs bounce): a name, how many times, where (Export, or a family of the bank) */
+    private fun exportPattern() {
+        Native.fxInfo(loopTempo)
+        val bpm = loopTempo[0].takeIf { it > 0f } ?: prefs.getInt("appBpm", 120).toFloat()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val field = EditText(this).apply { setText(tr("Motif ", "Pattern ") + java.text.SimpleDateFormat("yyyy-MM-dd HH-mm", java.util.Locale.ROOT).format(java.util.Date())); isSingleLine = true; setSelectAllOnFocus(true) }
+        box.addView(field)
+        val times = intArrayOf(1, 2, 4, 8)
+        box.addView(TextView(this).apply { text = tr("Combien de fois", "How many times"); setPadding(0, dp(12), 0, 0) })
+        val rep = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, times.map { tr("$it fois", "${it}×") }); setSelection(1) }
+        box.addView(rep)
+        box.addView(TextView(this).apply { text = tr("Où", "Where"); setPadding(0, dp(12), 0, 0) })
+        val fams = SoundBank.Family.values()
+        val dest = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+            listOf(tr("Export", "Export")) + fams.map { it.label }) }
+        box.addView(dest)
+        box.addView(TextView(this).apply { text = tr("%.0f BPM, %d pas. Les pads passent tels quels (sans l'effet ni l'EQ de la tranche Boucles).", "%.0f BPM, %d steps. The pads as they are (without the Loops strip's effect or EQ).").format(bpm, bankPads.steps)
+            setPadding(0, dp(10), 0, 0); textSize = 12f; setTextColor(0xFF9A9892.toInt()) })
+        AlertDialog.Builder(this).setTitle(tr("Exporter le motif", "Export the pattern")).setView(box)
+            .setPositiveButton(tr("Exporter", "Export")) { _, _ ->
+                val stem = Recorder.clean(field.text.toString())
+                val n = times[rep.selectedItemPosition.coerceIn(0, times.size - 1)]
+                val rel = if (dest.selectedItemPosition <= 0) AudioExport.exportRel() else SoundBank.relPath(fams[dest.selectedItemPosition - 1])
+                notify(tr("Rendu du motif…", "Rendering the pattern…"))
+                saver.execute {
+                    val r = runCatching {
+                        val pcm = Native.padBounce(bpm, n) ?: throw IllegalStateException(tr("rien à jouer : aucun pas, ou aucun son", "nothing to play: no step, or no sound"))
+                        AudioExport.saveWav(this, stem, pcm, rel).second to pcm.size / 2 / 44100f
+                    }
+                    ui.post {
+                        r.onSuccess { (name, sec) -> notify(tr("Motif exporté : ", "Pattern exported: ") + rel.removePrefix(android.os.Environment.DIRECTORY_MUSIC + "/") + name + " (%.1f s)".format(sec), long = true) }
+                            .onFailure { notify(tr("Export impossible : ", "Export failed: ") + (it.message ?: it.toString()), long = true) }
+                    }
+                }
+            }
+            .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+    }
+
+    /** ⋮ of the sequencer: the pattern and the pads as a whole */
+    private fun seqMenu() {
+        val sh = Sheet(this).onClose { sheet = null; seqView.invalidate() }
+        sheet = sh
+        sh.show(tr("Séquenceur", "Sequencer")) {
+            group(tr("Motif", "Pattern"))
+            info(tr("Longueur", "Length"), tr("${bankPads.steps} pas (${bankPads.steps / 16} mesure${if (bankPads.steps > 16) "s" else ""})", "${bankPads.steps} steps (${bankPads.steps / 16} bar${if (bankPads.steps > 16) "s" else ""})"))
+            action(tr("Recopier la 1re mesure sur les suivantes", "Copy bar 1 over the next ones"), tr("Pour varier ensuite les mesures 2 à 4", "To then vary bars 2 to 4")) {
+                bankPads.fillFromFirstBar(); notify(tr("Mesure 1 recopiée", "Bar 1 copied")) }
+            action(tr("Effacer tout le motif", "Clear the whole pattern"), null, danger = true) {
+                AlertDialog.Builder(this@MainActivity).setTitle(tr("Effacer tout le motif ?", "Clear the whole pattern?"))
+                    .setPositiveButton(tr("Effacer", "Clear")) { _, _ -> bankPads.clearSteps(-1) }.setNegativeButton(tr("Annuler", "Cancel"), null).show()
+            }
+            action(tr("Exporter le motif en WAV…", "Export the pattern as WAV…"), tr("Rendu exact au tempo actuel, sans temps réel", "Rendered exactly at the current tempo, not in real time")) { sh.close(); exportPattern() }
+            group(tr("Pads", "Pads"))
+            slider(tr("Volume des pads", "Pads' volume"), prefs.getInt("padsGain", 100), 0, 200, { "$it %" }) {
+                prefs.edit().putInt("padsGain", it).apply(); Native.padGain(it / 100f) }
+            note(tr("Les pads passent par la tranche BOUCLES du mixeur (son volume, son EQ), l'effet sur le tout, et le fichier des boucles de l'enregistreur.",
+                "The pads go through the mixer's LOOPS strip (its volume, its EQ), the effect on everything, and the recorder's loops file."))
+            action(tr("Vider tous les pads", "Empty every pad"), null, danger = true) {
+                AlertDialog.Builder(this@MainActivity).setTitle(tr("Vider les 16 pads ?", "Empty the 16 pads?"))
+                    .setMessage(tr("Leurs sons, leurs réglages et le motif.", "Their sounds, their settings and the pattern."))
+                    .setPositiveButton(tr("Vider", "Empty")) { _, _ -> for (k in 0 until BankPads.PADS) bankPads.clear(k) }
+                    .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+            }
+        }
+    }
+
     private fun chooseLoopFile(i: Int) {
         class Found(val name: String, val uri: android.net.Uri, val folder: String, val ms: Long)
         val recs = ArrayList<Found>()
@@ -2517,8 +2726,8 @@ class MainActivity : ComponentActivity() {
         val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) }
         AlertDialog.Builder(this)
             .setTitle(tr("Nom du projet", "Project name"))
-            .setMessage(tr("Dans Documents/${Project.FOLDER} : ${firmwareLabel(firmware)}, sa mémoire et ses réglages, le mixeur, les effets, les motions, les boucles et leurs sons.",
-                "In Documents/${Project.FOLDER}: ${firmwareLabel(firmware)}, its memory and settings, the mixer, the effects, the motions, the loops and their sounds."))
+            .setMessage(tr("Dans Documents/${Project.FOLDER} : ${firmwareLabel(firmware)}, sa mémoire et ses réglages, le mixeur, les effets, les motions, les boucles et leurs sons, le séquenceur et ses pads.",
+                "In Documents/${Project.FOLDER}: ${firmwareLabel(firmware)}, its memory and settings, the mixer, the effects, the motions, the loops and their sounds, the sequencer and its pads."))
             .setView(box)
             .setPositiveButton(tr("Enregistrer", "Save")) { _, _ -> saveProject(field.text.toString().trim().ifEmpty { def }, null) }
             .setNegativeButton(tr("Annuler", "Cancel"), null)
@@ -2551,6 +2760,8 @@ class MainActivity : ComponentActivity() {
         val loops = org.json.JSONArray()
         for (i in 0 until 4) loops.put(if (loopBank.slots[i].uri != null) loopBank.toJson(i) else org.json.JSONObject().put("label", loopBank.slots[i].label).put("empty", true))
         json.put("loops", loops)
+        // 0.89: the sequencer (its pads' settings, the pattern; their sounds below)
+        json.put("pads", bankPads.toJson())
         Edition.projectSave(this, json)
         saver.execute {
             then(runCatching {
@@ -2559,7 +2770,9 @@ class MainActivity : ComponentActivity() {
                 val pkg = if (fw.startsWith("file:")) firmwareBytes(fw) else null
                 val pcm = HashMap<Int, ShortArray>()
                 for (i in 0 until 4) if (loopBank.slots[i].uri != null) Native.loopPcm(i)?.let { pcm[i] = it }
-                Project.Snapshot(name, json, state, pkg, pcm) to fp
+                val pads = HashMap<Int, ShortArray>()
+                for (i in 0 until BankPads.PADS) if (!bankPads.pads[i].empty()) Native.padPcm(i)?.let { pads[i] = it }
+                Project.Snapshot(name, json, state, pkg, pcm, pads) to fp
             })
         }
     }
@@ -2760,9 +2973,12 @@ class MainActivity : ComponentActivity() {
             val empty = o == null || o.optBoolean("empty")
             loopBank.fromJson(i, o, if (empty) null else p.loops[i])
         }
+        // the sequencer (none in a project before 0.89: the pads as they are stay)
+        p.json.optJSONObject("pads")?.let { bankPads.fromJson(it, p.pads) }
         // (the sounds of earlier projects no slot plays any more)
         File(filesDir, "loops").listFiles()?.forEach { f ->
-            if (f.name.startsWith("proj-") && !f.name.startsWith(tag) && loopBank.slots.none { it.uri == android.net.Uri.fromFile(f).toString() }) f.delete()
+            if (f.name.startsWith("proj-") && !f.name.startsWith(tag) && loopBank.slots.none { it.uri == android.net.Uri.fromFile(f).toString() }
+                && android.net.Uri.fromFile(f).toString() !in bankPads.uris()) f.delete()
         }
         if (p.json.has("fx")) { loadEffects(); FxState.views.forEach { it.invalidate() } }
         if (p.json.has("motion")) Motion.fromJson(p.json.optJSONObject("motion"))

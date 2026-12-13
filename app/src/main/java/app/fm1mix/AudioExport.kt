@@ -143,6 +143,25 @@ object AudioExport {
     }
 
     /** the exports' folder, beside the families: Music/FM1 Mix/Export/ */
+    /** 0.89: [pcm] (interleaved 16-bit stereo, 44.1 kHz) as "[stem].wav" in [rel] (a folder of Music/FM1 Mix): its uri and its name */
+    fun saveWav(ctx: Context, stem: String, pcm: ShortArray, rel: String): Pair<android.net.Uri, String> {
+        val v = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, "$stem.wav")
+            put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
+            put(MediaStore.Audio.Media.RELATIVE_PATH, rel)
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        val coll = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val uri = ctx.contentResolver.insert(coll, v) ?: throw IllegalStateException(tr("Dossier inaccessible", "Folder not reachable"))
+        try {
+            ctx.contentResolver.openOutputStream(uri)!!.use { o -> o.write(WavIO.write(FloatArray(pcm.size) { pcm[it] / 32768f }, 2, 44100, 16)) }
+            ctx.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) { runCatching { ctx.contentResolver.delete(uri, null, null) }; throw e }
+        var name = "$stem.wav"
+        ctx.contentResolver.query(uri, arrayOf(MediaStore.Audio.Media.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) name = it.getString(0) }
+        return uri to name
+    }
+
     const val EXPORT = "Export"
     fun exportRel() = Environment.DIRECTORY_MUSIC + "/" + Recorder.FOLDER + "/" + EXPORT + "/"
 }

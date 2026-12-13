@@ -232,26 +232,8 @@ class FxPadView(ctx: Context) : View(ctx) {
     private val typeRect = RectF()
     private val fxRect = RectF()
     private val tapRect = RectF()
-    // 0.87: the BPM pastille. Held 0.7 s: a knob (as the loops' transposition); a double tap: back to the initial BPM
-    private val bpmKnob = FloatKnob(d).apply { labels = (40..240).map { it.toString() }; title = "BPM" }
-    private var bpmPress = false
-    private var bpmKnobOn = false
-    private var bpmLastTap = 0L
-    private var initBpm = 0f
-    private var bpmX = 0f
-    private var bpmY = 0f
-    private val bpmHold = Runnable {
-        if (bpmPress) {
-            bpmKnobOn = true
-            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            bpmKnob.show(bpmX, bpmY, (info[0].toInt() - 40).coerceIn(0, 200), false, width.toFloat(), height.toFloat())
-            invalidate()
-        }
-    }
-    private fun setBpm(v: Float) {
-        Native.fxSetBpm(v)
-        context.getSharedPreferences("fm1mix", Context.MODE_PRIVATE).edit().putInt("appBpm", v.toInt()).apply()
-    }
+    // 0.89: the BPM pastille's gesture (BpmHold.kt): a tap TAP, held a knob, held and let go unturned the starting BPM
+    private val bpmGesture = BpmHold(this, d) { info[0] }
     /** the light window: 0 shut, 1 the types, 2 the effects of the track's type */
     private var menu = 0
     private val menuBox = RectF()
@@ -460,7 +442,7 @@ class FxPadView(ctx: Context) : View(ctx) {
         c.drawText(if (info[2] > 0.5f) tr("MIDI", "MIDI") else "TAP", tapRect.centerX(), tapRect.top + 36f * d, p)
         p.textSize = 8f * d
         c.drawText("BPM", tapRect.centerX(), tapRect.top + 48f * d, p)
-        if (initBpm <= 0f && info[0] > 0f) initBpm = info[0]
+        Bpm.note(info[0])
         val x0 = scope.right + 8f * d
         val pw = (tapRect.left - 8f * d - x0 - 6f * d) / 2f
         typeRect.set(x0, top, x0 + pw, top + selH())
@@ -472,7 +454,7 @@ class FxPadView(ctx: Context) : View(ctx) {
             chips.add(Pair(RectF(fxRect), { open(2) }))
         }
         if (menu != 0) drawMenu(c, w, t)
-        if (bpmKnobOn) bpmKnob.draw(c)
+        bpmGesture.draw(c)
         val busy = Motion.recState(t) != Motion.EMPTY || Motion.isPlaying(t) || s.hold[t]
         postInvalidateDelayed(if (down || busy) 33 else 250)
     }
@@ -793,8 +775,7 @@ class FxPadView(ctx: Context) : View(ctx) {
                 pressPat = -1; pressLong = false
                 val pat = patRects.firstOrNull { it.first.contains(e.x, e.y) }
                 if (tapRect.contains(e.x, e.y) && info[2] < 0.5f) {
-                    bpmPress = true; bpmKnobOn = false; bpmX = e.x; bpmY = e.y
-                    postDelayed(bpmHold, 700)
+                    bpmGesture.down(e.x, e.y)
                 } else if (pad.contains(e.x, e.y) && !band.contains(e.x, e.y) && e.x > edge && e.x < width - edge) {
                     finger = e.getPointerId(0)
                     setFrom(e.x, e.y)
@@ -820,16 +801,8 @@ class FxPadView(ctx: Context) : View(ctx) {
                     performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 }
             }
-            MotionEvent.ACTION_MOVE -> if (bpmPress) {
-                if (bpmKnobOn) {
-                    if (bpmKnob.move(e.y)) {
-                        setBpm((bpmKnob.index + 40).toFloat())
-                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                    }
-                    invalidate()
-                } else if (kotlin.math.abs(e.x - bpmX) > 24f * d || kotlin.math.abs(e.y - bpmY) > 24f * d) {
-                    removeCallbacks(bpmHold); bpmPress = false
-                }
+            MotionEvent.ACTION_MOVE -> if (bpmGesture.active) {
+                bpmGesture.move(e.x, e.y)
             } else if (finger >= 0) {
                 val i = e.findPointerIndex(finger)
                 if (i >= 0) { setFrom(e.getX(i), e.getY(i)); touchPad(true) }
@@ -844,16 +817,8 @@ class FxPadView(ctx: Context) : View(ctx) {
                 if (j != null) { finger = e.getPointerId(j); setFrom(e.getX(j), e.getY(j)); touchPad(true) }
             }
             MotionEvent.ACTION_UP -> {
-                removeCallbacks(longPress); removeCallbacks(bpmHold)
-                if (bpmPress) {
-                    bpmPress = false
-                    if (bpmKnobOn) { bpmKnobOn = false; bpmKnob.hide() }
-                    else {
-                        val now = System.currentTimeMillis()
-                        if (now - bpmLastTap < 350 && initBpm > 0f) { setBpm(initBpm); bpmLastTap = 0L }
-                        else { Native.fxTap(); bpmLastTap = now }
-                    }
-                    invalidate()
+                removeCallbacks(longPress)
+                if (bpmGesture.up()) {
                 } else if (finger >= 0) {
                     finger = -1
                     down = false
@@ -877,8 +842,8 @@ class FxPadView(ctx: Context) : View(ctx) {
                 dragRow = -1; pressPat = -1
             }
             MotionEvent.ACTION_CANCEL -> {
-                removeCallbacks(longPress); removeCallbacks(bpmHold)
-                bpmPress = false; bpmKnobOn = false; bpmKnob.hide()
+                removeCallbacks(longPress)
+                bpmGesture.cancel()
                 if (finger >= 0) { finger = -1; down = false; touchPad(false) }
                 dragRow = -1; pressPat = -1
                 invalidate()

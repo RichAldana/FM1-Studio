@@ -20,6 +20,10 @@ import android.view.View
  *  - its button shows its number, or the name given it in its settings (an option);
  *  - its clock step (it starts on the next beat, bar, 2 or 4 bars): a tap, the next one;
  *  - a tap on its name or wave: its settings.
+ * 0.90 (option A): ▾ at the end of a lane opens its drawer under it (one at a time; the other lanes go thin): four
+ * tabs, JEU (direction, repeat, volume, pan), SON (♯, cents, A D S R, the EQ's three bands), TEMPS (follows the tempo,
+ * its own tempo, the clock followed, the passage), DÉPART (its start's step and kind, its stop, all its settings).
+ * A knob: pressed then turned (the finger up or down), as the transposition; a double tap: back to its default.
  * Above: the tempo (the FM-1's MIDI clock, else TAP's: a tap is a TAP), CALER (0.55: every loop follows the tempo,
  * each one's fit shown by a badge on its name line: green fine, amber stretched too far: a tap on it, ×2 / ÷2) and
  * STOP (everything, at once).
@@ -39,6 +43,23 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
     var caler = false
     var onCaler: (() -> Unit)? = null
     var onBadge: ((Int) -> Unit)? = null
+    /** 0.90: the slot whose drawer is open (-1 none), its tab; its own tempo's page */
+    var open = -1
+    private var tab = 0
+    var onOrigin: ((Int) -> Unit)? = null
+
+    /** a knob of the drawer: its name, the values it steps through (shown), where it is, its default, what a step does
+     *  ([live]: while turning; else only when let go), and once let go */
+    private class Ctrl(val name: String, val labels: List<String>, val index: () -> Int, val def: Int, val set: (Int) -> Unit, val done: () -> Unit = {})
+    private val ctrls = mutableListOf<Ctrl>()
+    /** the drawer's knob held (-1 none), when it was pressed, whether it turned; the last tap (a double tap: its default) */
+    private var ctrlHeld = -1
+    private var ctrlAt = 0L
+    private var ctrlTurned = false
+    private var lastTapCtrl = -1
+    private var lastTapAt = 0L
+    private val mini = FloatKnob(ctx.resources.displayMetrics.density)
+
     /** the transposition knob: the slot held (-1 none) */
     private var knobSlot = -1
     private val knob = FloatKnob(ctx.resources.displayMetrics.density).apply {
@@ -48,13 +69,16 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
 
     private val info = FloatArray(16)
     private val tempo = FloatArray(3)
+    private val tempoRect = RectF()
+    private var tempoLive = false
+    private val bpmGesture = BpmHold(this, ctx.resources.displayMetrics.density) { tempo[0] }
     private val d = ctx.resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = RectF()
     private val cond = Typeface.create("sans-serif-condensed", Typeface.BOLD)
     private val dash = DashPathEffect(floatArrayOf(6f * d, 4f * d), 0f)
     /** what a touch takes: its place, whether it acts as the finger lands (the slots' buttons: on time) or lifts */
-    private class Hit(val rect: RectF, val onDown: Boolean, val onLong: (() -> Unit)?, val knob: Int, val f: () -> Unit)
+    private class Hit(val rect: RectF, val onDown: Boolean, val onLong: (() -> Unit)?, val knob: Int, val f: () -> Unit, val ctrl: Int = -1)
     private val hits = mutableListOf<Hit>()
     private var downAt: Hit? = null
 
@@ -75,7 +99,7 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
         invalidate()
     }
 
-    private fun hit(rect: RectF, onDown: Boolean = false, onLong: (() -> Unit)? = null, knob: Int = -1, f: () -> Unit) { hits.add(Hit(RectF(rect), onDown, onLong, knob, f)) }
+    private fun hit(rect: RectF, onDown: Boolean = false, onLong: (() -> Unit)? = null, knob: Int = -1, ctrl: Int = -1, f: () -> Unit) { hits.add(Hit(RectF(rect), onDown, onLong, knob, f, ctrl)) }
 
     /** a long press on a loop's number (0.41): its start: the trigger sheet */
     var onTrigger: ((Int) -> Unit)? = null
@@ -122,7 +146,9 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
         p.color = if (onBeat) (if (midi) green else amber) else 0xFF3E4045.toInt()
         c.drawCircle(r.left + 12f * d, r.centerY(), 3.5f * d, p)
         p.color = ink; c.drawText(tTxt, r.centerX() + 6f * d, r.centerY() + 4.5f * d, p)
-        if (!midi || appClock) hit(RectF(r)) { Native.fxTap(); update() }
+        // 0.89: a tap TAP, held a knob, held and let go unturned the starting BPM (BpmHold.kt, as on the effects panel)
+        tempoRect.set(r); tempoLive = !midi || appClock
+        Bpm.note(tempo[0])
         // the app's transport, when the emulated FM-1 is the master on the app's tempo
         if (appClock) {
             val bw = 40f * d
@@ -144,11 +170,186 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
         val top = pad + hh + 6f * d
         val gap = 7f * d
         val lh = (h - top - pad - 3 * gap) / 4f
-        for (i in 0 until 4) drawLane(c, i, pad, top + i * (lh + gap), w - pad, lh)
+        if (open !in 0..3 || bank.slots[open].uri == null) { open = -1 }
+        ctrls.clear()
+        if (open < 0) for (i in 0 until 4) drawLane(c, i, pad, top + i * (lh + gap), w - pad, lh)
+        else {
+            // the open lane as it is, its drawer under it, the others thin
+            val thin = 38f * d
+            val big = maxOf(lh, 84f * d)
+            val drawerH = h - top - pad - big - 3 * thin - 4 * gap
+            var y = top
+            for (i in 0 until 4) {
+                if (i == open) {
+                    drawLane(c, i, pad, y, w - pad, big); y += big + gap
+                    drawDrawer(c, i, pad, y, w - pad, drawerH); y += drawerH + gap
+                } else { drawThin(c, i, pad, y, w - pad, thin); y += thin + gap }
+            }
+        }
         // the transposition knob, over everything, beside the finger
         if (knobSlot >= 0) {
             p.color = 0x99101113.toInt(); c.drawRect(0f, 0f, w, h, p)
             knob.draw(c)
+        }
+        if (ctrlHeld >= 0) {
+            p.color = 0x99101113.toInt(); c.drawRect(0f, 0f, w, h, p)
+            mini.draw(c)
+        }
+        bpmGesture.draw(c)
+    }
+
+    /** a lane, thin (another one's drawer is open): its button (it plays as usual), its name, ▾ */
+    private fun drawThin(c: Canvas, i: Int, x0: Float, y0: Float, x1: Float, th: Float) {
+        val s = bank.slots[i]
+        val state = info[4 * i].toInt()
+        r.set(x0, y0, x1, y0 + th)
+        p.style = Paint.Style.FILL; p.color = 0xFF1B1C1F.toInt(); c.drawRoundRect(r, 10f * d, 10f * d, p)
+        val b = RectF(x0 + 5f * d, y0 + 4f * d, x0 + 5f * d + 64f * d, y0 + th - 4f * d)
+        val (fill, txt) = when (state) { 3, 4 -> green to 0xFF10210F.toInt(); 2 -> red to 0xFF1A0706.toInt(); 1 -> 0xFF1A1F1B.toInt() to 0xFF9FD8A6.toInt(); else -> 0xFF0E0F11.toInt() to dim }
+        p.color = fill; c.drawRoundRect(b, 8f * d, 8f * d, p)
+        p.typeface = cond; p.textAlign = Paint.Align.CENTER; p.textSize = 14f * d; p.color = txt
+        c.drawText(s.short.ifEmpty { "${i + 1}" }, b.centerX(), b.centerY() + 5f * d, p)
+        val empty = state == 0 && !s.busy
+        if (empty) hit(b) { onPick?.invoke(i) }
+        else if (!s.busy) hit(b, onDown = true) { Native.loopTap(i); update() }
+        p.textAlign = Paint.Align.LEFT; p.textSize = 14f * d; p.color = if (empty) dim else ink
+        val ax = x1 - 34f * d
+        c.drawText(ellipsize(if (empty) tr("+ Charger un son", "+ Load a sound") else s.name, ax - b.right - 16f * d), b.right + 10f * d, b.centerY() + 5f * d, p)
+        if (empty) { hit(RectF(b.right, y0, x1, y0 + th)) { onPick?.invoke(i) }; return }
+        r.set(ax, y0 + 6f * d, x1 - 5f * d, y0 + th - 6f * d)
+        p.color = 0xFF2A2B30.toInt(); c.drawRoundRect(r, 6f * d, 6f * d, p)
+        p.textAlign = Paint.Align.CENTER; p.color = amber; p.textSize = 13f * d; c.drawText("▾", r.centerX(), r.centerY() + 4.5f * d, p)
+        hit(RectF(b.right, y0, x1, y0 + th)) { open = i; invalidate() }
+    }
+
+    private val tabNames get() = listOf(tr("JEU", "PLAY"), tr("SON", "SOUND"), tr("TEMPS", "TIME"), tr("DÉPART", "START"))
+
+    /** a lane's drawer: its tabs, then the tab's chips and knobs */
+    private fun drawDrawer(c: Canvas, i: Int, x0: Float, y0: Float, x1: Float, dh: Float) {
+        val s = bank.slots[i]
+        r.set(x0, y0, x1, y0 + dh)
+        p.style = Paint.Style.FILL; p.color = 0xFF222327.toInt(); c.drawRoundRect(r, 12f * d, 12f * d, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0xFF4E4330.toInt(); c.drawRoundRect(r, 12f * d, 12f * d, p)
+        p.style = Paint.Style.FILL
+        val pad = 7f * d
+        // the tabs
+        val tabH = 26f * d
+        val tw = (x1 - x0 - 2 * pad - 3 * 5f * d) / 4f
+        for ((k, n) in tabNames.withIndex()) {
+            r.set(x0 + pad + k * (tw + 5f * d), y0 + pad, x0 + pad + k * (tw + 5f * d) + tw, y0 + pad + tabH)
+            p.color = if (k == tab) amber else 0xFF34363B.toInt(); c.drawRoundRect(r, 7f * d, 7f * d, p)
+            p.typeface = cond; p.textSize = 12.5f * d; p.textAlign = Paint.Align.CENTER; p.color = if (k == tab) 0xFF1E1F22.toInt() else ink
+            c.drawText(n, r.centerX(), r.centerY() + 4.5f * d, p)
+            hit(RectF(r)) { tab = k; invalidate() }
+        }
+        val top = y0 + pad + tabH + 8f * d
+        val area = RectF(x0 + pad, top, x1 - pad, y0 + dh - pad)
+        val chips = ArrayList<Triple<String, Boolean, () -> Unit>>()
+        val knobs = ArrayList<Ctrl>()
+        fun pct(v: Int) = "$v %"
+        fun dbs(v: Int) = if (v > 0) "+$v" else "$v"
+        fun ms(v: Int) = if (v >= 1000) "%.1f s".format(v / 1000f).replace(".0 s", " s") else "$v ms"
+        fun near(list: List<Int>, v: Int) = list.indices.minByOrNull { Math.abs(list[it] - v) } ?: 0
+        val eq = (-12..12).toList()
+        when (tab) {
+            0 -> {
+                for ((k, g) in listOf("→", "←", "↔", "RND", "GLT").withIndex()) chips += Triple(g, s.dir == k) { setDir(i, k) }
+                chips += Triple(if (s.once) tr("1× une fois", "1× once") else tr("↻ en boucle", "↻ looped"), s.once) { mode(i, 1) }
+                val vols = (0..150 step 5).toList()
+                knobs += Ctrl(tr("VOLUME", "VOLUME"), vols.map { pct(it) }, { near(vols, s.volPct) }, vols.indexOf(100), { k -> s.volPct = vols[k]; bank.applySound(i) })
+                val pans = (-100..100 step 5).toList()
+                knobs += Ctrl("PAN", pans.map { if (it == 0) "C" else if (it < 0) "G ${-it}" else "D $it" }, { near(pans, s.panPct) }, pans.indexOf(0), { k -> s.panPct = pans[k]; bank.applySound(i) })
+            }
+            1 -> {
+                val sems = (-12..12).toList()
+                knobs += Ctrl("♯", sems.map { if (it > 0) "+$it" else if (it < 0) "−${-it}" else "±0" }, { s.semi + 12 }, 12,
+                    { k -> Native.loopRender(i, bank.factor(i), LoopTempo.semis(k - 12, s.cents)); Native.loopPrerender(i, LoopTempo.semis(k - 12, s.cents), 3); s.semi = k - 12 },
+                    { bank.apply(i) })
+                val cents = (-50..50).toList()
+                knobs += Ctrl("CENTS", cents.map { dbs(it) }, { s.cents + 50 }, 50, { k -> s.cents = k - 50 }, { bank.apply(i) })
+                val atk = listOf(1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000)
+                knobs += Ctrl("ATT", atk.map { ms(it) }, { near(atk, s.atkMs) }, atk.indexOf(2), { k -> s.atkMs = atk[k]; bank.applySound(i) })
+                val dec = listOf(0, 10, 20, 50, 100, 200, 500, 1000, 2000)
+                knobs += Ctrl("DÉC", dec.map { if (it == 0) "—" else ms(it) }, { near(dec, s.decMs) }, 0, { k -> s.decMs = dec[k]; bank.applySound(i) })
+                val sus = (0..100 step 5).toList()
+                knobs += Ctrl("SUS", sus.map { pct(it) }, { near(sus, s.susPct) }, sus.indexOf(100), { k -> s.susPct = sus[k]; bank.applySound(i) })
+                val rel = listOf(1, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 4000)
+                knobs += Ctrl("REL", rel.map { ms(it) }, { near(rel, s.relMs) }, rel.indexOf(5), { k -> s.relMs = rel[k]; bank.applySound(i) })
+                knobs += Ctrl(tr("GRAVE", "LOW"), eq.map { dbs(it) + " dB" }, { s.eqLo + 12 }, 12, { k -> s.eqLo = k - 12; bank.applyEq(i) })
+                knobs += Ctrl(tr("MÉD", "MID"), eq.map { dbs(it) + " dB" }, { s.eqMid + 12 }, 12, { k -> s.eqMid = k - 12; bank.applyEq(i) })
+                knobs += Ctrl(tr("AIGU", "HIGH"), eq.map { dbs(it) + " dB" }, { s.eqHi + 12 }, 12, { k -> s.eqHi = k - 12; bank.applyEq(i) })
+            }
+            2 -> {
+                chips += Triple(if (s.follow) tr("✓ Suit le tempo", "✓ Follows the tempo") else tr("Suit le tempo", "Follows the tempo"), s.follow) { s.follow = !s.follow; bank.apply(i); invalidate() }
+                chips += Triple(tr("Son tempo : %.0f BPM", "Its tempo: %.0f BPM").format(bank.origin(i)), false) { onOrigin?.invoke(i) }
+                chips += Triple(tr("Horloge : ", "Clock: ") + when (s.sync) { 1 -> "FM-1"; 2 -> tr("émulé", "emulated"); else -> "master" }, s.sync != 0) {
+                    s.sync = (s.sync + 1) % 3; bank.apply(i); invalidate() }
+                chips += Triple(tr("[ ] Passage %.1f → %.1f s", "[ ] Passage %.1f → %.1f s").format(s.from, s.to), false) { onPassage?.invoke(i) }
+            }
+            else -> {
+                chips += Triple(LoopBank.trigShort(s), s.trig == 0) { if (s.trig == 0) { bank.nextQuant(i); invalidate() } else onTrigger?.invoke(i) }
+                chips += Triple(tr("Mode de départ…", "Kind of start…"), false) { onTrigger?.invoke(i) }
+                chips += Triple(tr("Arrêt : ", "Stop: ") + when (s.stop) { 0 -> tr("tout de suite", "at once"); 2 -> tr("fin du passage", "end of pass"); else -> tr("même pas", "same step") }, s.stop != 1) {
+                    s.stop = when (s.stop) { 1 -> 0; 0 -> 2; else -> 1 }; bank.apply(i); invalidate() }
+                chips += Triple(tr("Tous ses réglages…", "All its settings…"), false) { onSettings?.invoke(i) }
+            }
+        }
+        // the chips, in rows
+        var cx = area.left
+        var cy = area.top
+        val chH = 28f * d
+        p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 12.5f * d; p.textAlign = Paint.Align.CENTER
+        for ((label, on, f) in chips) {
+            val cw = maxOf(34f * d, p.measureText(label) + 16f * d)
+            if (cx + cw > area.right && cx > area.left) { cx = area.left; cy += chH + 6f * d }
+            r.set(cx, cy, minOf(cx + cw, area.right), cy + chH)
+            p.color = if (on) 0xFF4A3620.toInt() else 0xFF2E2F34.toInt(); c.drawRoundRect(r, 7f * d, 7f * d, p)
+            if (on) { p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = amber; c.drawRoundRect(r, 7f * d, 7f * d, p); p.style = Paint.Style.FILL }
+            p.color = if (on) 0xFFF7C489.toInt() else ink
+            c.drawText(ellipsize(label, r.width() - 10f * d), r.centerX(), r.centerY() + 4.5f * d, p)
+            hit(RectF(r)) { f(); invalidate() }
+            cx = r.right + 6f * d
+        }
+        if (chips.isNotEmpty()) cy += chH + 10f * d
+        // the knobs, in a grid (up to 5 a row)
+        if (knobs.isEmpty()) return
+        val perRow = minOf(5, maxOf(3, (area.width() / (64f * d)).toInt()))
+        val rows = (knobs.size + perRow - 1) / perRow
+        val cellW = area.width() / perRow
+        val cellH = minOf(92f * d, (area.bottom - cy) / rows)
+        if (cellH < 34f * d) return
+        // its name and value on one line under it (two when there is room)
+        val two = cellH >= 70f * d
+        val under = if (two) 30f * d else 17f * d
+        val rad = minOf(cellW * 0.32f, (cellH - under - 4f * d) / 2f).coerceAtLeast(8f * d)
+        for ((k, ct) in knobs.withIndex()) {
+            val col = k % perRow; val row = k / perRow
+            val kx = area.left + cellW * (col + 0.5f)
+            val ky = cy + row * cellH + rad + 2f * d
+            val n = ct.labels.size
+            val idx = ct.index().coerceIn(0, n - 1)
+            val frac = if (n > 1) idx / (n - 1f) else 0f
+            p.style = Paint.Style.FILL; p.color = 0xFF2A2B30.toInt(); c.drawCircle(kx, ky, rad, p)
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = 0xFF46484E.toInt(); c.drawCircle(kx, ky, rad, p)
+            p.strokeWidth = 3.5f * d; p.strokeCap = Paint.Cap.ROUND
+            val changed = idx != ct.def
+            p.color = if (changed) amber else 0xFF6B6D73.toInt()
+            r.set(kx - rad + 4f * d, ky - rad + 4f * d, kx + rad - 4f * d, ky + rad - 4f * d)
+            c.drawArc(r, 135f, 270f * frac, false, p)
+            val a = Math.toRadians(135.0 + 270.0 * frac)
+            p.strokeWidth = 2f * d; p.color = ink
+            c.drawLine(kx, ky, kx + Math.cos(a).toFloat() * (rad - 6f * d), ky + Math.sin(a).toFloat() * (rad - 6f * d), p)
+            p.strokeCap = Paint.Cap.BUTT; p.style = Paint.Style.FILL
+            p.typeface = cond; p.textAlign = Paint.Align.CENTER
+            if (two) {
+                p.textSize = 10.5f * d; p.color = dim; c.drawText(ct.name, kx, ky + rad + 12f * d, p)
+                p.textSize = 12f * d; p.color = if (changed) 0xFFF7C489.toInt() else ink; c.drawText(ct.labels[idx], kx, ky + rad + 25f * d, p)
+            } else {
+                p.textSize = 11.5f * d; p.color = if (changed) 0xFFF7C489.toInt() else ink
+                c.drawText(ellipsize(ct.name + " " + ct.labels[idx], cellW - 4f * d), kx, ky + rad + 14f * d, p)
+            }
+            ctrls += ct
+            hit(RectF(area.left + cellW * col, cy + row * cellH, area.left + cellW * (col + 1), cy + (row + 1) * cellH), ctrl = ctrls.size - 1) {}
         }
     }
 
@@ -292,13 +493,24 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
             hit(RectF(delR.left, delR.top - 6f * d, delR.right, delR.bottom + 4f * d)) { bank.clear(i); invalidate() }
             x = delR.right + 6f * d
         }
+        // 0.90: ▾ its drawer (▴ open), at the very right
+        var rxT = rx
+        if (!empty && !s.busy) {
+            val ar = RectF(rx - 30f * d, cy, rx, cy + ch)
+            p.style = Paint.Style.FILL; p.color = if (open == i) 0xFF4A3620.toInt() else 0xFF2A2B30.toInt(); c.drawRoundRect(ar, 6f * d, 6f * d, p)
+            if (open == i) { p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = amber; c.drawRoundRect(ar, 6f * d, 6f * d, p); p.style = Paint.Style.FILL }
+            p.color = amber; p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 13f * d
+            c.drawText(if (open == i) "▴" else "▾", ar.centerX(), ar.centerY() + 4.5f * d, p)
+            hit(RectF(ar.left - 2f * d, ar.top - 6f * d, ar.right + 2f * d, ar.bottom + 4f * d)) { open = if (open == i) -1 else i; invalidate() }
+            rxT = ar.left - 5f * d
+        }
         var tTxt = if (empty) "—" else LoopBank.trigShort(s)
         p.typeface = cond; p.textSize = 11.5f * d
-        if (!empty && s.trig == 0 && p.measureText(tTxt) + 14f * d > rx - x - 4f * d) tTxt = LoopBank.quantName(s.quant).uppercase()   // (short of room: just the step)
+        if (!empty && s.trig == 0 && p.measureText(tTxt) + 14f * d > rxT - x - 4f * d) tTxt = LoopBank.quantName(s.quant).uppercase()   // (short of room: just the step)
         val clock = s.trig == 0
-        val tw = minOf(p.measureText(tTxt) + 14f * d, rx - x - 4f * d)
+        val tw = minOf(p.measureText(tTxt) + 14f * d, rxT - x - 4f * d)
         if (tw > 30f * d) {
-            r.set(rx - tw, cy, rx, cy + ch)
+            r.set(rxT - tw, cy, rxT, cy + ch)
             p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d
             p.color = if (clock) 0xFF4E7FB8.toInt() else 0xFF8A6FB0.toInt()
             c.drawRoundRect(r, 6f * d, 6f * d, p)
@@ -361,8 +573,22 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (tempoLive && tempoRect.contains(e.x, e.y)) { bpmGesture.down(e.x, e.y); return true }
                 // (the first that holds the point: the chips are listed before the lane's body)
                 val h = hits.firstOrNull { it.rect.contains(e.x, e.y) }
+                if (h != null && h.ctrl >= 0 && h.ctrl < ctrls.size) {
+                    // a drawer's knob: pressed, it floats beside the finger; turned by going up or down
+                    ctrlHeld = h.ctrl; ctrlAt = System.currentTimeMillis(); ctrlTurned = false
+                    val ct = ctrls[ctrlHeld]
+                    mini.labels = ct.labels; mini.title = ct.name
+                    mini.stepDp = if (ct.labels.size > 40) 6f else if (ct.labels.size > 20) 10f else 16f
+                    mini.show(e.x, e.y, ct.index().coerceIn(0, ct.labels.size - 1), false, width.toFloat(), height.toFloat())
+                    performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    downAt = null
+                    invalidate()
+                    return true
+                }
                 if (h != null && h.knob >= 0) {
                     // ♯ held: the knob beside the finger (on its left: the hand does not hide it), its neighbours made ahead
                     knobSlot = h.knob
@@ -380,7 +606,25 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
                 if (h?.onLong != null) postDelayed(longPress, 500)
                 return true
             }
-            MotionEvent.ACTION_UP -> if (knobSlot >= 0) {
+            MotionEvent.ACTION_UP -> if (bpmGesture.up()) {
+                update()
+            } else if (ctrlHeld >= 0) {
+                val k = ctrlHeld
+                ctrlHeld = -1; mini.hide()
+                val ct = ctrls.getOrNull(k)
+                if (ct != null) {
+                    if (ctrlTurned) ct.done()
+                    else if (System.currentTimeMillis() - ctrlAt < 300) {
+                        // a tap; two: back to its default
+                        val now = System.currentTimeMillis()
+                        if (lastTapCtrl == k && now - lastTapAt < 450) {
+                            ct.set(ct.def); ct.done(); lastTapCtrl = -1
+                            performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+                        } else { lastTapCtrl = k; lastTapAt = now }
+                    }
+                }
+                invalidate()
+            } else if (knobSlot >= 0) {
                 // let go: the value stays (kept with the slot's settings), the knob goes
                 val i = knobSlot
                 knobSlot = -1; knob.hide()
@@ -393,7 +637,16 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
                 if (!longFired && h != null && h.rect == downAt?.rect) { performClick(); h.f() }   // (redrawn meanwhile: the same place)
                 downAt = null; longFired = false
             }
-            MotionEvent.ACTION_MOVE -> if (knobSlot >= 0) {
+            MotionEvent.ACTION_MOVE -> if (bpmGesture.active) {
+                bpmGesture.move(e.x, e.y)
+            } else if (ctrlHeld >= 0) {
+                if (mini.move(e.y)) {
+                    ctrls.getOrNull(ctrlHeld)?.set(mini.index)
+                    ctrlTurned = true
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    invalidate()
+                }
+            } else if (knobSlot >= 0) {
                 if (knob.move(e.y)) {
                     // a step: heard at once (made ahead), felt, and its neighbours made in turn
                     val s = bank.slots[knobSlot]
@@ -405,6 +658,8 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
                 }
             } else if (downAt?.onLong != null && !downAt!!.rect.contains(e.x, e.y)) removeCallbacks(longPress)
             MotionEvent.ACTION_CANCEL -> {
+                bpmGesture.cancel()
+                if (ctrlHeld >= 0) { ctrls.getOrNull(ctrlHeld)?.let { if (ctrlTurned) it.done() }; ctrlHeld = -1; mini.hide() }
                 removeCallbacks(longPress); downAt = null
                 if (knobSlot >= 0) { val i = knobSlot; knobSlot = -1; knob.hide(); bank.slots[i].semi = knob.index - 12; bank.apply(i); invalidate() }
             }

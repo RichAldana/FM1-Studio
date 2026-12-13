@@ -1105,3 +1105,102 @@ pub extern "system" fn Java_app_fm1mix_Native_sceneInfo(env: JNIEnv, _c: JClass,
 pub extern "system" fn Java_app_fm1mix_Native_fxPrepare(_e: JNIEnv, _c: JClass, track: jint, index: jint) {
     let _ = std::panic::catch_unwind(|| crate::fx::prepare(track.max(0) as usize, index));
 }
+
+// ------------------------------------------------------------------ the bank pads and their sequencer (pads.rs, 0.89)
+
+/// A sound into pad `pad`: `data` interleaved by `channels` at `rate`, cut at 30 s. Its length (s), or -1.
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padLoad(env: JNIEnv, _c: JClass, pad: jint, data: JFloatArray, channels: jint, rate: jint) -> jfloat {
+    let n = env.get_array_length(&data).unwrap_or(0).max(0) as usize;
+    let mut buf = vec![0f32; n];
+    if env.get_float_array_region(&data, 0, &mut buf).is_err() { return -1.0; }
+    let r = std::panic::catch_unwind(|| crate::pads::load(pad.max(0) as usize, &buf, channels.max(0) as usize, rate.max(0) as u32));
+    match r { Ok(Ok(s)) => s as jfloat, _ => -1.0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padClear(_e: JNIEnv, _c: JClass, pad: jint) { crate::pads::clear(pad.max(0) as usize); }
+
+/// A pad's settings: volume (1: as is), pan (-1..1), pitch (semitones), reversed, gate, choke group (0 none)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padSet(_e: JNIEnv, _c: JClass, pad: jint, gain: jfloat, pan: jfloat, semis: jfloat,
+    reverse: jni::sys::jboolean, gate: jni::sys::jboolean, choke: jint) {
+    crate::pads::set(pad.max(0) as usize, gain, pan, semis, reverse != 0, gate != 0, choke.clamp(0, 8) as u8);
+}
+
+/// A touch on a pad (velocity 1..127); `record`: written into the pattern while it plays
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padHit(_e: JNIEnv, _c: JClass, pad: jint, vel: jint, record: jni::sys::jboolean) {
+    crate::pads::hit(pad.max(0) as usize, vel.clamp(1, 127) as u8, record != 0);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padRelease(_e: JNIEnv, _c: JClass, pad: jint) { crate::pads::release(pad.max(0) as usize); }
+
+/// One step of the pattern: pad `pad` at step `step`, velocity `vel` (0: none)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padCell(_e: JNIEnv, _c: JClass, step: jint, pad: jint, vel: jint) {
+    crate::pads::set_cell(step.max(0) as usize, pad.max(0) as usize, vel.clamp(0, 127) as u8);
+}
+
+/// The whole pattern: `steps`, and `cells` (64 steps × 16 pads, velocities)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padPattern(env: JNIEnv, _c: JClass, steps: jint, cells: jni::objects::JByteArray) {
+    let n = env.get_array_length(&cells).unwrap_or(0).max(0) as usize;
+    let mut buf = vec![0i8; n];
+    if env.get_byte_array_region(&cells, 0, &mut buf).is_err() { return; }
+    let v: Vec<u8> = buf.iter().map(|&b| b as u8).collect();
+    crate::pads::set_pattern(steps.max(1) as usize, &v);
+}
+
+/// The pattern as it is now (64 × 16 velocities: recording changes it)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padCells(env: JNIEnv, _c: JClass, out: jni::objects::JByteArray) {
+    let v: Vec<i8> = crate::pads::cells().iter().map(|&b| b as i8).collect();
+    let _ = env.set_byte_array_region(&out, 0, &v);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padSteps(_e: JNIEnv, _c: JClass, steps: jint) { crate::pads::set_steps(steps.max(1) as usize); }
+
+/// Swing: how late every second sixteenth comes, in sixteenths (0..0.75)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padSwing(_e: JNIEnv, _c: JClass, swing: jfloat) { crate::pads::set_swing(swing); }
+
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padPlay(_e: JNIEnv, _c: JClass, on: jni::sys::jboolean) { crate::pads::play(on != 0); }
+
+/// The pads' volume (1: as is)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padGain(_e: JNIEnv, _c: JClass, g: jfloat) {
+    crate::pads::GAIN.store(g.clamp(0.0, 4.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// [playing, step (float, -1 none), steps] then the 16 pads' lights (0..1)
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padInfo(env: JNIEnv, _c: JClass, out: JFloatArray) {
+    let mut v = [0f32; 3 + crate::pads::PADS];
+    crate::pads::info(&mut v);
+    let _ = env.set_float_array_region(&out, 0, &v);
+}
+
+/// Pad `pad`'s sound as it holds it (44.1 kHz stereo 16-bit), for a project; null when empty
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padPcm(env: JNIEnv, _c: JClass, pad: jint) -> jni::sys::jshortArray {
+    let Some(b) = crate::pads::pcm(pad.max(0) as usize) else { return std::ptr::null_mut() };
+    match env.new_short_array(b.len() as i32) {
+        Ok(a) => { let _ = env.set_short_array_region(&a, 0, &b); a.into_raw() }
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// The pattern played `repeats` times at `bpm`, as a sound (44.1 kHz stereo 16-bit); null when nothing plays
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padBounce(env: JNIEnv, _c: JClass, bpm: jfloat, repeats: jint) -> jni::sys::jshortArray {
+    let r = std::panic::catch_unwind(|| crate::pads::bounce(bpm as f64, repeats.clamp(1, 64) as usize));
+    let Ok(Some(b)) = r else { return std::ptr::null_mut() };
+    match env.new_short_array(b.len() as i32) {
+        Ok(a) => { let _ = env.set_short_array_region(&a, 0, &b); a.into_raw() }
+        Err(_) => std::ptr::null_mut(),
+    }
+}

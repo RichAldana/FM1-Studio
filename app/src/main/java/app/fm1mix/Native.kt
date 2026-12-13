@@ -164,6 +164,33 @@ object Native {
     /** milliseconds of stream waiting */
     external fun radioQueuedMs(): Int
 
+    // the bank pads and their sequencer (native/src/pads.rs, SeqView.kt, 0.89)
+    /** A sound into [pad] (0..15): [data] interleaved by [channels] at [rate], cut at 30 s. Its length (s), or -1. */
+    external fun padLoad(pad: Int, data: FloatArray, channels: Int, rate: Int): Float
+    external fun padClear(pad: Int)
+    /** volume (1: as is), pan (-1..1), pitch (semitones), reversed, gate (as long as held), choke group (0 none) */
+    external fun padSet(pad: Int, gain: Float, pan: Float, semis: Float, reverse: Boolean, gate: Boolean, choke: Int)
+    /** a touch (velocity 1..127); [record]: written into the pattern at the nearest step while it plays */
+    external fun padHit(pad: Int, vel: Int, record: Boolean)
+    external fun padRelease(pad: Int)
+    /** one cell of the pattern: velocity (0: none) */
+    external fun padCell(step: Int, pad: Int, vel: Int)
+    /** the whole pattern: [cells] 64 steps × 16 pads */
+    external fun padPattern(steps: Int, cells: ByteArray)
+    /** the pattern as it is now (recording changes it), 64 × 16 */
+    external fun padCells(out: ByteArray)
+    external fun padSteps(steps: Int)
+    /** how late every second sixteenth comes, in sixteenths (0..0.75) */
+    external fun padSwing(swing: Float)
+    external fun padPlay(on: Boolean)
+    external fun padGain(g: Float)
+    /** [playing, step (float, -1 none), steps] then the 16 pads' lights (0..1): 19 values */
+    external fun padInfo(out: FloatArray)
+    /** pad [pad]'s sound as it holds it (44.1 kHz stereo 16-bit), for a project; null when empty */
+    external fun padPcm(pad: Int): ShortArray?
+    /** the pattern played [repeats] times at [bpm] (44.1 kHz stereo 16-bit, with what still rings); null when nothing plays */
+    external fun padBounce(bpm: Float, repeats: Int): ShortArray?
+
     // the loop player (native/src/loops.rs, LoopsView.kt)
     /** A sound into [slot]: [data] interleaved by [channels] at [rate], cut at 30 s. Its length (s), or -1. */
     external fun loopLoad(slot: Int, data: FloatArray, channels: Int, rate: Int): Float

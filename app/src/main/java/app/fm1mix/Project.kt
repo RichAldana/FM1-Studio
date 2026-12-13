@@ -41,16 +41,18 @@ object Project {
     const val MAIL_MB = 20
 
     /** What a project file holds, read: the loops' sounds already out as files. */
-    class Read(val json: JSONObject, val state: ByteArray?, val pkg: ByteArray?, val loops: Map<Int, File>)
+    class Read(val json: JSONObject, val state: ByteArray?, val pkg: ByteArray?, val loops: Map<Int, File>, val pads: Map<Int, File> = emptyMap())
 
     /** The project at one moment: what the screen knows ([json]), the firmware's memory and package, the loops' sounds
      *  (stereo 16-bit at 44.1 kHz). Taken once, written as often as asked (saved, exported, sent). */
-    class Snapshot(val name: String, val json: JSONObject, val state: ByteArray?, val pkg: ByteArray?, val loops: Map<Int, ShortArray>) {
+    class Snapshot(val name: String, val json: JSONObject, val state: ByteArray?, val pkg: ByteArray?, val loops: Map<Int, ShortArray>,
+                   /** 0.89: the sequencer's pads' sounds (pad1.wav … pad16.wav) */
+                   val pads: Map<Int, ShortArray> = emptyMap()) {
         /** its size written, about: [light] without the sounds, [flac] with them compressed (about 55 %, music) */
         fun size(light: Boolean, flac: Boolean): Long {
             val base = (state?.size ?: 0).toLong() * 6 / 10 + (pkg?.size ?: 0) + json.toString().length / 3 + 2000
             if (light) return base
-            val pcm = loops.values.sumOf { it.size.toLong() * 2 + 44 }
+            val pcm = loops.values.sumOf { it.size.toLong() * 2 + 44 } + pads.values.sumOf { it.size.toLong() * 2 + 44 }
             return base + if (flac) pcm * 55 / 100 else pcm * 92 / 100
         }
     }
@@ -96,6 +98,11 @@ object Project {
                 val f = if (flac) Native.flacEncode(pcm, 2, 44100) else null
                 if (f != null) store("loop${i + 1}.flac", f)
                 else put("loop${i + 1}.wav", WavIO.write(FloatArray(pcm.size) { pcm[it] / 32768f }, 2, 44100, 16))
+            }
+            if (!light) for ((i, pcm) in s.pads) {
+                val f = if (flac) Native.flacEncode(pcm, 2, 44100) else null
+                if (f != null) store("pad${i + 1}.flac", f)
+                else put("pad${i + 1}.wav", WavIO.write(FloatArray(pcm.size) { pcm[it] / 32768f }, 2, 44100, 16))
             }
         }
     }
@@ -145,6 +152,7 @@ object Project {
         var state: ByteArray? = null
         var pkg: ByteArray? = null
         val loops = HashMap<Int, File>()
+        val pads = HashMap<Int, File>()
         ZipInputStream(input.buffered(1 shl 16)).use { z ->
             while (true) {
                 val e = z.nextEntry ?: break
@@ -159,6 +167,13 @@ object Project {
                         f.outputStream().use { z.copyTo(it) }
                         loops[i] = f
                     }
+                    n.matches(Regex("pad([1-9]|1[0-6])\\.(wav|flac)")) -> {
+                        val i = n.removePrefix("pad").substringBefore('.').toInt() - 1
+                        val f = File(dir, "$tag-p${i + 1}.wav")
+                        if (n.endsWith(".flac")) f.writeBytes(Native.flacToWav(z.readBytes()) ?: throw IllegalStateException(tr("son ${n} illisible", "unreadable sound ${n}")))
+                        else f.outputStream().use { z.copyTo(it) }
+                        pads[i] = f
+                    }
                     n.matches(Regex("loop[1-4]\\.flac")) -> {
                         val i = n[4] - '1'
                         val wav = Native.flacToWav(z.readBytes()) ?: throw IllegalStateException(tr("son ${n} illisible", "unreadable sound ${n}"))
@@ -171,7 +186,7 @@ object Project {
         }
         val j = json ?: throw IllegalStateException(tr("ce n'est pas un projet FM1 Mix", "not an FM1 Mix project"))
         if (j.optString("format") != FORMAT) throw IllegalStateException(tr("ce n'est pas un projet FM1 Mix", "not an FM1 Mix project"))
-        return Read(j, state, pkg, loops)
+        return Read(j, state, pkg, loops, pads)
     }
 
     /** The projects the app saved, newest first: (name, uri, when saved in ms). */

@@ -41,6 +41,8 @@ object InterfaceChoices {
             0.3f, 0.3f, true),
         Fn("motion", "Motion", "Motion", "Le panneau de gestion des motions (inactif par défaut). Les motions du pad d'effets restent jouables et enregistrables sans lui", "The motions' management panel (off by default). The effects pad's motions still play and record without it",
             0.0f, 0.0f, true),
+        Fn("seq", "Séquenceur", "Sequencer", "Seize pads de la banque de sons et leur séquenceur, sur l'horloge des boucles", "Sixteen pads of the sound bank and their sequencer, on the loops' clock",
+            0.3f, 0.1f, true),
         Fn("rec", "Enregistreur", "Recorder", "L'enregistrement en fichiers, sources au choix", "Recording to files, sources of your choice",
             0.7f, 0.3f, true),
         Fn("radio", "Radio web", "Web radio", "Une radio du monde comme source", "A radio from anywhere as a source",
@@ -68,7 +70,7 @@ object InterfaceChoices {
 
     /** the three made by the app */
     fun builtIn(): List<Choice> = listOf(
-        Choice(tr("Jeu minimal · le moins de retard", "Minimal · the least delay"), setOf("fx", "loops", "motion", "rec", "radio"), true, AUTO, 1, true),
+        Choice(tr("Jeu minimal · le moins de retard", "Minimal · the least delay"), setOf("fx", "loops", "motion", "rec", "radio", "seq"), true, AUTO, 1, true),
         Choice(tr("Jeu avec boucles et effets", "Play with loops and effects"), setOf("motion", "radio"), true, AUTO, 1, true),
         Choice(tr("Toutes les fonctions, sauf Motion", "Every function but Motion"), setOf("motion"), false, AUTO, 4, true),
     )
