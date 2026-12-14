@@ -1124,8 +1124,8 @@ pub extern "system" fn Java_app_fm1mix_Native_padClear(_e: JNIEnv, _c: JClass, p
 /// A pad's settings: volume (1: as is), pan (-1..1), pitch (semitones), reversed, gate, choke group (0 none)
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_padSet(_e: JNIEnv, _c: JClass, pad: jint, gain: jfloat, pan: jfloat, semis: jfloat,
-    reverse: jni::sys::jboolean, gate: jni::sys::jboolean, choke: jint) {
-    crate::pads::set(pad.max(0) as usize, gain, pan, semis, reverse != 0, gate != 0, choke.clamp(0, 8) as u8);
+    dir: jint, looped: jni::sys::jboolean, gate: jni::sys::jboolean, choke: jint, atk: jfloat, dec: jfloat, sus: jfloat, rel: jfloat) {
+    crate::pads::set(pad.max(0) as usize, gain, pan, semis, dir.clamp(0, 2) as u8, looped != 0, gate != 0, choke.clamp(0, 8) as u8, atk, dec, sus, rel);
 }
 
 /// A touch on a pad (velocity 1..127); `record`: written into the pattern while it plays
@@ -1179,7 +1179,7 @@ pub extern "system" fn Java_app_fm1mix_Native_padGain(_e: JNIEnv, _c: JClass, g:
 /// [playing, step (float, -1 none), steps] then the 16 pads' lights (0..1)
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_padInfo(env: JNIEnv, _c: JClass, out: JFloatArray) {
-    let mut v = [0f32; 3 + crate::pads::PADS];
+    let mut v = [0f32; 3 + 2 * crate::pads::PADS];
     crate::pads::info(&mut v);
     let _ = env.set_float_array_region(&out, 0, &v);
 }
@@ -1210,4 +1210,21 @@ pub extern "system" fn Java_app_fm1mix_Native_padBounce(env: JNIEnv, _c: JClass,
 pub extern "system" fn Java_app_fm1mix_Native_padEnable(_e: JNIEnv, _c: JClass, on: jni::sys::jboolean) {
     crate::pads::ENABLED.store(on != 0, std::sync::atomic::Ordering::Relaxed);
     if on == 0 { crate::pads::play(false); }
+}
+
+/// Pad `pad` through its own effect (fx.rs track 7 + pad) or dry
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padFx(_e: JNIEnv, _c: JClass, pad: jint, on: jni::sys::jboolean) {
+    if (0..crate::pads::PADS as i32).contains(&pad) { crate::pads::FX_ON[pad as usize].store(on != 0, std::sync::atomic::Ordering::Relaxed); }
+}
+
+/// Pad `pad`'s gesture on its effect: (beat in the pattern, x, y, down 0/1) one after the other
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padGesture(env: JNIEnv, _c: JClass, pad: jint, pts: JFloatArray) {
+    let n = env.get_array_length(&pts).unwrap_or(0).max(0) as usize;
+    let mut v = vec![0f32; n];
+    if env.get_float_array_region(&pts, 0, &mut v).is_err() { return; }
+    let mut g: Vec<(f32, f32, f32, bool)> = v.chunks_exact(4).map(|c| (c[0], c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0), c[3] > 0.5)).collect();
+    g.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    crate::pads::set_gesture(pad.max(0) as usize, g);
 }

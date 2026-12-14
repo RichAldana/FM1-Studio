@@ -24,7 +24,6 @@ pub const MAX_STEPS: usize = 64;
 const SR: f64 = crate::loops::SR;
 const MAX_SECONDS: f64 = 30.0;
 const VOICES: usize = 24;
-const FADE_IN: f32 = 1.0 / 8.0;
 /// frames of a voice cut (a pad played again, a choke, a gate let go)
 const FADE_OUT: u32 = 220;
 
@@ -35,13 +34,22 @@ struct Pad {
     gain: f32,
     pan: f32,
     rate: f64,
-    reverse: bool,
+    /// 0.91: 0 forward, 1 backward, 2 there and back
+    dir: u8,
+    /// played again from its start (or back and forth) as long as it is held / until its next step
+    looped: bool,
     gate: bool,
     choke: u8,
+    /// its envelope: attack, decay, release in seconds, sustain 0..1
+    atk: f32,
+    dec: f32,
+    sus: f32,
+    rel: f32,
 }
 
 impl Pad {
-    const EMPTY: Pad = Pad { buf: None, frames: 0, gain: 1.0, pan: 0.0, rate: 1.0, reverse: false, gate: false, choke: 0 };
+    const EMPTY: Pad = Pad { buf: None, frames: 0, gain: 1.0, pan: 0.0, rate: 1.0, dir: 0, looped: false, gate: false, choke: 0,
+        atk: 0.001, dec: 0.0, sus: 1.0, rel: 0.005 };
 }
 
 #[derive(Clone)]
@@ -51,10 +59,20 @@ struct Voice {
     frames: usize,
     pos: f64,
     rate: f64,
-    reverse: bool,
+    /// +1 forward, -1 backward (there and back: it turns at the ends)
+    sign: f64,
+    ping: bool,
+    looped: bool,
     gl: f32,
     gr: f32,
-    fade_in: f32,
+    /// the envelope: its stage (0 attack, 1 decay, 2 sustain, 3 release), level, steps a frame
+    stage: u8,
+    env: f32,
+    a_inc: f32,
+    d_dec: f32,
+    sus: f32,
+    rel_frames: f32,
+    r_dec: f32,
     /// frames left of its fade out (0: none)
     out: u32,
     /// at its start: frames to wait in this block (a step falls inside the block)
@@ -79,6 +97,9 @@ struct State {
     /// the beat kept here when the loops are off (their grid not made)
     own_beat: f64,
     levels: [f32; PADS],
+    /// 0.92: each pad's gesture on its effect's pad, over the pattern (beat in the pattern, x, y, finger down)
+    gestures: Vec<Vec<(f32, f32, f32, bool)>>,
+    touching: [bool; PADS],
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -89,10 +110,14 @@ static RELEASE: [AtomicBool; PADS] = [const { AtomicBool::new(false) }; PADS];
 static PLAY_ASK: AtomicU8 = AtomicU8::new(0);          // 1 start, 2 stop
 /// 0.90.3: the sequencer's ⏻ (asleep: nothing is done in the audio thread)
 pub static ENABLED: AtomicBool = AtomicBool::new(false);
+/// 0.92: each pad through its own effect (fx.rs track PAD_FIRST + pad) or dry
+pub static FX_ON: [AtomicBool; PADS] = [const { AtomicBool::new(false) }; PADS];
 pub static GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
 /// the screen's view: playing, the step (float, -1 none), the steps
 static INFO: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static LEVEL: [AtomicU32; PADS] = [const { AtomicU32::new(0) }; PADS];
+/// 0.91: where each pad's newest voice is in its sound (0..1; -1: none), for the screen
+static PROG: [AtomicU32; PADS] = [const { AtomicU32::new(0xbf80_0000) }; PADS];
 
 fn new_state() -> State {
     State {
@@ -109,6 +134,8 @@ fn new_state() -> State {
         last_bpf: 0.0,
         own_beat: 0.0,
         levels: [0.0; PADS],
+        gestures: vec![Vec::new(); PADS],
+        touching: [false; PADS],
     }
 }
 
@@ -151,15 +178,20 @@ pub fn clear(i: usize) {
 }
 
 /// A pad's settings: volume (1.0: as it is), pan (-1..1), pitch in semitones, reversed, gate, choke group (0 none)
-pub fn set(i: usize, gain: f32, pan: f32, semis: f32, reverse: bool, gate: bool, choke: u8) {
+pub fn set(i: usize, gain: f32, pan: f32, semis: f32, dir: u8, looped: bool, gate: bool, choke: u8, atk_ms: f32, dec_ms: f32, sus: f32, rel_ms: f32) {
     if i >= PADS { return; }
     with(|s| {
         let p = &mut s.pads[i];
         p.gain = gain.clamp(0.0, 4.0);
         p.pan = pan.clamp(-1.0, 1.0);
         p.rate = 2f64.powf(semis.clamp(-24.0, 24.0) as f64 / 12.0);
-        p.reverse = reverse;
+        p.dir = dir.min(2);
+        p.looped = looped;
         p.gate = gate;
+        p.atk = (atk_ms / 1000.0).clamp(0.0005, 10.0);
+        p.dec = (dec_ms / 1000.0).clamp(0.0, 10.0);
+        p.sus = sus.clamp(0.0, 1.0);
+        p.rel = (rel_ms / 1000.0).clamp(0.001, 10.0);
         p.choke = choke;
     });
 }
@@ -187,6 +219,13 @@ pub fn set_pattern(steps: usize, cells: &[u8]) {
     });
 }
 
+/// Pad `i`'s gesture on its effect, over the pattern: (beat from the pattern's start, x, y, finger down), sorted
+pub fn set_gesture(i: usize, pts: Vec<(f32, f32, f32, bool)>) {
+    if i >= PADS { return; }
+    let old = with(|s| std::mem::replace(&mut s.gestures[i], pts));
+    drop(old);
+}
+
 pub fn set_steps(steps: usize) { with(|s| s.steps = steps.clamp(1, MAX_STEPS)); }
 pub fn set_swing(sw: f32) { with(|s| s.swing = sw.clamp(0.0, 0.75)); }
 
@@ -201,6 +240,7 @@ pub fn play(on: bool) { PLAY_ASK.store(if on { 1 } else { 2 }, Relaxed); }
 pub fn info(out: &mut [f32]) {
     for k in 0..3 { if k < out.len() { out[k] = f32::from_bits(INFO[k].load(Relaxed)); } }
     for p in 0..PADS { if 3 + p < out.len() { out[3 + p] = f32::from_bits(LEVEL[p].load(Relaxed)); } }
+    for p in 0..PADS { if 3 + PADS + p < out.len() { out[3 + PADS + p] = f32::from_bits(PROG[p].load(Relaxed)); } }
 }
 
 // ------------------------------------------------------------------ the audio thread
@@ -242,16 +282,28 @@ fn start(s: &mut State, pad: usize, vel: u8, wait: usize) {
     }
     let g = p.gain * (vel as f32 / 127.0);
     let a = (p.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+    let back = p.dir == 1;
     s.voices.push(Voice {
-        pad, frames: p.frames, pos: if p.reverse { (p.frames - 1) as f64 } else { 0.0 }, rate: p.rate, reverse: p.reverse,
+        pad, frames: p.frames, pos: if back { (p.frames - 1) as f64 } else { 0.0 }, rate: p.rate, sign: if back { -1.0 } else { 1.0 },
+        ping: p.dir == 2, looped: p.looped,
         gl: g * a.cos() * std::f32::consts::SQRT_2, gr: g * a.sin() * std::f32::consts::SQRT_2,
-        fade_in: 0.0, out: 0, wait, buf: Some(buf),
+        stage: 0, env: 0.0, a_inc: 1.0 / (p.atk * SR as f32).max(1.0),
+        d_dec: if p.dec > 0.0 { (1.0 - p.sus) / (p.dec * SR as f32) } else { 1.0 }, sus: p.sus,
+        rel_frames: (p.rel * SR as f32).max(1.0), r_dec: 0.0,
+        out: 0, wait, buf: Some(buf),
     });
     s.levels[pad] = 1.0;
 }
 
+/// pad `pad`'s voices go into their release (a finger lifted, the pattern stopped)
+fn release_pad(s: &mut State, pad: usize) {
+    for v in s.voices.iter_mut() {
+        if v.pad == pad && v.out == 0 && v.stage != 3 { v.stage = 3; v.r_dec = v.env.max(1e-4) / v.rel_frames; }
+    }
+}
+
 /// One block: `out` (stereo interleaved, the 16-bit scale) gets the pads added
-pub fn process(out: &mut [f32], n2: usize) {
+pub fn process(out: &mut [f32], n2: usize, fxbus: &mut [f32]) {
     let n = n2 / 2;
     if n == 0 || out.len() < n2 || !ENABLED.load(Relaxed) { return; }
     let mut g = match STATE.try_lock() { Ok(g) => g, Err(_) => return };
@@ -275,16 +327,14 @@ pub fn process(out: &mut [f32], n2: usize) {
         }
         2 => {
             s.playing = false;
-            for v in s.voices.iter_mut() { if s.pads[v.pad].gate && v.out == 0 { v.out = FADE_OUT; } }
+            for p in 0..PADS { if s.pads[p].gate || s.pads[p].looped { release_pad(s, p); } }
         }
         _ => {}
     }
     let steps = s.steps.clamp(1, MAX_STEPS) as i64;
     // the touches first: a step of this block they record is then skipped
     for p in 0..PADS {
-        if RELEASE[p].swap(false, Relaxed) && s.pads[p].gate {
-            for v in s.voices.iter_mut() { if v.pad == p && v.out == 0 { v.out = FADE_OUT; } }
-        }
+        if RELEASE[p].swap(false, Relaxed) && (s.pads[p].gate || s.pads[p].looped) { release_pad(s, p); }
         let h = HIT[p].swap(0, Relaxed);
         if h == 0 { continue; }
         let vel = h - 1;
@@ -301,7 +351,24 @@ pub fn process(out: &mut [f32], n2: usize) {
         }
     }
     let gain = f32::from_bits(GAIN.load(Relaxed));
-    render(s, out, n, b0, bpf, steps, gain);
+    render(s, out, Some(fxbus), n2, n, b0, bpf, steps, gain);
+    // each pad's gesture moves its effect's pad, where the pattern is
+    let (fx_first, beats) = (crate::fx::PAD_FIRST, steps as f64 / 4.0);
+    for p in 0..PADS {
+        let pts = &s.gestures[p];
+        let on = FX_ON[p].load(Relaxed) && s.playing && !pts.is_empty() && bpf > 0.0 && six(b0) >= s.origin as f64;
+        if on {
+            let beat = ((six(b0) - s.origin as f64) / 4.0).rem_euclid(beats) as f32;
+            let at = pts.partition_point(|q| q.0 <= beat);
+            if at == 0 { if s.touching[p] { crate::fx::touch_on(fx_first + p, pts[0].1, pts[0].2, false); } }
+            else { let q = pts[at - 1]; crate::fx::touch_on(fx_first + p, q.1, q.2, q.3); }
+            s.touching[p] = true;
+        } else if s.touching[p] {
+            let q = pts.last().copied().unwrap_or((0.0, 0.5, 0.5, false));
+            crate::fx::touch_on(fx_first + p, q.1, q.2, false);
+            s.touching[p] = false;
+        }
+    }
     // the lights: each pad's voices, and fading
     for p in 0..PADS { s.levels[p] *= 0.82; }
     for v in s.voices.iter() { if s.levels[v.pad] < 0.35 { s.levels[v.pad] = 0.35; } }
@@ -310,10 +377,13 @@ pub fn process(out: &mut [f32], n2: usize) {
     INFO[1].store(pos.to_bits(), Relaxed);
     INFO[2].store((steps as f32).to_bits(), Relaxed);
     for p in 0..PADS { LEVEL[p].store(s.levels[p].to_bits(), Relaxed); }
+    let mut prog = [-1f32; PADS];
+    for v in s.voices.iter() { if v.out == 0 && v.frames > 1 { prog[v.pad] = (v.pos / (v.frames - 1) as f64).clamp(0.0, 1.0) as f32; } }
+    for p in 0..PADS { PROG[p].store(prog[p].to_bits(), Relaxed); }
 }
 
 /** the steps of the pattern that fall in this block (from [b0], [bpf] beats a frame), then the voices, into [out] */
-fn render(s: &mut State, out: &mut [f32], n: usize, b0: f64, bpf: f64, steps: i64, gain: f32) {
+fn render(s: &mut State, out: &mut [f32], mut fxbus: Option<&mut [f32]>, n2: usize, n: usize, b0: f64, bpf: f64, steps: i64, gain: f32) {
     let six = |b: f64| b * 4.0;
     // the pattern's steps that fall in this block
     if s.playing && bpf > 0.0 {
@@ -344,29 +414,49 @@ fn render(s: &mut State, out: &mut [f32], n: usize, b0: f64, bpf: f64, steps: i6
     while i < s.voices.len() {
         let v = &mut s.voices[i];
         let mut alive = true;
+        // (a pad with its effect on: into its own part of the bus, the engine puts it through the effect)
+        let into: &mut [f32] = match fxbus.as_deref_mut() {
+            Some(b) if FX_ON[v.pad].load(Relaxed) && b.len() >= (v.pad + 1) * n2 => &mut b[v.pad * n2..(v.pad + 1) * n2],
+            _ => &mut *out,
+        };
         if let Some(buf) = v.buf.as_ref() {
             let last = v.frames.saturating_sub(1) as f64;
             let mut k = v.wait;
             v.wait = 0;
             while k < n {
-                if v.pos < 0.0 || v.pos > last { alive = false; break; }
+                if v.pos < 0.0 || v.pos > last {
+                    // an end: there and back turns; looped starts again; else it is over
+                    if v.ping && (v.sign > 0.0 || v.looped) {
+                        v.sign = -v.sign;
+                        v.pos = if v.pos > last { last - (v.pos - last) } else { -v.pos };
+                        v.pos = v.pos.clamp(0.0, last);
+                    } else if v.looped {
+                        v.pos = if v.sign > 0.0 { v.pos - last } else { v.pos + last };
+                        v.pos = v.pos.clamp(0.0, last);
+                    } else { alive = false; break; }
+                }
                 let f = v.pos.floor();
                 let fi = f as usize;
                 let t = (v.pos - f) as f32;
                 let j = (fi + 1).min(v.frames - 1);
                 let l = buf[2 * fi] as f32 + (buf[2 * j] as f32 - buf[2 * fi] as f32) * t;
                 let r = buf[2 * fi + 1] as f32 + (buf[2 * j + 1] as f32 - buf[2 * fi + 1] as f32) * t;
-                let mut e = 1.0f32;
-                if v.fade_in < 1.0 { v.fade_in = (v.fade_in + FADE_IN).min(1.0); e *= v.fade_in; }
+                match v.stage {
+                    0 => { v.env += v.a_inc; if v.env >= 1.0 { v.env = 1.0; v.stage = 1; } }
+                    1 => { v.env -= v.d_dec; if v.env <= v.sus { v.env = v.sus; v.stage = 2; } }
+                    3 => { v.env -= v.r_dec; if v.env <= 0.0 { v.env = 0.0; alive = false; } }
+                    _ => {}
+                }
+                let mut e = v.env;
                 if v.out > 0 {
                     e *= v.out as f32 / FADE_OUT as f32;
                     v.out -= 1;
                     if v.out == 0 { alive = false; }
                 }
-                out[2 * k] += l * v.gl * e * gain;
-                out[2 * k + 1] += r * v.gr * e * gain;
+                into[2 * k] += l * v.gl * e * gain;
+                into[2 * k + 1] += r * v.gr * e * gain;
                 if !alive { break; }
-                if v.reverse { v.pos -= v.rate } else { v.pos += v.rate }
+                v.pos += v.rate * v.sign;
                 k += 1;
             }
         } else { alive = false; }
@@ -408,7 +498,7 @@ pub fn bounce(bpm: f64, repeats: usize) -> Option<Vec<i16>> {
         let n = if done < frames { 256.min(frames - done) } else { 256.min(frames + tail - done) };   // (the last step of the pattern stops at its end)
         for x in block.iter_mut() { *x = 0.0; }
         if done >= frames { s.playing = false; }
-        render(&mut s, &mut block, n, b0, bpf, steps, gain);
+        render(&mut s, &mut block, None, 2 * n, n, b0, bpf, steps, gain);
         out.extend_from_slice(&block[..2 * n]);
         b0 += bpf * n as f64;
         done += n;
@@ -450,7 +540,7 @@ mod tests {
         let mut at = Vec::new();
         for b in 0..blocks {
             let mut out = vec![0f32; 512];
-            process(&mut out, 512);
+            process(&mut out, 512, &mut []);
             for k in 0..256 { if out[2 * k].abs() > 100.0 { at.push(b * 256 + k); } }
         }
         at
@@ -522,8 +612,8 @@ mod tests {
         let long = vec![0.5f32; 44100];
         load(0, &long, 1, 44100).unwrap();
         load(1, &long, 1, 44100).unwrap();
-        set(0, 1.0, 0.0, 0.0, false, false, 1);
-        set(1, 1.0, 0.0, 0.0, false, false, 1);
+        set(0, 1.0, 0.0, 0.0, 0, false, false, 1, 1.0, 0.0, 1.0, 5.0);
+        set(1, 1.0, 0.0, 0.0, 0, false, false, 1, 1.0, 0.0, 1.0, 5.0);
         hit(0, 127, false);
         onsets(4);
         hit(1, 127, false);
@@ -549,6 +639,53 @@ mod tests {
         // nothing playing: none
         set_cell(0, 0, 0); set_cell(8, 0, 0);
         assert!(bounce(120.0, 1).is_none());
+    }
+
+    #[test]
+    fn a_looped_pad_goes_on_until_let_go_then_releases() {
+        let _o = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        load(0, &vec![0.5f32; 1000], 1, 44100).unwrap();
+        set(0, 1.0, 0.0, 0.0, 0, true, false, 0, 1.0, 0.0, 1.0, 50.0);
+        hit(0, 127, false);
+        onsets(20);
+        assert_eq!(with(|s| s.voices.len()), 1);
+        release(0);
+        onsets(4);
+        assert_eq!(with(|s| s.voices.len()), 1);
+        onsets(12);
+        assert_eq!(with(|s| s.voices.len()), 0);
+    }
+
+    #[test]
+    fn the_envelope_attacks_and_falls_to_its_sustain() {
+        let _o = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        load(0, &vec![0.5f32; 44100], 1, 44100).unwrap();
+        set(0, 1.0, 0.0, 0.0, 0, false, false, 0, 10.0, 10.0, 0.5, 5.0);
+        hit(0, 127, false);
+        let mut out = vec![0f32; 2 * 2048];
+        process(&mut out, 2 * 2048, &mut []);
+        let at = |f: usize| out[2 * f] / (0.5 * 32767.0);
+        assert!(at(10) < 0.1, "{}", at(10));
+        assert!((at(441) - 1.0).abs() < 0.05, "{}", at(441));
+        assert!((at(1500) - 0.5).abs() < 0.05, "{}", at(1500));
+    }
+
+    #[test]
+    fn a_pad_with_its_effect_on_goes_to_its_part_of_the_bus() {
+        let _o = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        load(2, &vec![0.5f32; 4000], 1, 44100).unwrap();
+        FX_ON[2].store(true, Relaxed);
+        hit(2, 127, false);
+        let mut out = vec![0f32; 512];
+        let mut bus = vec![0f32; PADS * 512];
+        process(&mut out, 512, &mut bus);
+        FX_ON[2].store(false, Relaxed);
+        assert!(out.iter().all(|v| v.abs() < 1e-3), "nothing dry");
+        assert!(bus[2 * 512 + 100].abs() > 1000.0, "its part of the bus");
+        assert!(bus[..2 * 512].iter().all(|v| v.abs() < 1e-3), "the others' parts quiet");
     }
 
     #[test]

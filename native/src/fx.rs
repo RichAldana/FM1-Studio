@@ -256,7 +256,11 @@ impl Map {
 // ------------------------------------------------------------------ the controls (UI thread -> audio)
 
 /// the tracks: 0 the whole mix, 1 the emulated FM-1, 2 the real one, 3-6 the loops 1-4
-pub const TRACKS: usize = 7;
+/// 0..6: the whole mix, the emulated FM-1, the real one, the loops 1-4; 0.92: 7..22, the sequencer's 16 pads (pads.rs),
+/// one each (a track without an effect costs nothing)
+pub const TRACKS: usize = 7 + PAD_TRACKS;
+pub const PAD_TRACKS: usize = 16;
+pub const PAD_FIRST: usize = 7;
 /// the controls: the tracks', then the bench's own (never one the app plays)
 const CTRL: usize = TRACKS + 1;
 const BENCH: usize = TRACKS;

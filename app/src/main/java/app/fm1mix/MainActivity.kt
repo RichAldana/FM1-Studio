@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.90.3"
+const val APP_VERSION = "0.92.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -917,6 +917,13 @@ class MainActivity : ComponentActivity() {
             onPick = { i -> choosePadSound(i) }
             onPadMenu = { i -> padMenu(i) }
             onMenu = { seqMenu() }
+            onFx = { i -> padFx(i) }
+            onFxDelete = { i ->
+                AlertDialog.Builder(this@MainActivity).setTitle(tr("Supprimer l'effet du pad ${i + 1} ?", "Delete pad ${i + 1}'s effect?"))
+                    .setMessage(tr("Son effet et son geste.", "Its effect and its gesture."))
+                    .setPositiveButton(tr("Supprimer", "Delete")) { _, _ -> val pd = bankPads.pads[i]; pd.fx = null; pd.gesture = null; pd.fxOn = true; bankPads.applyFx(i); bankPads.save(); seqView.invalidate() }
+                    .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+            }
         }
         bankPads.onChange = { seqView.invalidate() }
         Native.padGain(prefs.getInt("padsGain", 100) / 100f)
@@ -2421,7 +2428,7 @@ class MainActivity : ComponentActivity() {
             slider(tr("Volume", "Volume"), pd.volPct, 0, 200, { "$it %" }) { pd.volPct = it; bankPads.apply(i); bankPads.save() }
             slider(tr("Panoramique", "Pan"), pd.pan, -100, 100, { if (it == 0) tr("centre", "centre") else if (it < 0) "G ${-it}" else "D $it" }) { pd.pan = it; bankPads.apply(i); bankPads.save() }
             slider(tr("Hauteur (la vitesse suit)", "Pitch (the speed follows)"), pd.semi, -24, 24, { if (it > 0) "+$it" else "$it" }) { pd.semi = it; bankPads.apply(i); bankPads.save() }
-            toggle(tr("À l'envers", "Reversed"), null, pd.reverse) { pd.reverse = it; bankPads.apply(i); bankPads.save() }
+            toggle(tr("À l'envers", "Reversed"), null, pd.dir == 1) { pd.dir = if (it) 1 else 0; bankPads.apply(i); bankPads.save() }
             toggle(tr("Tant que tenu (gate)", "As long as held (gate)"), tr("Le son s'arrête quand le doigt se lève, et à l'arrêt du motif", "The sound stops when the finger lifts, and when the pattern stops"), pd.gate) {
                 pd.gate = it; bankPads.apply(i); bankPads.save() }
             group(tr("Groupe de coupure", "Choke group"))
@@ -2471,6 +2478,117 @@ class MainActivity : ComponentActivity() {
                 }
             }
             .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+    }
+
+    /** 0.92: pad [i]'s FX: its effect chosen (the first time), then its window: play the effect on the pad, record a gesture */
+    private fun padFx(i: Int) {
+        val pd = bankPads.pads[i]
+        if (pd.empty()) return
+        if (pd.fx == null) { pickPadFx(i) { padFxWindow(i) }; return }
+        padFxWindow(i)
+    }
+
+    /** an effect for pad [i] (the effects' list); [then] once chosen */
+    private fun pickPadFx(i: Int, then: () -> Unit) {
+        val all = FxState.catalog?.all.orEmpty()
+        if (all.isEmpty()) { notify(tr("La liste des effets n'est pas chargée (effets coupés dans Ma session ?)", "The effects' list is not loaded (effects off in My session?)"), long = true); return }
+        val sh = Sheet(this).onClose { sheet = null; seqView.invalidate() }
+        sheet = sh
+        sh.show(tr("Effet du pad ${i + 1}", "Pad ${i + 1}'s effect")) {
+            for (t in all.map { it.type }.distinct()) {
+                group(t.ifEmpty { null })
+                for (fx in all.filter { it.type == t }) choice(fx.label, null, bankPads.pads[i].fx == fx.id) {
+                    sh.close()
+                    val pd = bankPads.pads[i]
+                    if (pd.fx != fx.id) pd.gesture = null
+                    pd.fx = fx.id; pd.fxOn = true
+                    bankPads.applyFx(i); bankPads.save(); seqView.invalidate()
+                    then()
+                }
+            }
+        }
+    }
+
+    /**
+     * Pad [i]'s effect window: the effect's pad (heard at once on the pad's sound), and its gesture recorded over the
+     * pattern: "Enregistrer" plays the pattern, each lap is a take, "Garder" keeps the last one (played back at each lap).
+     */
+    private fun padFxWindow(i: Int) {
+        val pd = bankPads.pads[i]
+        val fx = FxState.catalog?.all?.firstOrNull { it.id == pd.fx } ?: run { pickPadFx(i) { padFxWindow(i) }; return }
+        val track = BankPads.FIRST + i
+        // heard while the window is open: on, and its kept gesture quiet (the finger leads)
+        pd.fxOn = true; bankPads.applyFx(i); Native.padGesture(i, FloatArray(0))
+        val status = TextView(this).apply { textSize = 14f; setPadding(0, 0, 0, dp(8)) }
+        val padV = SeqGestureView(this).apply { xLabel = fx.xLabel; yLabel = fx.yLabel; trace = SeqGesture.decode(pd.gesture) }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0); addView(status); addView(padV) }
+        val got = ArrayList<SeqGesture.Pt>()
+        var take: List<SeqGesture.Pt>? = null
+        var laps = 0
+        var recording = false
+        var lastStep = -1f
+        val info = FloatArray(3 + 2 * BankPads.PADS)
+        fun say(t: String) { status.text = t }
+        say(tr("Touche le pad pour entendre l'effet sur le pad ${i + 1}. « Enregistrer » : le motif tourne, chaque tour est une prise ; « Garder » retient la dernière.",
+            "Touch the pad to hear the effect on pad ${i + 1}. \"Record\": the pattern plays, each lap is a take; \"Keep\" takes the last one."))
+        padV.onFinger = { x, y, down ->
+            Native.fxTouch(track, x, y, down)
+            if (recording && lastStep >= 0f) got += SeqGesture.Pt(lastStep / 4f, x, y, down)
+            if (recording) padV.trace = ArrayList(got)
+        }
+        var dlg: AlertDialog? = null
+        val poll = object : Runnable {
+            override fun run() {
+                Native.padInfo(info)
+                val playing = info[0] > 0.5f
+                val step = info[1]; val steps = info[2].coerceAtLeast(1f)
+                if (recording && playing && step >= 0f) {
+                    if (lastStep >= 0f && step < lastStep - 0.5f) {
+                        // a lap is over: a take
+                        if (got.isNotEmpty() && got.last().down) got += SeqGesture.Pt(steps / 4f - 0.01f, got.last().x, got.last().y, false)
+                        laps++
+                        if (got.isNotEmpty()) { take = ArrayList(got); padV.ghost = take!!; padV.trace = emptyList(); dlg?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
+                            say(tr("Prise $laps : ${got.size} points. « Garder » la retient ; joue encore pour la remplacer.", "Take $laps: ${got.size} points. \"Keep\" takes it; play again to replace it.")) }
+                        else say(tr("Prise $laps : aucun geste. Joue pendant le tour.", "Take $laps: no gesture. Play during the lap."))
+                        got.clear()
+                    }
+                    lastStep = step
+                    padV.progress = step / steps
+                    if (got.isEmpty() && take == null) say(tr("● Enregistrement · tour ${laps + 1} · pas ${step.toInt() + 1}/${steps.toInt()}", "● Recording · lap ${laps + 1} · step ${step.toInt() + 1}/${steps.toInt()}"))
+                } else if (recording && !playing) { recording = false; padV.recording = false; padV.progress = -1f; say(tr("Le motif s'est arrêté.", "The pattern stopped.")) }
+                if (recording) ui.postDelayed(this, 30)
+            }
+        }
+        dlg = AlertDialog.Builder(this)
+            .setTitle(tr("Pad ${i + 1} · ${fx.label}", "Pad ${i + 1} · ${fx.label}"))
+            .setView(box)
+            .setPositiveButton(tr("Garder", "Keep"), null)
+            .setNeutralButton(tr("Enregistrer", "Record"), null)
+            .setNegativeButton(tr("Fermer", "Close"), null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                if (recording) { recording = false; padV.recording = false; dlg.getButton(AlertDialog.BUTTON_NEUTRAL).text = tr("Enregistrer", "Record"); return@setOnClickListener }
+                Native.padInfo(info)
+                if (info[0] < 0.5f) Native.padPlay(true)
+                recording = true; got.clear(); lastStep = -1f; padV.recording = true
+                dlg.getButton(AlertDialog.BUTTON_NEUTRAL).text = tr("Arrêter", "Stop")
+                ui.post(poll)
+            }
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                take?.let { t -> pd.gesture = SeqGesture.encode(t); bankPads.save(); notify(tr("Geste gardé : ${t.size} points", "Gesture kept: ${t.size} points")) }
+                dlg.dismiss()
+            }
+        }
+        dlg.setOnDismissListener {
+            recording = false
+            ui.removeCallbacks(poll)
+            Native.fxTouch(track, 0.5f, 0.5f, false)
+            bankPads.applyFx(i)            // its kept gesture back (or the new one)
+            seqView.invalidate()
+        }
+        dlg.show()
     }
 
     /** ⋮ of the sequencer: the pattern and the pads as a whole */
@@ -4169,6 +4287,7 @@ class MainActivity : ComponentActivity() {
             FxState.catalog = FxCatalog(json, Native.fxList())
         }
         val cat = FxState.catalog ?: return
+        bankPads.applyAllFx()          // 0.92: the pads' own effects, now that the list is known
         // (before 0.28: one effect, sent to TOUT, ÉMU, FM-1 or the loops: it becomes that track's)
         if (!prefs.contains("fx.track") && prefs.contains("fxId")) {
             val t = when (prefs.getInt("fxTarget", 0)) { 1 -> 1; 2 -> 2; 3 -> 3; else -> 0 }

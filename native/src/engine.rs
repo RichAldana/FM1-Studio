@@ -458,7 +458,7 @@ impl Router {
 /// nothing while no recording is running.
 #[derive(Default)]
 struct Scratch {
-    emu: Vec<i16>, ext: Vec<i16>, extf: Vec<f32>, f2: Vec<f32>, ef: Vec<f32>, xf: Vec<f32>, parts: Vec<f32>,
+    emu: Vec<i16>, ext: Vec<i16>, extf: Vec<f32>, f2: Vec<f32>, ef: Vec<f32>, xf: Vec<f32>, parts: Vec<f32>, padbus: Vec<f32>,
     eb: Vec<f32>, xb: Vec<f32>, lp: Vec<f32>, rd: Vec<f32>, mix: Vec<f32>, lrec: Vec<f32>, rec: Vec<f32>,
 }
 
@@ -788,7 +788,7 @@ impl Engine {
         let sh = &self.shared;
         let n = out.len();
         let mut scratch = sh.scratch.lock().unwrap_or_else(|p| p.into_inner());
-        let Scratch { emu, ext, extf, f2, ef, xf, parts, eb, xb, lp, rd, mix, lrec, rec } = &mut *scratch;
+        let Scratch { emu, ext, extf, f2, ef, xf, parts, padbus, eb, xb, lp, rd, mix, lrec, rec } = &mut *scratch;
         fit(emu, n);
         fit(ext, n);
         {
@@ -866,7 +866,9 @@ impl Engine {
         laps.skip();
         crate::loops::process_split(&mut parts[..], n2, &xf[..], ext_late);
         crate::scene::process(&mut parts[..], n2);           // the scene player (scene.rs): into the same parts
-        crate::pads::process(&mut parts[crate::loops::SLOTS * n2..(crate::loops::SLOTS + 1) * n2], n2);   // the bank pads (pads.rs): dry, into the loops' strip
+        // the bank pads (pads.rs): dry into the loops' strip; those with their effect on into their part of padbus
+        fit(padbus, crate::pads::PADS * n2);
+        crate::pads::process(&mut parts[crate::loops::SLOTS * n2..(crate::loops::SLOTS + 1) * n2], n2, &mut padbus[..]);
         laps.lap(crate::perf::LOOPS);
         eq[0].process(&mut ef[..]);
         eq[1].process(&mut xf[..]);
@@ -892,6 +894,15 @@ impl Engine {
             if phone { bank.process(2, &mut xb[..]); }
             laps.lap(crate::perf::FX0 + 2);
             for k in 0..crate::loops::SLOTS { bank.process(3 + k, &mut parts[k * n2..(k + 1) * n2]); laps.lap(crate::perf::FX0 + 3 + k); }
+            // each pad with an effect, through it (its tail rings on after it is turned off)
+            for p in 0..crate::pads::PADS {
+                if crate::fx::selected(crate::fx::PAD_FIRST + p) >= 0 { bank.process(crate::fx::PAD_FIRST + p, &mut padbus[p * n2..(p + 1) * n2]); }
+            }
+        }
+        // the pads' effects' sound into the loops' strip (dry, when this block had no effect bank)
+        if crate::pads::ENABLED.load(Ordering::Relaxed) {
+            let dry = &mut parts[crate::loops::SLOTS * n2..(crate::loops::SLOTS + 1) * n2];
+            for p in 0..crate::pads::PADS { for k in 0..n2 { dry[k] += padbus[p * n2 + k]; } }
         }
         // each loop's own EQ (off while its three gains are 0), then the loops' strip: their sum through its EQ, at its
         // volume and the master's

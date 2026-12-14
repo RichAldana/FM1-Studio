@@ -168,8 +168,10 @@ object Native {
     /** A sound into [pad] (0..15): [data] interleaved by [channels] at [rate], cut at 30 s. Its length (s), or -1. */
     external fun padLoad(pad: Int, data: FloatArray, channels: Int, rate: Int): Float
     external fun padClear(pad: Int)
-    /** volume (1: as is), pan (-1..1), pitch (semitones), reversed, gate (as long as held), choke group (0 none) */
-    external fun padSet(pad: Int, gain: Float, pan: Float, semis: Float, reverse: Boolean, gate: Boolean, choke: Int)
+    /** volume (1: as is), pan (-1..1), pitch (semitones), dir (0 → 1 ← 2 ↔), looped, gate (as long as held), choke group (0 none),
+     *  attack, decay (ms), sustain (0..1), release (ms) */
+    external fun padSet(pad: Int, gain: Float, pan: Float, semis: Float, dir: Int, looped: Boolean, gate: Boolean, choke: Int,
+                        atk: Float, dec: Float, sus: Float, rel: Float)
     /** a touch (velocity 1..127); [record]: written into the pattern at the nearest step while it plays */
     external fun padHit(pad: Int, vel: Int, record: Boolean)
     external fun padRelease(pad: Int)
@@ -184,10 +186,14 @@ object Native {
     external fun padSwing(swing: Float)
     external fun padPlay(on: Boolean)
     external fun padGain(g: Float)
-    /** [playing, step (float, -1 none), steps] then the 16 pads' lights (0..1): 19 values */
+    /** [playing, step (float, -1 none), steps], the 16 pads' lights (0..1), then where each pad is in its sound (0..1, -1 none): 35 values */
     external fun padInfo(out: FloatArray)
     /** the sequencer's ⏻ (asleep: the audio thread skips it) */
     external fun padEnable(on: Boolean)
+    /** 0.92: pad [pad] through its own effect (fx track 7 + pad) or dry */
+    external fun padFx(pad: Int, on: Boolean)
+    /** pad [pad]'s gesture on its effect: (beat in the pattern, x, y, down 0/1) one after the other */
+    external fun padGesture(pad: Int, pts: FloatArray)
     /** pad [pad]'s sound as it holds it (44.1 kHz stereo 16-bit), for a project; null when empty */
     external fun padPcm(pad: Int): ShortArray?
     /** the pattern played [repeats] times at [bpm] (44.1 kHz stereo 16-bit, with what still rings); null when nothing plays */
