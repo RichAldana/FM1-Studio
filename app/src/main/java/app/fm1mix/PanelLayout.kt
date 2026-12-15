@@ -120,23 +120,23 @@ object PanelLayout {
 
     /** 0.94, landscape: the upper part laid out wide (knobs and OCT on the left, the screen, the four knobs over the
      *  12 buttons on the right), [WIDE_W] x [WIDE_H] reference units fitted to [w] x [h]. Same lists, same order. */
-    const val WIDE_W = 1985f
+    const val WIDE_W = 2015f            // (0.95.2: 30 units of margin on the left: MASTER's ring was cut)
     const val WIDE_H = 590f
     fun buildTopWide(w: Float, h: Float): Layout {
         val s = minOf(w / WIDE_W, h / WIDE_H)
         val encs = ArrayList<Enc>()
-        encs.add(Enc("SELECT", 0, 290f, 95f, 58f, false))
-        encs.add(Enc("PRST", 6, 100f, 320f, 58f, false))
-        encs.add(Enc("ALGO", 1, 290f, 320f, 58f, false))
+        encs.add(Enc("SELECT", 0, 320f, 95f, 58f, false))
+        encs.add(Enc("PRST", 6, 130f, 320f, 58f, false))
+        encs.add(Enc("ALGO", 1, 320f, 320f, 58f, false))
         val names = arrayOf("KNOB1", "KNOB2", "KNOB3", "KNOB4")
-        for (i in 0 until 4) encs.add(Enc(names[i], 2 + i, 1132f + i * 230f, 95f, 58f, true))
-        val pot = Enc("MASTER", -1, 100f, 95f, 58f, false)
+        for (i in 0 until 4) encs.add(Enc(names[i], 2 + i, 1162f + i * 230f, 95f, 58f, true))
+        val pot = Enc("MASTER", -1, 130f, 95f, 58f, false)
         val btns = ArrayList<Btn>()
-        btns.add(Btn("OCT -", 0, 15f, 482f, 170f, 92f))
-        btns.add(Btn("OCT +", 1, 205f, 482f, 170f, 92f))
-        for (r in 0 until 2) for (c in 0 until 6) btns.add(Btn(BUTTON_NAMES[r][c], 2 + r * 6 + c, 990f + c * 165f, 272f + r * 160f, 150f, 140f))
+        btns.add(Btn("OCT -", 0, 45f, 482f, 170f, 92f))
+        btns.add(Btn("OCT +", 1, 235f, 482f, 170f, 92f))
+        for (r in 0 until 2) for (c in 0 until 6) btns.add(Btn(BUTTON_NAMES[r][c], 2 + r * 6 + c, 1020f + c * 165f, 272f + r * 160f, 150f, 140f))
         return Layout(s, (w - WIDE_W * s) / 2f, (h - WIDE_H * s) / 2f, encs, pot, btns, emptyList(),
-            400f, 15f, 560f, 426f, 41f, 508f, 0f, 0f, 0f, 0f, WIDE_H)
+            430f, 15f, 560f, 456f, 41f, 508f, 0f, 0f, 0f, 0f, WIDE_H)
     }
 
     /** 0.94, landscape: the 27 keys on one row (F3 .. G5: 16 white keys, 11 black), as wide as [w] and as tall as [h]. */

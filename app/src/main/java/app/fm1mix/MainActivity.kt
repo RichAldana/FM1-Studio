@@ -443,6 +443,7 @@ class MainActivity : ComponentActivity() {
     private var bottomShownL: List<Triple<String, View, String>> = emptyList()
     private var landTop: LandTop? = null
     private var landNow: Boolean? = null
+    private var barGrid = false
 
     /** "orient": 0 follows the phone (the user's rotation lock too), 1 upright, 2 on its side */
     private fun orientPref() = prefs.getInt("orient", 0)
@@ -475,9 +476,28 @@ class MainActivity : ComponentActivity() {
         rootV.removeAllViews()
         (listOf(barView, status as View) + midShownL.map { it.second } + bottomShownL.map { it.second }).forEach { v ->
             (v.parent as? ViewGroup)?.removeView(v); v.translationX = 0f; v.translationY = 0f }
+        // 0.95.1: on its side the phone's status bar goes (a swipe from the top brings it back a moment): more room
+        runCatching {
+            val ic = window.insetsController
+            if (ic != null) {
+                if (land) {
+                    ic.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    ic.hide(android.view.WindowInsets.Type.statusBars())
+                } else ic.show(android.view.WindowInsets.Type.statusBars())
+            }
+        }
         val barH = dp(56) + dp(9)
+        // 0.95.2: on its side the bar is a block of three rows beside the FM-1 (built again on each turn)
+        if (barGrid != land) {
+            barGrid = land
+            barView = topBar(land)
+            runCatching { showPower(); showSwitches() }
+        }
+        status.textSize = if (land) 10f else 11f
+        status.maxLines = if (land) 4 else 2
         if (!land) {
             rootV.addView(barView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barH).apply { setMargins(dp(10), dp(6), dp(10), 0) })
+            status.setPadding(dp(18), dp(4), dp(18), 0)
             rootV.addView(status)
             val midShown = midShownL
             val kept = midAllL.getOrNull(prefs.getInt("pageMid2", 0).coerceIn(0, midAllL.size - 1))
@@ -493,12 +513,11 @@ class MainActivity : ComponentActivity() {
             rootV.addView(Zones(this, mid, bottom, PanelLayout.TOP_H / PanelLayout.REF_W + 0.02f),
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         } else {
-            // the bar on the right of a first row (as wide as upright), what the app says on its left
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            row.addView(status, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val dm = resources.displayMetrics
-            row.addView(barView, LinearLayout.LayoutParams(minOf(dm.widthPixels, dm.heightPixels) - dp(20), barH).apply { setMargins(0, dp(4), dp(10), 0) })
-            rootV.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            // beside the FM-1: the bar (three rows), what the app says under it
+            val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), dp(6), dp(8), 0) }
+            side.addView(barView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150)))
+            status.setPadding(dp(6), dp(4), dp(4), 0)
+            side.addView(status, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             // on top: the FM-1, the other top panels behind the pastilles of its right edge (the sequencer goes below)
             val tops = midShownL.filter { it.first.isNotEmpty() && it.first != "seq" }.map { Triple(it.first, landName(it.first), it.second) }
             val strip = bottomShownL + midShownL.filter { it.first == "seq" }
@@ -511,8 +530,12 @@ class MainActivity : ComponentActivity() {
             val share = 0.56f
             // (each drawer's height, kept: the effects' pad and the motions start taller, over part of the strip)
             val heights = HashMap<String, Float>()
-            for (t in tops) heights[t.first] = prefs.getFloat("landH_" + t.first, when (t.first) { "fx", "motion" -> 0.82f; "loops", "rec" -> 0.7f; else -> share })
-            val lt = LandTop(this, LandZones(this, panel, lb, share), share, tops, heights) { id, f -> prefs.edit().putFloat("landH_$id", f).apply() }
+            // (0.95.1: the panels drawn for an upright phone (loops, recorder, motion) start as tall as the whole: they
+            // were squeezed; the effects' pad, laid out wide, leaves a little of the strip)
+            for (t in tops) heights[t.first] = prefs.getFloat("landH2_" + t.first, when (t.first) { "fx" -> 0.82f; else -> 1f })
+            panel.visibility = View.VISIBLE                // (upright, a page left aside is INVISIBLE: the FM-1 was not shown)
+            val head = LandHead(this, panel, side)
+            val lt = LandTop(this, LandZones(this, head, lb, share), share, tops, heights, { head.panelRight }) { id, f -> prefs.edit().putFloat("landH2_$id", f).apply() }
             landTop = lt
             rootV.addView(lt, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
@@ -1149,73 +1172,86 @@ class MainActivity : ComponentActivity() {
      * FM-1 (the phone or the FM-1's panel), where the sound goes (the phone or the FM-1), the MIDI lamp, the load, the
      * settings. Sized to fit the screen's width: everything shrinks together on a narrow phone.
      */
-    private fun topBar(): View = BarPager(this, listOf(machineBar(), projectBar()), prefs.getInt("pageTop", 0)) {
+    private fun topBar(grid: Boolean = false): View = BarPager(this, listOf(machineBar(grid), projectBar(grid)), prefs.getInt("pageTop", 0)) {
         prefs.edit().putInt("pageTop", it).apply()
         if (it == 1) watchProject()
     }
 
     /** The bar's second page: the project's name (a tap: rename it; the amber dot: changed since saved), and save,
      *  open, export. */
-    private fun projectBar(): View {
+    private fun projectBar(grid: Boolean = false): View {
         val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if (grid) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = pill(0xFF1E1F22.toInt(), 0, dp(18))
             setPadding(dp(8), 0, dp(8), 0)
         }
         namePill = NamePill(this).apply { name = projShown(); setOnClickListener { renameProject() } }
-        bar.addView(namePill, LinearLayout.LayoutParams(0, dp(38), 1f))
+        // 0.95.2 [grid]: on its side, the name over the three buttons (the bar is a block beside the FM-1)
+        bar.addView(namePill, if (grid) LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)) else LinearLayout.LayoutParams(0, dp(38), 1f))
+        val btns = if (grid) LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }.also {
+            bar.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }) } else bar
         fun btn(kind: Int, label: String, accent: Boolean, f: () -> Unit) =
-            bar.addView(LabelButton(this, kind, label, accent).apply { setOnClickListener { f() } },
-                LinearLayout.LayoutParams(dp(54), dp(46)).apply { leftMargin = dp(6) })
+            btns.addView(LabelButton(this, kind, label, accent).apply { setOnClickListener { f() } },
+                LinearLayout.LayoutParams(dp(54), dp(46)).apply { leftMargin = if (grid && btns.childCount == 0) 0 else dp(6) })
         btn(BarIcons.SAVE, tr("Enreg.", "Save"), false) { saveProjectNow() }
         btn(BarIcons.OPEN, tr("Ouvrir", "Open"), false) { openProjects() }
         btn(BarIcons.EXPORT, tr("Exporter", "Export"), true) { exportProject() }
         return bar
     }
 
-    private fun machineBar(): View {
+    private fun machineBar(grid: Boolean = false): View {
         val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = if (grid) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
             background = pill(0xFF1E1F22.toInt(), 0, dp(18))
         }
         // what it all takes (dp): 4 round buttons, 2 switches, MIDI, load, settings, 8 gaps, the bar's padding
         val need = 4 * 40 + 2 * 52 + 36 + 46 + 26 + 8 * 3 + 12
         val have = minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) / resources.displayMetrics.density - 20f   // (0.94: the same bar on its side)
-        val k = minOf(1f, have / need)
+        val k = if (grid) 1f else minOf(1f, have / need)
         fun sz(v: Int) = (v * k * resources.displayMetrics.density).toInt()
         bar.setPadding(sz(8), 0, sz(4), 0)
         fun lp(w: Int, h: Int, first: Boolean = false) = LinearLayout.LayoutParams(sz(w), sz(h)).apply { if (!first) leftMargin = sz(3) }
+        // 0.95.2 [grid]: on its side, three rows (firmware, rec, tempo, power · the two switches, MIDI · load, settings)
+        var added = 0
+        val rows = if (grid) List(3) { LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER } }.onEach {
+            bar.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sz(3) }) } else emptyList()
+        fun add(v: View, l: LinearLayout.LayoutParams) {
+            if (!grid) { bar.addView(v, l); return }
+            val row = rows[when { added < 4 -> 0; added < 7 -> 1; else -> 2 }]
+            if (row.childCount == 0) l.leftMargin = 0
+            row.addView(v, l); added++
+        }
 
         fwBtn = BarButton(this, BarIcons.FORK, "Firmware").apply { setOnClickListener { openCatalog() } }
-        bar.addView(fwBtn, lp(40, 40, true))
+        add(fwBtn, lp(40, 40, true))
         recBtn = TextView(this).apply {
             textSize = 17f * k; gravity = Gravity.CENTER; maxLines = 1
             contentDescription = tr("Enregistrer", "Record")
             setOnClickListener { toggleRecord() }
         }
         recSize = 17f * k
-        bar.addView(recBtn, lp(40, 40))
+        add(recBtn, lp(40, 40))
         if (!ifOn("rec")) recBtn.visibility = View.GONE
         // 0.55: the tempo's pastille in STOP's place (STOP is in its window): who leads, who follows, start, stop all
         metroBtn = BarButton(this, BarIcons.METRONOME, tr("Tempo : qui mène, qui suit", "Tempo: who leads, who follows")).apply {
             setOnClickListener { openTempoWindow(this) }
         }
-        bar.addView(metroBtn, lp(40, 40))
+        add(metroBtn!!, lp(40, 40))
         powerBtn = PowerButton(this).apply { setOnClickListener { togglePower() } }
-        bar.addView(powerBtn, lp(40, 40))
+        add(powerBtn, lp(40, 40))
         ctlSwitch = ModeSwitch(this, BarIcons.CONTROL, tr("Qui joue l'émulé : le téléphone ou le FM-1", "Who plays the emulated one: the phone or the FM-1")).apply {
             setOnClickListener { togglePanel() }
         }
-        bar.addView(ctlSwitch, lp(52, 40))
+        add(ctlSwitch, lp(52, 40))
         outSwitch = ModeSwitch(this, BarIcons.SPEAKER, tr("Sortie du son : le téléphone ou le FM-1", "Sound output: the phone or the FM-1")).apply {
             setOnClickListener {
                 setOut(if (outTarget == AudioIo.OUT_FM1) AudioIo.OUT_PHONE else AudioIo.OUT_FM1)
                 notify(tr("Son : ", "Sound: ") + outName().lowercase())
             }
         }
-        bar.addView(outSwitch, lp(52, 40))
+        add(outSwitch, lp(52, 40))
         outSwitch.onHoldStart = { openFan() }
         outSwitch.onHoldMove = { x, y -> fan?.track(x, y) }
         outSwitch.onHoldEnd = { x, y -> closeFan(x, y) }
@@ -1223,7 +1259,7 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { openSettings(midiOnly = true) }
             setOnLongClickListener { togglePanel(); true }
         }
-        bar.addView(midiLamp, lp(36, 34))
+        add(midiLamp, lp(36, 34))
         cpu = TextView(this).apply {
             textSize = 13f * k; setTextColor(0xFFFF8F8F.toInt()); gravity = Gravity.CENTER; maxLines = 1
             background = pill(0, 0xFF4A4B50.toInt(), sz(14))
@@ -1232,8 +1268,8 @@ class MainActivity : ComponentActivity() {
             contentDescription = tr("Charge du processeur : touche pour régler la vitesse", "CPU load: tap to set the speed")
             setOnClickListener { openSettings(); sheet?.push(tr("Atelier", "Workshop")) { workshopPage() } }
         }
-        bar.addView(cpu, lp(46, 34))
-        bar.addView(TextView(this).apply {
+        add(cpu, lp(46, 34))
+        add(TextView(this).apply {
             text = "⋮"; textSize = 22f * k; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             contentDescription = tr("Réglages", "Settings")
             setOnClickListener { v -> settingsShortcuts(v) }

@@ -34,7 +34,8 @@ private fun pillBg(fill: Int, stroke: Int, r: Float, d: Float) = GradientDrawabl
  * it taller (over part of the strip), pulled up or touched folds it back. Each panel keeps its height ([heights]).
  */
 class LandTop(ctx: Context, body: View, private val topShare: Float, private val pages: List<Triple<String, String, View>>,
-              private val heights: MutableMap<String, Float>, private val onHeight: (String, Float) -> Unit) : ViewGroup(ctx) {
+              private val heights: MutableMap<String, Float>, private val edgeRight: () -> Int,
+              private val onHeight: (String, Float) -> Unit) : ViewGroup(ctx) {
     private val d = ctx.resources.displayMetrics.density
     private val tabsW = (78f * d).toInt()
     private val gripH = (22f * d).toInt()
@@ -124,7 +125,9 @@ class LandTop(ctx: Context, body: View, private val topShare: Float, private val
         val th = (h * topShare).toInt(); val dh = (h * frac).toInt().coerceAtMost(h)
         fun ex(v: Int) = MeasureSpec.makeMeasureSpec(v, MeasureSpec.EXACTLY)
         getChildAt(0).measure(ex(w), ex(h))
-        drawer.measure(ex(w), ex(dh))
+        // (0.95.2: the drawer as wide as the FM-1, its pastilles at its right edge: the bar beside it stays in sight)
+        val er = edgeRight().takeIf { it > 0 } ?: w
+        drawer.measure(ex(er), ex(dh))
         edge.measure(ex((22f * d).toInt()), ex(th))
         tabs.measure(ex(tabsW), ex(maxOf(th, if (open) dh - gripH else th)))
     }
@@ -132,9 +135,10 @@ class LandTop(ctx: Context, body: View, private val topShare: Float, private val
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val w = r - l
         getChildAt(0).layout(0, 0, w, b - t)
-        drawer.layout(0, 0, w, drawer.measuredHeight)
-        edge.layout(w - edge.measuredWidth, 0, w, edge.measuredHeight)
-        tabs.layout(w - tabsW, 0, w, tabs.measuredHeight)
+        val er = edgeRight().takeIf { it > 0 } ?: w
+        drawer.layout(0, 0, er, drawer.measuredHeight)
+        edge.layout(er - edge.measuredWidth, 0, er, edge.measuredHeight)
+        tabs.layout(er - tabsW, 0, er, tabs.measuredHeight)
     }
 
     private fun paint() {
@@ -247,5 +251,27 @@ class LandZones(ctx: Context, private val top: View, private val bottom: View, p
         val th = topH(b - t)
         top.layout(0, 0, r - l, th)
         bottom.layout(0, th, r - l, b - t)
+    }
+}
+
+/** landscape's top: the FM-1 as wide as its height asks (from the left), the bar and the app's line beside it */
+class LandHead(ctx: Context, private val panel: View, private val side: View) : ViewGroup(ctx) {
+    private val d = ctx.resources.displayMetrics.density
+    /** where the FM-1 ends (the drawers stop there) */
+    var panelRight = 0
+        private set
+    init { addView(panel); addView(side) }
+    private fun fmW(w: Int, h: Int) = minOf(w - (196f * d).toInt(), (h * PanelLayout.WIDE_W / PanelLayout.WIDE_H).toInt()).coerceAtLeast(w / 2)
+    override fun onMeasure(ws: Int, hs: Int) {
+        val w = MeasureSpec.getSize(ws); val h = MeasureSpec.getSize(hs); val f = fmW(w, h)
+        panel.measure(MeasureSpec.makeMeasureSpec(f, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+        side.measure(MeasureSpec.makeMeasureSpec(w - f, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+        setMeasuredDimension(w, h)
+    }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val f = fmW(r - l, b - t)
+        panel.layout(0, 0, f, b - t)
+        side.layout(f, 0, r - l, b - t)
+        panelRight = f
     }
 }
