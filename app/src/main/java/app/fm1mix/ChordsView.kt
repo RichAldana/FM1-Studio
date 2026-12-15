@@ -110,6 +110,20 @@ class ChordsView(ctx: Context, private val st: ChordState) : View(ctx) {
         val w = width.toFloat(); val h = height.toFloat()
         val m = 8f * d
         val gap = 5f * d
+        if (w > 2.6f * h) {
+            // 0.94, on its side: the chips over the seven chords on one row (1 to 7), the stick on the right
+            val lblH = 16f * d
+            val jD = minOf(h - 2 * m - lblH, w * 0.22f)
+            jR = jD / 2f; jcx = w - m - jR; jcy = (h + lblH) / 2f; labelY = jcy - jR - 4f * d
+            val right = w - 2 * m - jD - 2 * gap
+            val chipHw = minOf(30f * d, h * 0.22f)
+            val cww = (right - m - 5 * gap) / 6f
+            for (i in 0..5) chipRect[i].set(m + i * (cww + gap), m, m + i * (cww + gap) + cww, m + chipHw)
+            val ky = m + chipHw + gap + 2f * d
+            val kw = (right - m - 6 * gap) / 7f
+            for (deg in 0..6) keyRect[deg].set(m + deg * (kw + gap), ky, m + deg * (kw + gap) + kw, h - m)
+            return
+        }
         val chipH = minOf(36f * d, h * 0.22f)
         val cw = (w - 2 * m - 5 * gap) / 6f
         for (i in 0..5) chipRect[i].set(m + i * (cw + gap), m, m + i * (cw + gap) + cw, m + chipH)

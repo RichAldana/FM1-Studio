@@ -77,13 +77,16 @@ class MixerView(ctx: Context) : View(ctx) {
     /** the slim strip: the loops (its fader and meter where they were; its EQ knobs smaller) */
     private fun slim(s: Int) = s == 3 || s == 4
     private fun hasEq(s: Int) = !slim(s)
-    private fun knobY() = 50f * d
-    private fun knobR(s: Int = 0) = min(sw(0) / 9f, 15f * d) * (if (slim(s)) 0.68f else 1f)
-    private fun knobX(s: Int, b: Int) = x0(s) + sw(s) * (if (slim(s)) 0.19f + 0.31f * b else 0.2f + 0.3f * b)
-    private fun faderTop() = knobY() + knobR() + 34f * d
+    /** 0.94: wide and low (the phone on its side): in each strip the EQ knobs on one row on the left, the fader
+     *  and the meter on the right, as tall as the strip */
+    private fun wide() = width > 2.6f * height
+    private fun knobY() = if (wide()) (30f * d + height - 22f * d) / 2f - 6f * d else 50f * d
+    private fun knobR(s: Int = 0) = (if (wide()) min(min(sw(0) * 0.6f / 9f, 15f * d), (height - 70f * d) / 3f) else min(sw(0) / 9f, 15f * d)) * (if (slim(s)) 0.68f else 1f)
+    private fun knobX(s: Int, b: Int) = x0(s) + sw(s) * (if (wide()) 0.12f + 0.19f * b else if (slim(s)) 0.19f + 0.31f * b else 0.2f + 0.3f * b)
+    private fun faderTop() = if (wide()) 40f * d else knobY() + knobR() + 34f * d
     private fun faderBot() = height - 26f * d
-    private fun faderX(s: Int) = x0(s) + sw(s) * if (hasEq(s)) 0.40f else 0.36f
-    private fun meterX(s: Int) = x0(s) + sw(s) * if (hasEq(s)) 0.64f else 0.78f
+    private fun faderX(s: Int) = x0(s) + sw(s) * (if (wide()) 0.7f else if (hasEq(s)) 0.40f else 0.36f)
+    private fun meterX(s: Int) = x0(s) + sw(s) * (if (wide()) 0.88f else if (hasEq(s)) 0.64f else 0.78f)
     private fun volY(pct: Int) = faderBot() - (faderBot() - faderTop()) * pct / 150f
 
     override fun onDraw(c: Canvas) {
@@ -175,6 +178,10 @@ class MixerView(ctx: Context) : View(ctx) {
     /** what a touch at x, y takes: an EQ knob (strip, band) or the strip's fader (band -1) */
     private fun hit(x: Float, y: Float): Pair<Int, Int> {
         val s = stripAt(x)
+        if (wide()) {
+            if (s != 4 && x < x0(s) + sw(s) * 0.58f) return Pair(s, ((x - x0(s)) / (sw(s) * 0.58f) * 3f).toInt().coerceIn(0, 2))
+            return Pair(s, -1)
+        }
         if (s != 4 && y < faderTop() - 14f * d) {          // (the radio has no EQ knobs: all of its strip is its fader)
             val b = ((x - x0(s)) / sw(s) * 3f).toInt().coerceIn(0, 2)
             return Pair(s, b)

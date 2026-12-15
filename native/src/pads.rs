@@ -45,11 +45,14 @@ struct Pad {
     dec: f32,
     sus: f32,
     rel: f32,
+    /// 0.93: the part of its sound it plays, from `start` to `end` (0..1 of its length)
+    start: f32,
+    end: f32,
 }
 
 impl Pad {
     const EMPTY: Pad = Pad { buf: None, frames: 0, gain: 1.0, pan: 0.0, rate: 1.0, dir: 0, looped: false, gate: false, choke: 0,
-        atk: 0.001, dec: 0.0, sus: 1.0, rel: 0.005 };
+        atk: 0.001, dec: 0.0, sus: 1.0, rel: 0.005, start: 0.0, end: 1.0 };
 }
 
 #[derive(Clone)]
@@ -73,6 +76,9 @@ struct Voice {
     sus: f32,
     rel_frames: f32,
     r_dec: f32,
+    /// the part it plays (frames)
+    lo: f64,
+    hi: f64,
     /// frames left of its fade out (0: none)
     out: u32,
     /// at its start: frames to wait in this block (a step falls inside the block)
@@ -178,7 +184,7 @@ pub fn clear(i: usize) {
 }
 
 /// A pad's settings: volume (1.0: as it is), pan (-1..1), pitch in semitones, reversed, gate, choke group (0 none)
-pub fn set(i: usize, gain: f32, pan: f32, semis: f32, dir: u8, looped: bool, gate: bool, choke: u8, atk_ms: f32, dec_ms: f32, sus: f32, rel_ms: f32) {
+pub fn set(i: usize, gain: f32, pan: f32, semis: f32, dir: u8, looped: bool, gate: bool, choke: u8, atk_ms: f32, dec_ms: f32, sus: f32, rel_ms: f32, start: f32, end: f32) {
     if i >= PADS { return; }
     with(|s| {
         let p = &mut s.pads[i];
@@ -192,6 +198,8 @@ pub fn set(i: usize, gain: f32, pan: f32, semis: f32, dir: u8, looped: bool, gat
         p.dec = (dec_ms / 1000.0).clamp(0.0, 10.0);
         p.sus = sus.clamp(0.0, 1.0);
         p.rel = (rel_ms / 1000.0).clamp(0.001, 10.0);
+        p.start = start.clamp(0.0, 0.99);
+        p.end = end.clamp(p.start + 0.01, 1.0);
         p.choke = choke;
     });
 }
@@ -283,8 +291,10 @@ fn start(s: &mut State, pad: usize, vel: u8, wait: usize) {
     let g = p.gain * (vel as f32 / 127.0);
     let a = (p.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
     let back = p.dir == 1;
+    let last = p.frames.saturating_sub(1) as f64;
+    let (lo, hi) = ((p.start as f64 * last).floor(), (p.end as f64 * last).ceil().min(last));
     s.voices.push(Voice {
-        pad, frames: p.frames, pos: if back { (p.frames - 1) as f64 } else { 0.0 }, rate: p.rate, sign: if back { -1.0 } else { 1.0 },
+        lo, hi, pad, frames: p.frames, pos: if back { hi } else { lo }, rate: p.rate, sign: if back { -1.0 } else { 1.0 },
         ping: p.dir == 2, looped: p.looped,
         gl: g * a.cos() * std::f32::consts::SQRT_2, gr: g * a.sin() * std::f32::consts::SQRT_2,
         stage: 0, env: 0.0, a_inc: 1.0 / (p.atk * SR as f32).max(1.0),
@@ -420,19 +430,19 @@ fn render(s: &mut State, out: &mut [f32], mut fxbus: Option<&mut [f32]>, n2: usi
             _ => &mut *out,
         };
         if let Some(buf) = v.buf.as_ref() {
-            let last = v.frames.saturating_sub(1) as f64;
+            let (lo, hi) = (v.lo, v.hi.max(v.lo + 1.0));
             let mut k = v.wait;
             v.wait = 0;
             while k < n {
-                if v.pos < 0.0 || v.pos > last {
-                    // an end: there and back turns; looped starts again; else it is over
+                if v.pos < lo || v.pos > hi {
+                    // an end of its part: there and back turns; looped starts again; else it is over
                     if v.ping && (v.sign > 0.0 || v.looped) {
                         v.sign = -v.sign;
-                        v.pos = if v.pos > last { last - (v.pos - last) } else { -v.pos };
-                        v.pos = v.pos.clamp(0.0, last);
+                        v.pos = if v.pos > hi { hi - (v.pos - hi) } else { lo + (lo - v.pos) };
+                        v.pos = v.pos.clamp(lo, hi);
                     } else if v.looped {
-                        v.pos = if v.sign > 0.0 { v.pos - last } else { v.pos + last };
-                        v.pos = v.pos.clamp(0.0, last);
+                        v.pos = if v.sign > 0.0 { lo + (v.pos - hi) } else { hi - (lo - v.pos) };
+                        v.pos = v.pos.clamp(lo, hi);
                     } else { alive = false; break; }
                 }
                 let f = v.pos.floor();
@@ -612,8 +622,8 @@ mod tests {
         let long = vec![0.5f32; 44100];
         load(0, &long, 1, 44100).unwrap();
         load(1, &long, 1, 44100).unwrap();
-        set(0, 1.0, 0.0, 0.0, 0, false, false, 1, 1.0, 0.0, 1.0, 5.0);
-        set(1, 1.0, 0.0, 0.0, 0, false, false, 1, 1.0, 0.0, 1.0, 5.0);
+        set(0, 1.0, 0.0, 0.0, 0, false, false, 1, 1.0, 0.0, 1.0, 5.0, 0.0, 1.0);
+        set(1, 1.0, 0.0, 0.0, 0, false, false, 1, 1.0, 0.0, 1.0, 5.0, 0.0, 1.0);
         hit(0, 127, false);
         onsets(4);
         hit(1, 127, false);
@@ -646,7 +656,7 @@ mod tests {
         let _o = ONE.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         load(0, &vec![0.5f32; 1000], 1, 44100).unwrap();
-        set(0, 1.0, 0.0, 0.0, 0, true, false, 0, 1.0, 0.0, 1.0, 50.0);
+        set(0, 1.0, 0.0, 0.0, 0, true, false, 0, 1.0, 0.0, 1.0, 50.0, 0.0, 1.0);
         hit(0, 127, false);
         onsets(20);
         assert_eq!(with(|s| s.voices.len()), 1);
@@ -662,7 +672,7 @@ mod tests {
         let _o = ONE.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         load(0, &vec![0.5f32; 44100], 1, 44100).unwrap();
-        set(0, 1.0, 0.0, 0.0, 0, false, false, 0, 10.0, 10.0, 0.5, 5.0);
+        set(0, 1.0, 0.0, 0.0, 0, false, false, 0, 10.0, 10.0, 0.5, 5.0, 0.0, 1.0);
         hit(0, 127, false);
         let mut out = vec![0f32; 2 * 2048];
         process(&mut out, 2 * 2048, &mut []);
@@ -686,6 +696,23 @@ mod tests {
         assert!(out.iter().all(|v| v.abs() < 1e-3), "nothing dry");
         assert!(bus[2 * 512 + 100].abs() > 1000.0, "its part of the bus");
         assert!(bus[..2 * 512].iter().all(|v| v.abs() < 1e-3), "the others' parts quiet");
+    }
+
+    #[test]
+    fn its_start_and_end_cut_its_sound() {
+        let _o = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        // a ramp 0..1 over 10 000 frames: where it starts and ends tells the part
+        let ramp: Vec<f32> = (0..10_000).map(|k| k as f32 / 10_000.0).collect();
+        load(0, &ramp, 1, 44100).unwrap();
+        set(0, 1.0, 0.0, 0.0, 0, false, false, 0, 0.5, 0.0, 1.0, 5.0, 0.5, 0.75);
+        hit(0, 127, false);
+        let mut all = Vec::new();
+        for _ in 0..40 { let mut o = vec![0f32; 512]; process(&mut o, 512, &mut []); for k in 0..256 { all.push(o[2 * k] / 32767.0); } }
+        let first = all.iter().position(|v| v.abs() > 1e-3).unwrap();
+        let played = all.iter().filter(|v| v.abs() > 1e-3).count();
+        assert!((all[first + 40] - 0.504).abs() < 0.01, "starts at half: {}", all[first + 40]);
+        assert!((played as i64 - 2500).abs() < 30, "a quarter of it: {played}");
     }
 
     #[test]

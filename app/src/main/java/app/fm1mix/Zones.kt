@@ -57,12 +57,12 @@ class PowerButton(ctx: Context) : View(ctx) {
  * under it. The order wraps around, so a swipe either way reaches every page.
  */
 class SwipeZone(ctx: Context, private val pages: List<View>, private val names: List<String>, start: Int,
-                private val onPage: (Int) -> Unit) : ViewGroup(ctx) {
+                dotsShown: Boolean = true, private val onPage: (Int) -> Unit) : ViewGroup(ctx) {
     var index = start.coerceIn(0, pages.size - 1)
         private set
     private val d = ctx.resources.displayMetrics.density
     private val edge = 34f * d
-    private val stripH = (18f * d).toInt()
+    private val stripH = if (dotsShown) (18f * d).toInt() else 0        // 0.94: none in landscape (its pastilles say the page)
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private var x0 = 0f
     private var y0 = 0f

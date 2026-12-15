@@ -1124,8 +1124,9 @@ pub extern "system" fn Java_app_fm1mix_Native_padClear(_e: JNIEnv, _c: JClass, p
 /// A pad's settings: volume (1: as is), pan (-1..1), pitch (semitones), reversed, gate, choke group (0 none)
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_padSet(_e: JNIEnv, _c: JClass, pad: jint, gain: jfloat, pan: jfloat, semis: jfloat,
-    dir: jint, looped: jni::sys::jboolean, gate: jni::sys::jboolean, choke: jint, atk: jfloat, dec: jfloat, sus: jfloat, rel: jfloat) {
-    crate::pads::set(pad.max(0) as usize, gain, pan, semis, dir.clamp(0, 2) as u8, looped != 0, gate != 0, choke.clamp(0, 8) as u8, atk, dec, sus, rel);
+    dir: jint, looped: jni::sys::jboolean, gate: jni::sys::jboolean, choke: jint, atk: jfloat, dec: jfloat, sus: jfloat, rel: jfloat,
+    start: jfloat, end: jfloat) {
+    crate::pads::set(pad.max(0) as usize, gain, pan, semis, dir.clamp(0, 2) as u8, looped != 0, gate != 0, choke.clamp(0, 8) as u8, atk, dec, sus, rel, start, end);
 }
 
 /// A touch on a pad (velocity 1..127); `record`: written into the pattern while it plays

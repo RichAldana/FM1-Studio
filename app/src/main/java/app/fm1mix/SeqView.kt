@@ -35,6 +35,9 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
     var onFx: ((Int) -> Unit)? = null
     /** an effect's pastille, deleted from its switch */
     var onFxDelete: ((Int) -> Unit)? = null
+    /** 0.93: its band's 🗑 (empty the pad, asked first) and ✂ (its sound in the slicer) */
+    var onDelete: ((Int) -> Unit)? = null
+    var onSlice: ((Int) -> Unit)? = null
 
     /** the column of the effects (a pastille per pad with one): its places; the switch held (pad, -1 none) */
     private val fxRects = HashMap<Int, RectF>()
@@ -156,34 +159,40 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
         hit(r) { onMenu?.invoke() }
         val freeL = x
         val freeR = w - pad - menuW - gap
-        if (mode == 1 && freeR - freeL > 70f * d) {
+        // 0.94: a wide, low page (the phone on its side): the steps go in the header's row, the 16 pads on one row
+        val wide = w > 2.6f * h
+        val selW = if (wide && mode == 1) 96f * d else 0f
+        val selR = if (wide) freeL + selW else freeR
+        if (mode == 1 && selR - freeL > 70f * d) {
             // ◂ the pad chosen ▸
             val aw = 24f * d
             r.set(freeL, y0, freeL + aw, y1); p.textSize = 15f * d; p.color = ink; c.drawText("◂", r.centerX(), r.centerY() + 5f * d, p)
             hit(r) { cur = (cur + 15) % 16; invalidate() }
-            r.set(freeR - aw, y0, freeR, y1); c.drawText("▸", r.centerX(), r.centerY() + 5f * d, p)
+            r.set(selR - aw, y0, selR, y1); c.drawText("▸", r.centerX(), r.centerY() + 5f * d, p)
             hit(r) { cur = (cur + 1) % 16; invalidate() }
             // its number, and its name when there is room for some of it
-            val room = freeR - freeL - 2 * aw
+            val room = selR - freeL - 2 * aw
             p.textSize = 13f * d; p.color = colorOf(cur)
             val full = "${cur + 1} · " + bank.pads[cur].name.ifEmpty { tr("vide", "empty") }
             val nm = if (p.measureText("${cur + 1} · ABC…") <= room) ellipsize(full, room) else "${cur + 1}"
             p.textSize = if (nm == "${cur + 1}") 17f * d else 13f * d
-            c.drawText(nm, (freeL + freeR) / 2f, (y0 + y1) / 2f + 5f * d, p)
-        } else if (mode == 0 && freeR - freeL > 60f * d) {
+            c.drawText(nm, (freeL + selR) / 2f, (y0 + y1) / 2f + 5f * d, p)
+        } else if (!wide && mode == 0 && freeR - freeL > 60f * d) {
             p.typeface = cond; p.textSize = 15f * d; p.color = dim; p.letterSpacing = 0.08f; p.textAlign = Paint.Align.CENTER
             c.drawText("PADS", (freeL + freeR) / 2f, (y0 + y1) / 2f + 5f * d, p)
             p.letterSpacing = 0f
         }
 
         // the steps of the pattern: the pad chosen's, the one playing lit, (PAS) the bar shown
-        val sTop = pad + hh + 6f * d
-        val sH = 12f * d
-        stripRect.set(pad, sTop, w - pad, sTop + sH)
-        val sw = (w - 2 * pad) / steps
+        val sH = if (wide) 16f * d else 12f * d
+        val sTop = if (wide) (y0 + y1) / 2f - sH / 2f else pad + hh + 6f * d
+        val sL = if (wide) (if (mode == 1) selR + gap else freeL) else pad
+        val sR = if (wide) freeR else w - pad
+        stripRect.set(sL, sTop, sR, sTop + sH)
+        val sw = (sR - sL) / steps
         val playStep = if (playing && pos >= 0f) pos.toInt() else -1
         for (s in 0 until steps) {
-            val l = pad + s * sw
+            val l = sL + s * sw
             r.set(l + 0.75f * d, sTop, l + sw - 0.75f * d, sTop + sH)
             val v = bank.cell(s, cur)
             val shown = mode == 1 && s / 16 == page
@@ -205,13 +214,14 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
 
         // the band of a pad (its •••), between the strip and the squares
         ctrls.clear()
-        var top = sTop + sH + 8f * d
+        var top = if (wide) pad + hh + 6f * d else sTop + sH + 8f * d
         if (band in 0 until 16 && bank.pads[band].empty()) band = -1
-        if (band >= 0) { val bh = 100f * d; drawBand(c, band, pad, top, w - pad, bh); top += bh + 6f * d }
+        if (band >= 0) { val bh = if (wide) h - top - pad else 100f * d; drawBand(c, band, pad, top, w - pad, bh); top += bh + 6f * d }
+        val padsShown = !(wide && band >= 0)              // (on its side, an open band takes the pads' row)
         val g = 6f * d
         // 0.92: the effects' column at the right (a pastille per pad with its effect: green on, red off)
         val withFx = (0 until 16).filter { bank.pads[it].fx != null && !bank.pads[it].empty() }
-        val colW = if (withFx.isEmpty() || mode != 0) 0f else 38f * d
+        val colW = if (withFx.isEmpty() || mode != 0 || !padsShown) 0f else 38f * d
         fxRects.clear()
         if (colW > 0f) {
             val cx0 = w - pad - colW + 4f * d
@@ -231,6 +241,16 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
                 fxRects[pi] = rr
             }
         }
+        if (!padsShown) for (rr in cellRects) rr.setEmpty()
+        else if (wide) {
+            val gw = 4f * d
+            val cw = (w - 2 * pad - colW - 15 * gw) / 16f
+            for (k in 0 until 16) {
+                val rr = cellRects[k]
+                rr.set(pad + k * (cw + gw), top, pad + k * (cw + gw) + cw, h - pad)
+                if (mode == 0) drawPad(c, k, rr) else drawStep(c, page * 16 + k, rr, playStep)
+            }
+        } else {
         val side = minOf((w - 2 * pad - colW - 3 * g) / 4f, (h - top - pad - 3 * g) / 4f)
         val gx = (w - colW - (4 * side + 3 * g)) / 2f
         for (k in 0 until 16) {
@@ -238,13 +258,14 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
             rr.set(gx + (k % 4) * (side + g), top + (k / 4) * (side + g), gx + (k % 4) * (side + g) + side, top + (k / 4) * (side + g) + side)
             if (mode == 0) drawPad(c, k, rr) else drawStep(c, page * 16 + k, rr, playStep)
         }
+        }
         // (it moves: drawn again at the next frame)
         if (playing || (0 until 16).any { info[3 + it] > 0.02f || info[3 + 16 + it] >= 0f }) postInvalidateOnAnimation()
         if (ctrlHeld >= 0) { p.style = Paint.Style.FILL; p.color = 0x99101113.toInt(); c.drawRect(0f, 0f, w, h, p); mini.draw(c) }
         if (switchPad >= 0 && switchKnob.shown) { p.style = Paint.Style.FILL; p.color = 0x99101113.toInt(); c.drawRect(0f, 0f, w, h, p); switchKnob.draw(c) }
     }
 
-    /** pad [i]'s band: its name, how it plays (→ ← ↔, ↻, gate), then knobs ♯ VOL PAN ATT DÉC SUS REL; ✕ closes it */
+    /** pad [i]'s band: its name, how it plays (→ ← ↔, ↻, gate), FX, ✂ 🗑, then knobs ♯ VOL PAN DÉB FIN ATT DÉC SUS REL; ✕ closes it */
     private fun drawBand(c: Canvas, i: Int, x0: Float, y0: Float, x1: Float, bh: Float) {
         val pd = bank.pads[i]
         val col = colorOf(i)
@@ -263,6 +284,28 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
         hit(RectF(r)) { band = -1; invalidate() }
         // how it plays
         var x = x1 - pad - xw - 6f * d
+        // 0.93: 🗑 (empty it) and ✂ (slice its sound), beside ✕
+        for ((t, isDel) in listOf("🗑" to true, "✂" to false)) {
+            val cw = 30f * d
+            r.set(x - cw, y0 + pad, x, y0 + pad + rowH)
+            p.color = if (isDel) 0xFF3A1F1F.toInt() else 0xFF2E2F34.toInt(); c.drawRoundRect(r, 7f * d, 7f * d, p)
+            if (isDel) { p.style = Paint.Style.STROKE; p.strokeWidth = 1.2f * d; p.color = red; c.drawRoundRect(r, 7f * d, 7f * d, p); p.style = Paint.Style.FILL }
+            p.color = ink; p.textAlign = Paint.Align.CENTER; p.textSize = 13f * d
+            if (isDel) {
+                // a bin, drawn (the emoji is not in every font)
+                val cx = r.centerX(); val cy = r.centerY()
+                p.style = Paint.Style.STROKE; p.strokeWidth = 1.5f * d; p.strokeCap = Paint.Cap.ROUND
+                c.drawLine(cx - 6f * d, cy - 4.5f * d, cx + 6f * d, cy - 4.5f * d, p)
+                c.drawLine(cx - 2f * d, cy - 6.5f * d, cx + 2f * d, cy - 6.5f * d, p)
+                val bin = android.graphics.Path().apply { moveTo(cx - 4.5f * d, cy - 2.5f * d); lineTo(cx - 3.5f * d, cy + 6.5f * d); lineTo(cx + 3.5f * d, cy + 6.5f * d); lineTo(cx + 4.5f * d, cy - 2.5f * d) }
+                c.drawPath(bin, p)
+                c.drawLine(cx, cy - 0.5f * d, cx, cy + 4.5f * d, p)
+                p.strokeCap = Paint.Cap.BUTT; p.style = Paint.Style.FILL
+            } else c.drawText(t, r.centerX(), r.centerY() + 4.5f * d, p)
+            hit(RectF(r)) { if (isDel) onDelete?.invoke(i) else onSlice?.invoke(i) }
+            x = r.left - 4f * d
+        }
+        x -= 4f * d
         // FX: its effect (its window: the effect, its gesture)
         run {
             val cw = 40f * d
@@ -306,6 +349,8 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
             Ctrl("♯", sems.map { if (it > 0) "+$it" else if (it < 0) "−${-it}" else "±0" }, { pd.semi + 24 }, 24) { k -> pd.semi = k - 24 },
             Ctrl("VOL", vols.map { "$it %" }, { near(vols, pd.volPct) }, vols.indexOf(100)) { k -> pd.volPct = vols[k] },
             Ctrl("PAN", pans.map { if (it == 0) "C" else if (it < 0) "G ${-it}" else "D $it" }, { near(pans, pd.pan) }, pans.indexOf(0)) { k -> pd.pan = pans[k] },
+            Ctrl(tr("DÉB", "START"), (0..99).map { "$it %" }, { pd.startPct }, 0) { k -> pd.startPct = k; if (pd.endPct <= k) pd.endPct = k + 1 },
+            Ctrl("FIN", (1..100).map { "$it %" }, { pd.endPct - 1 }, 99) { k -> pd.endPct = k + 1; if (pd.startPct >= k + 1) pd.startPct = k },
             Ctrl("ATT", atk.map { ms(it) }, { near(atk, pd.atkMs) }, 0) { k -> pd.atkMs = atk[k] },
             Ctrl(tr("DÉC", "DEC"), dec.map { if (it == 0) "—" else ms(it) }, { near(dec, pd.decMs) }, 0) { k -> pd.decMs = dec[k] },
             Ctrl("SUS", sus.map { "$it %" }, { near(sus, pd.susPct) }, sus.indexOf(100)) { k -> pd.susPct = sus[k] },
@@ -330,7 +375,7 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
             p.strokeWidth = 2f * d; p.color = ink
             c.drawLine(kx, ky, kx + Math.cos(a).toFloat() * (rad - 5f * d), ky + Math.sin(a).toFloat() * (rad - 5f * d), p)
             p.strokeCap = Paint.Cap.BUTT; p.style = Paint.Style.FILL
-            p.textAlign = Paint.Align.CENTER; p.typeface = cond; p.textSize = 10.5f * d
+            p.textAlign = Paint.Align.CENTER; p.typeface = cond; p.textSize = (if (ks.size > 7) 9.8f else 10.5f) * d
             p.color = if (changed) 0xFFF7C489.toInt() else ink
             c.drawText(ellipsize(ct.name + " " + ct.labels[idx], cellW - 2f * d), kx, ky + rad + 13f * d, p)
             ctrls += ct
@@ -397,7 +442,8 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
             for (k in 0 until n) {
                 val bx = rr.left + 5f * d + k * bw
                 val played = prog >= 0f && (if (pd.dir == 1) (k + 0.5f) / n >= prog else (k + 0.5f) / n <= prog)
-                p.color = if (played) col else mix(0xFF1E1F22.toInt(), col, 0.55f)
+                val inPart = (k + 0.5f) / n >= pd.startPct / 100f && (k + 0.5f) / n <= pd.endPct / 100f
+                p.color = if (!inPart) mix(0xFF1E1F22.toInt(), col, 0.18f) else if (played) col else mix(0xFF1E1F22.toInt(), col, 0.55f)
                 val hh = maxOf(0.8f * d, wv[k] * half)
                 c.drawRect(bx, mid - hh, bx + maxOf(1f, bw - 1f * d), mid + hh, p)
             }
@@ -422,7 +468,7 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
             // after its number, as far as its •••
             p.textSize = 11f * d; val nx = rr.left + 6f * d + p.measureText("${i + 1}") + 6f * d
             p.textAlign = Paint.Align.LEFT; p.textSize = 10.5f * d; p.color = 0xFFF7C489.toInt()
-            c.drawText(ellipsize(marks, dot.left - 3f * d - nx), nx, rr.top + 14f * d, p)
+            if (dot.left - 3f * d - nx > 14f * d) c.drawText(ellipsize(marks, dot.left - 3f * d - nx), nx, rr.top + 14f * d, p)
         }
         // its name, one line at the bottom
         p.textAlign = Paint.Align.CENTER; p.textSize = 11.5f * d
@@ -509,7 +555,7 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
                     val ct = ctrls.getOrNull(hk.ctrl) ?: return true
                     ctrlHeld = hk.ctrl; ctrlAt = System.currentTimeMillis(); ctrlTurned = false
                     mini.labels = ct.labels; mini.title = ct.name
-                    mini.stepDp = if (ct.labels.size > 40) 6f else if (ct.labels.size > 20) 10f else 16f
+                    mini.stepDp = if (ct.labels.size > 80) 3.5f else if (ct.labels.size > 40) 6f else if (ct.labels.size > 20) 10f else 16f
                     mini.show(x, y, ct.index().coerceIn(0, ct.labels.size - 1), false, width.toFloat(), height.toFloat())
                     parent?.requestDisallowInterceptTouchEvent(true)
                     invalidate()

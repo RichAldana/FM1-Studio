@@ -368,7 +368,12 @@ class FxPadView(ctx: Context) : View(ctx) {
         val cat = s.catalog
         // ---- the tracks
         val th = trackH()
-        rowRect[2].set(0f, trackTop(), w, trackTop() + th)
+        // 0.94: wide and low (the phone on its side): the pad on the left, the motions and the pastilles on its right
+        val wd = w > 2.4f * height
+        if (wd) { val pt = trackTop() + th + 8f * d; pad.set(12f * d, pt, 12f * d + minOf((height - 4f * d - pt) * 1.7f, w * 0.5f), height - 4f * d) }
+        else pad.set(12f * d, trackTop() + th + 8f * d, w - 12f * d, stripTop() - 6f * d)
+        // (wide and very low: the tracks' row only over the pad, the motions' rows reach the top on its right)
+        rowRect[2].set(0f, trackTop(), if (wd && stripTop() < trackTop() + th + 6f * d) pad.right else w, trackTop() + th)
         c.save(); c.clipRect(rowRect[2])
         var x = 12f * d - scroll[2]
         for (k in 0 until FxState.TRACKS) {
@@ -380,7 +385,6 @@ class FxPadView(ctx: Context) : View(ctx) {
         }
         c.restore()
         // ---- the pad
-        pad.set(12f * d, trackTop() + th + 8f * d, w - 12f * d, stripTop() - 6f * d)
         p.shader = LinearGradient(pad.left, pad.bottom, pad.right, pad.top, 0xFF1C1D21.toInt(), 0xFF30262A.toInt(), Shader.TileMode.CLAMP)
         c.drawRoundRect(pad, 16f * d, 16f * d, p)
         p.shader = null
@@ -427,13 +431,18 @@ class FxPadView(ctx: Context) : View(ctx) {
         if (Motion.chainEditing(t)) drawChainEditor(c, t)
         else if (Motion.hasChain(t) && (Motion.chainPlaying(t) || Motion.chainWaiting(t))) drawChainLine(c, t)
         // ---- the motions: REC, the length, CHAÎNE, A B C D, HOLD
-        drawStrip(c, w, t)
+        // (wide: drawn [ox] to the right, on the pad's right; their places moved after)
+        val ox = if (wd) pad.right else 0f
+        val wr = w - ox
+        val chips0 = chips.size
+        if (wd) { c.save(); c.translate(ox, 0f) }
+        drawStrip(c, wr, t)
         // ---- the scope, left of the two rows
         drawScope(c, t, cur != null)
         // ---- TYPE and EFFET, two pastilles (a tap: the light window), then the tempo (TAP)
         Native.fxInfo(info)
         val top = selTop()
-        tapRect.set(w - 12f * d - 56f * d, top, w - 12f * d, top + selH())
+        tapRect.set(wr - 12f * d - 56f * d, top, wr - 12f * d, top + selH())
         p.style = Paint.Style.FILL; p.color = 0xFF34363B.toInt(); c.drawRoundRect(tapRect, 12f * d, 12f * d, p)
         p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 14f * d
         p.color = if (info[2] > 0.5f) amber else 0xFFF3E9DA.toInt()
@@ -452,6 +461,11 @@ class FxPadView(ctx: Context) : View(ctx) {
             pastille(c, fxRect, tr("EFFET", "EFFECT"), cur?.let { cat.shown(it.label) } ?: "", false, false)
             chips.add(Pair(RectF(typeRect), { open(1) }))
             chips.add(Pair(RectF(fxRect), { open(2) }))
+        }
+        if (wd) {
+            c.restore()
+            for (k in chips0 until chips.size) chips[k].first.offset(ox, 0f)
+            typeRect.offset(ox, 0f); fxRect.offset(ox, 0f); tapRect.offset(ox, 0f); scope.offset(ox, 0f)
         }
         if (menu != 0) drawMenu(c, w, t)
         bpmGesture.draw(c)

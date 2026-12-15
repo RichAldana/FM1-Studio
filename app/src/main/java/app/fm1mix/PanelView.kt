@@ -145,8 +145,9 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         layout = when (part) {
-            PART_TOP -> L.buildTop(w.toFloat(), h.toFloat())
-            PART_KEYS -> L.buildKeys(w.toFloat(), h.toFloat())
+            // 0.94: a wide, low view (the phone on its side): the FM-1 laid out wide, the keys on one row
+            PART_TOP -> if (w > 2.2f * h) L.buildTopWide(w.toFloat(), h.toFloat()) else L.buildTop(w.toFloat(), h.toFloat())
+            PART_KEYS -> if (w > 3f * h) L.buildKeysWide(w.toFloat(), h.toFloat()) else L.buildKeys(w.toFloat(), h.toFloat())
             else -> L.build(w.toFloat(), h.toFloat())
         }
     }

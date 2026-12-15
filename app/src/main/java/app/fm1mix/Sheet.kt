@@ -277,6 +277,18 @@ class Sheet(private val act: Activity) {
             add(box)
         }
 
+        /** 0.93: a heading that opens or closes what follows it in its card (▸ closed, ▾ open; [value]: how many) */
+        fun fold(t: String, value: String?, open: Boolean, onToggle: () -> Unit) {
+            group()
+            val right = LinearLayout(act).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                if (value != null) addView(TextView(act).apply { text = value; textSize = 14f; setTextColor(DIM); setPadding(dp(8), 0, dp(8), 0) })
+                addView(TextView(act).apply { text = if (open) "▾" else "▸"; textSize = 18f; setTextColor(if (open) AMBER else DIM) })
+            }
+            val title = TextView(act).apply { text = t; textSize = 16f; setTextColor(if (open) AMBER else INK); setTypeface(typeface, android.graphics.Typeface.BOLD) }
+            add(rowOf(title, right) { onToggle(); sheet.refresh() })
+        }
+
         /** a button-like row; [danger]: in red */
         fun action(t: String, sub: String? = null, danger: Boolean = false, tag: String? = null, help: String? = null, onClick: () -> Unit) {
             add(rowOf(texts(t, sub, if (danger) RED else AMBER, tag, help), null, onClick))

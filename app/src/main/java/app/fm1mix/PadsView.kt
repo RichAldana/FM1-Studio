@@ -50,6 +50,8 @@ class PadsView(ctx: Context) : View(ctx) {
 
         /** key [i]'s cell as (left, top, right, bottom): the band of black keys on top, then two rows of eight, a wider
          *  gap between the groups; the lower few dp of each white row hold its rail */
+        fun perRow(w: Float, h: Float) = if (w > 2.6f * h) WHITE else PER_ROW
+
         fun rect(i: Int, w: Float, h: Float, d: Float): FloatArray {
             val side = 10f * d
             val gap = 5f * d
@@ -65,14 +67,15 @@ class PadsView(ctx: Context) : View(ctx) {
                 val x = side + j * bw + (j - g) * bg + g * groupGap
                 return floatArrayOf(x, top, x + bw, top + blackH)
             }
-            val col = i % PER_ROW
-            val row = i / PER_ROW
-            val inner = w - 2 * side - groupGap * (PER_ROW / GROUP - 1) - gap * (PER_ROW - (PER_ROW / GROUP))
-            val pw = inner / PER_ROW
+            val per = perRow(w, h)                     // 0.94: wide and low (on its side): the 16 on one row
+            val col = i % per
+            val row = i / per
+            val inner = w - 2 * side - groupGap * (per / GROUP - 1) - gap * (per - (per / GROUP))
+            val pw = inner / per
             val g = col / GROUP
             val x = side + col * pw + (col - g) * gap + g * groupGap
             val y0 = top + blackH + bandGap
-            val ph = (h - y0 - 6f * d) / 2f
+            val ph = (h - y0 - 6f * d) / (WHITE / per)
             val y = y0 + row * ph
             return floatArrayOf(x, y, x + pw, y + ph)
         }
@@ -132,8 +135,9 @@ class PadsView(ctx: Context) : View(ctx) {
         r.set(b0[0], b0[3] + 1f * d, b1[2], b0[3] + 4f * d); c.drawRect(r, rail)
         val stripH = 15f * d
         val stripPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        for (row in 0..1) {
-            val q0 = rect(row * PER_ROW, w, h, d); val q1 = rect(row * PER_ROW + PER_ROW - 1, w, h, d)
+        val per = perRow(w, h)
+        for (row in 0 until WHITE / per) {
+            val q0 = rect(row * per, w, h, d); val q1 = rect(row * per + per - 1, w, h, d)
             val sy = q0[3] - stripH
             stripPaint.color = if (powered) 0xFF6B6E70.toInt() else 0xFF3A3C3E.toInt(); c.drawRect(q0[0] - 4f * d, sy, q1[2] + 4f * d, q0[3] - 1f * d, stripPaint)
             stripPaint.color = 0xFF8C8F91.toInt(); c.drawRect(q0[0] - 4f * d, sy, q1[2] + 4f * d, sy + 1.2f * d, stripPaint)

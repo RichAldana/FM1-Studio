@@ -169,9 +169,9 @@ object Native {
     external fun padLoad(pad: Int, data: FloatArray, channels: Int, rate: Int): Float
     external fun padClear(pad: Int)
     /** volume (1: as is), pan (-1..1), pitch (semitones), dir (0 → 1 ← 2 ↔), looped, gate (as long as held), choke group (0 none),
-     *  attack, decay (ms), sustain (0..1), release (ms) */
+     *  attack, decay (ms), sustain (0..1), release (ms), start, end (0..1: the part of its sound played) */
     external fun padSet(pad: Int, gain: Float, pan: Float, semis: Float, dir: Int, looped: Boolean, gate: Boolean, choke: Int,
-                        atk: Float, dec: Float, sus: Float, rel: Float)
+                        atk: Float, dec: Float, sus: Float, rel: Float, start: Float, end: Float)
     /** a touch (velocity 1..127); [record]: written into the pattern at the nearest step while it plays */
     external fun padHit(pad: Int, vel: Int, record: Boolean)
     external fun padRelease(pad: Int)

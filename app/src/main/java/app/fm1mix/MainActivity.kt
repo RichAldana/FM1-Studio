@@ -435,6 +435,100 @@ class MainActivity : ComponentActivity() {
         note(tr("L'ordre change à la prochaine ouverture de l'app.", "The order changes the next time the app opens."))
     }
 
+    // ------------------------------------------------------------------ 0.94: upright or on its side
+    private lateinit var rootV: LinearLayout
+    private lateinit var barView: View
+    private var midAllL: List<Triple<String, View, String>> = emptyList()
+    private var midShownL: List<Triple<String, View, String>> = emptyList()
+    private var bottomShownL: List<Triple<String, View, String>> = emptyList()
+    private var landTop: LandTop? = null
+    private var landNow: Boolean? = null
+
+    /** "orient": 0 follows the phone (the user's rotation lock too), 1 upright, 2 on its side */
+    private fun orientPref() = prefs.getInt("orient", 0)
+    private fun applyOrientation() {
+        requestedOrientation = when (orientPref()) {
+            1 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            2 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+            else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        }
+    }
+    private fun orientName(k: Int) = when (k) { 1 -> tr("Portrait", "Portrait"); 2 -> tr("Paysage", "Landscape"); else -> tr("Automatique", "Automatic") }
+
+    override fun onConfigurationChanged(c: android.content.res.Configuration) {
+        super.onConfigurationChanged(c)
+        if (::rootV.isInitialized) runCatching { arrange(c.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) }
+            .onFailure { Crumb.mark("arrange: $it") }
+    }
+
+    /** the landscape pastilles' short names */
+    private fun landName(id: String) = when (id) {
+        "keys" -> tr("CLAV", "KEYS"); "pads" -> "PADS"; "mix" -> "MIX"; "faders" -> "FAD"; "chords" -> tr("ACC", "CHD"); "seq" -> "SEQ"
+        "fx" -> tr("Effets", "Effects"); "motion" -> "Motion"; "loops" -> tr("Boucles", "Loops"); "rec" -> tr("Enreg.", "Rec"); else -> id
+    }
+
+    /** lay the screen out upright (the two zones that slide) or on its side (the FM-1 fixed, its drawers, the strip) */
+    private fun arrange(land: Boolean) {
+        if (landNow == land) return
+        landNow = land
+        landTop?.release(); landTop = null
+        rootV.removeAllViews()
+        (listOf(barView, status as View) + midShownL.map { it.second } + bottomShownL.map { it.second }).forEach { v ->
+            (v.parent as? ViewGroup)?.removeView(v); v.translationX = 0f; v.translationY = 0f }
+        val barH = dp(56) + dp(9)
+        if (!land) {
+            rootV.addView(barView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barH).apply { setMargins(dp(10), dp(6), dp(10), 0) })
+            rootV.addView(status)
+            val midShown = midShownL
+            val kept = midAllL.getOrNull(prefs.getInt("pageMid2", 0).coerceIn(0, midAllL.size - 1))
+            val mid = SwipeZone(this, midShown.map { it.second }, midShown.map { it.third },
+                midShown.indexOfFirst { it === kept }.coerceAtLeast(0)) { prefs.edit().putInt("pageMid2", midAllL.indexOfFirst { a -> a === midShown[it] }).apply() }
+            val bottomShown = bottomShownL
+            val bottomStart = bottomShown.indexOfFirst { it.first == prefs.getString("pageBottomId", null) }.takeIf { it >= 0 }
+                ?: prefs.getInt("pageBottom", 0).coerceIn(0, bottomShown.size - 1)
+            val bottom = SwipeZone(this, bottomShown.map { it.second }, bottomShown.map { it.third }, bottomStart) {
+                prefs.edit().putInt("pageBottom", it).putString("pageBottomId", bottomShown[it].first).apply() }
+            swipeZones = listOf(mid, bottom)
+            applySwipe()
+            rootV.addView(Zones(this, mid, bottom, PanelLayout.TOP_H / PanelLayout.REF_W + 0.02f),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        } else {
+            // the bar on the right of a first row (as wide as upright), what the app says on its left
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(status, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val dm = resources.displayMetrics
+            row.addView(barView, LinearLayout.LayoutParams(minOf(dm.widthPixels, dm.heightPixels) - dp(20), barH).apply { setMargins(0, dp(4), dp(10), 0) })
+            rootV.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            // on top: the FM-1, the other top panels behind the pastilles of its right edge (the sequencer goes below)
+            val tops = midShownL.filter { it.first.isNotEmpty() && it.first != "seq" }.map { Triple(it.first, landName(it.first), it.second) }
+            val strip = bottomShownL + midShownL.filter { it.first == "seq" }
+            val ids = strip.map { it.first }
+            val start = ids.indexOf(prefs.getString("pageBottomLand", null)).takeIf { it >= 0 }
+                ?: ids.indexOf(prefs.getString("pageBottomId", null)).coerceAtLeast(0)
+            val lb = LandBottom(this, ids.map { landName(it) }, strip.map { it.second }, start) { prefs.edit().putString("pageBottomLand", ids[it]).apply() }
+            swipeZones = listOf(lb.zone)
+            applySwipe()
+            val share = 0.56f
+            // (each drawer's height, kept: the effects' pad and the motions start taller, over part of the strip)
+            val heights = HashMap<String, Float>()
+            for (t in tops) heights[t.first] = prefs.getFloat("landH_" + t.first, when (t.first) { "fx", "motion" -> 0.82f; "loops", "rec" -> 0.7f; else -> share })
+            val lt = LandTop(this, LandZones(this, panel, lb, share), share, tops, heights) { id, f -> prefs.edit().putFloat("landH_$id", f).apply() }
+            landTop = lt
+            rootV.addView(lt, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+    }
+
+    private fun Sheet.Page.orientPage() {
+        group(tr("Tenue du téléphone", "Holding the phone"))
+        for (k in listOf(0, 1, 2)) choice(orientName(k), when (k) {
+            0 -> tr("Suit le téléphone (et son verrou de rotation)", "Follows the phone (and its rotation lock)")
+            1 -> tr("Toujours debout, comme avant", "Always upright, as before")
+            else -> tr("Toujours couché : le FM-1 en haut, le clavier en long", "Always on its side: the FM-1 on top, the long keyboard")
+        }, orientPref() == k) { prefs.edit().putInt("orient", k).apply(); applyOrientation() }
+        note(tr("En paysage : le FM-1 reste en haut ; touche son bord droit pour les autres panneaux (ils se rabattent dessus, le bas reste jouable). En bas, les pastilles de gauche changent de panneau, dans l'ordre de tes panneaux du bas, plus le séquenceur.",
+            "Landscape: the FM-1 stays on top; touch its right edge for the other panels (they fold over it, the bottom stays playable). Below, the pastilles on the left change panel, in your bottom panels' order, plus the sequencer."))
+    }
+
     private fun swipeOne() = prefs.getBoolean("swipeOne", true)
     private fun swipeTwo() = prefs.getBoolean("swipeTwo", false)
     private fun swipeDots() = prefs.getBoolean("swipeDots", true)
@@ -855,15 +949,14 @@ class MainActivity : ComponentActivity() {
         loadProjectPrefs()
         loadSetup()
         Crumb.mark("prefs loaded")
+        applyOrientation()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF3A3C41.toInt()) }
-        root.addView(topBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56) + dp(9)).apply {
-            setMargins(dp(10), dp(6), dp(10), 0)
-        })
+        rootV = root
+        barView = topBar()
         status = TextView(this).apply {
             textSize = 11f; setTextColor(DIM); maxLines = 2; setPadding(dp(18), dp(4), dp(18), 0)
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        root.addView(status)
         panel = PanelView(this, PanelView.PART_TOP)
         panel.potValue = fwInt("pot", 1023)
         panel.onPot = { fwPut("pot", it); Motion.input("pot", it.toFloat()) }
@@ -918,6 +1011,13 @@ class MainActivity : ComponentActivity() {
             onPadMenu = { i -> padMenu(i) }
             onMenu = { seqMenu() }
             onFx = { i -> padFx(i) }
+            onDelete = { i ->
+                AlertDialog.Builder(this@MainActivity).setTitle(tr("Vider le pad ${i + 1} ?", "Empty pad ${i + 1}?"))
+                    .setMessage(tr("Son, réglages, effet et pas. Le fichier reste dans la banque.", "Sound, settings, effect and steps. The file stays in the bank."))
+                    .setPositiveButton(tr("Vider", "Empty")) { _, _ -> bankPads.clear(i); band = -1; seqView.invalidate() }
+                    .setNegativeButton(tr("Annuler", "Cancel"), null).show()
+            }
+            onSlice = { i -> bankPads.pads[i].uri?.let { openSlicer(android.net.Uri.parse(it)) } }
             onFxDelete = { i ->
                 AlertDialog.Builder(this@MainActivity).setTitle(tr("Supprimer l'effet du pad ${i + 1} ?", "Delete pad ${i + 1}'s effect?"))
                     .setMessage(tr("Son effet et son geste.", "Its effect and its gesture."))
@@ -943,8 +1043,8 @@ class MainActivity : ComponentActivity() {
         panelViews = midAll.associate { (if (it.first.isEmpty()) "fm1" else it.first) to it.second }
         // (in the order the user gave in Ma session › Panneaux; the page kept is still told by its place among all five)
         val midShown = midAll.filter { it.first.isEmpty() || ifOn(it.first) }.sortedBy { panelOrder().indexOf(if (it.first.isEmpty()) "fm1" else it.first) }
-        val mid = SwipeZone(this, midShown.map { it.second }, midShown.map { it.third },
-            midShown.indexOfFirst { it === midAll[startMid.coerceIn(0, midAll.size - 1)] }.coerceAtLeast(0)) { prefs.edit().putInt("pageMid2", midAll.indexOfFirst { a -> a === midShown[it] }).apply() }
+        midAllL = midAll; midShownL = midShown
+        if (!prefs.contains("pageMid2")) prefs.edit().putInt("pageMid2", startMid).apply()
         seedFaderProfiles()
         Faders.decode(prefs.getString("faders", null))
         applyLinkedFaders()
@@ -964,16 +1064,8 @@ class MainActivity : ComponentActivity() {
         bottomViews = bottomAll.associate { it.first to it.second }
         // (in the order given in Ma session › Panneaux; "strip" and the faders' switch say which are there)
         val bottomShown = bottomAll.filter { bottomOn(it.first) }.sortedBy { bottomOrder().indexOf(it.first) }
-        val bottomPages = bottomShown.map { it.second }
-        val bottomNames = bottomShown.map { it.third }
-        val bottomStart = bottomShown.indexOfFirst { it.first == prefs.getString("pageBottomId", null) }.takeIf { it >= 0 }
-            ?: prefs.getInt("pageBottom", 0).coerceIn(0, bottomPages.size - 1)
-        val bottom = SwipeZone(this, bottomPages, bottomNames, bottomStart) {
-            prefs.edit().putInt("pageBottom", it).putString("pageBottomId", bottomShown[it].first).apply() }
-        swipeZones = listOf(mid, bottom)
-        applySwipe()
-        root.addView(Zones(this, mid, bottom, PanelLayout.TOP_H / PanelLayout.REF_W + 0.02f),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        bottomShownL = bottomShown
+        arrange(resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
         syncMixer()
         refreshRecChips()
         // Android 15 draws apps under the status and navigation bars: keep the bar and the panel clear of them
@@ -1090,7 +1182,7 @@ class MainActivity : ComponentActivity() {
         }
         // what it all takes (dp): 4 round buttons, 2 switches, MIDI, load, settings, 8 gaps, the bar's padding
         val need = 4 * 40 + 2 * 52 + 36 + 46 + 26 + 8 * 3 + 12
-        val have = resources.displayMetrics.widthPixels / resources.displayMetrics.density - 20f
+        val have = minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) / resources.displayMetrics.density - 20f   // (0.94: the same bar on its side)
         val k = minOf(1f, have / need)
         fun sz(v: Int) = (v * k * resources.displayMetrics.density).toInt()
         bar.setPadding(sz(8), 0, sz(4), 0)
@@ -2348,6 +2440,14 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------ 0.89: the bank pads (SeqView, BankPads, pads.rs)
 
     /** pad [i]'s sound: the bank by family, the slices (one, or a whole slicing over the 16 pads), another WAV */
+    /** 0.93: the bank's families in the sound pickers, each opened or closed (remembered) */
+    private val pickOpen: HashSet<String> by lazy { HashSet(prefs.getStringSet("pickOpen", emptySet()) ?: emptySet()) }
+    private fun Sheet.Page.foldOf(key: String, t: String, n: Int): Boolean {
+        val open = key in pickOpen
+        fold(t, "$n", open) { if (!pickOpen.remove(key)) pickOpen += key; prefs.edit().putStringSet("pickOpen", HashSet(pickOpen)).apply() }
+        return open
+    }
+
     private fun choosePadSound(i: Int) {
         class Found(val name: String, val uri: android.net.Uri, val folder: String, val ms: Long)
         val recs = ArrayList<Found>()
@@ -2380,8 +2480,7 @@ class MainActivity : ComponentActivity() {
             if (cuts.isNotEmpty()) {
                 // a whole slicing over the pads, from this one on (the slicer's pieces, in their order)
                 val byCut = cuts.groupBy { it.folder }
-                group(tr("Une découpe entière sur les pads", "A whole slicing over the pads"))
-                for ((folder, l) in byCut) {
+                if (foldOf("cutAll", tr("Une découpe entière sur les pads", "A whole slicing over the pads"), byCut.size)) for ((folder, l) in byCut) {
                     val name = folder.substringAfterLast('/').ifEmpty { folder }
                     val n = minOf(l.size, 16 - i)
                     nav(name, tr("${l.size} morceaux", "${l.size} pieces"), tr("Sur les pads ${i + 1} à ${i + n}", "Over pads ${i + 1} to ${i + n}")) {
@@ -2395,17 +2494,14 @@ class MainActivity : ComponentActivity() {
                 val byFam = recs.groupBy { SoundBank.familyOf(it.folder) }
                 for (fam in SoundBank.Family.values()) {
                     val l = byFam[fam] ?: continue
-                    group(fam.label)
-                    for (f in l) nav(f.name, dur(f.ms)) { sh.close(); take(f, fam.folder) }
+                    if (foldOf(fam.folder, fam.label, l.size)) for (f in l) nav(f.name, dur(f.ms)) { sh.close(); take(f, fam.folder) }
                 }
                 byFam[null]?.let { l ->
-                    group(tr("Enregistrements", "Recordings"))
-                    for (f in l) nav(f.name, dur(f.ms)) { sh.close(); take(f, "") }
+                    if (foldOf("rec", tr("Enregistrements", "Recordings"), l.size)) for (f in l) nav(f.name, dur(f.ms)) { sh.close(); take(f, "") }
                 }
             }
             if (cuts.isNotEmpty()) {
-                group(tr("Morceaux de découpes", "Slice pieces"))
-                for (f in cuts) nav(f.name, dur(f.ms), f.folder.removePrefix("Découpes").trim('/').ifEmpty { null }) { sh.close(); take(f, "") }
+                if (foldOf("cut", tr("Morceaux de découpes", "Slice pieces"), cuts.size)) for (f in cuts) nav(f.name, dur(f.ms), f.folder.removePrefix("Découpes").trim('/').ifEmpty { null }) { sh.close(); take(f, "") }
             }
             group()
             nav(tr("Autre fichier WAV…", "Another WAV file…"), null, tr("Ouvre Musique/FM1 Mix, et tout le reste", "Opens Music/FM1 Mix, and everything else")) {
@@ -2653,17 +2749,14 @@ class MainActivity : ComponentActivity() {
                 val byFam = recs.groupBy { SoundBank.familyOf(it.folder) }
                 for (fam in SoundBank.Family.values()) {
                     val l = byFam[fam] ?: continue
-                    group(fam.label)
-                    for (f in l) nav(f.name, dur(f.ms), hint(f.ms)) { sh.close(); pickedLoop(i, f.uri) }
+                    if (foldOf(fam.folder, fam.label, l.size)) for (f in l) nav(f.name, dur(f.ms), hint(f.ms)) { sh.close(); pickedLoop(i, f.uri) }
                 }
                 byFam[null]?.let { l ->
-                    group(tr("Enregistrements", "Recordings"))
-                    for (f in l) nav(f.name, dur(f.ms), hint(f.ms)) { sh.close(); pickedLoop(i, f.uri) }
+                    if (foldOf("rec", tr("Enregistrements", "Recordings"), l.size)) for (f in l) nav(f.name, dur(f.ms), hint(f.ms)) { sh.close(); pickedLoop(i, f.uri) }
                 }
             }
             if (cuts.isNotEmpty()) {
-                group(tr("Découpes", "Slices"))
-                for (f in cuts) nav(f.name, dur(f.ms), f.folder.removePrefix("Découpes").trim('/').ifEmpty { null }) { sh.close(); pickedLoop(i, f.uri) }
+                if (foldOf("cut", tr("Découpes", "Slices"), cuts.size)) for (f in cuts) nav(f.name, dur(f.ms), f.folder.removePrefix("Découpes").trim('/').ifEmpty { null }) { sh.close(); pickedLoop(i, f.uri) }
             }
             group()
             nav(tr("Autre fichier WAV…", "Another WAV file…"), null, tr("Ouvre Musique/FM1 Mix, et tout le reste", "Opens Music/FM1 Mix, and everything else")) {
@@ -4582,6 +4675,7 @@ class MainActivity : ComponentActivity() {
         nav(tr("Ordre des panneaux du bas", "Order of the bottom panels"), orderSummary(true), tag = TAG_NEXT) {
             sheet?.push(tr("Panneaux du bas", "Bottom panels")) { panelOrderPage(true) } }
         nav(tr("Passer d'un panneau à l'autre", "Changing panel"), swipeSummary()) { sheet?.push(tr("Passer d'un panneau à l'autre", "Changing panel")) { swipePage() } }
+        nav(tr("Orientation de l'écran", "Screen orientation"), orientName(orientPref())) { sheet?.push(tr("Orientation de l'écran", "Screen orientation")) { orientPage() } }
         group(tr("Interface de jeu", "Playing interface"))
         note(tr("Ce qui se joue en bas de l'écran : coche ce que tu veux, chaque page se glisse de l'une à l'autre (l'ordre : « Ordre des panneaux du bas »). Le mixeur est toujours là.",
             "What you play at the bottom of the screen: tick what you want, each page slides to the next (order: \"Order of the bottom panels\"). The mixer is always there."))

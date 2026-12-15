@@ -118,6 +118,42 @@ object PanelLayout {
         return build(REF_W, 3000f).moved(s, (w - REF_W * s) / 2f, (h - TOP_H * s) / 2f)
     }
 
+    /** 0.94, landscape: the upper part laid out wide (knobs and OCT on the left, the screen, the four knobs over the
+     *  12 buttons on the right), [WIDE_W] x [WIDE_H] reference units fitted to [w] x [h]. Same lists, same order. */
+    const val WIDE_W = 1985f
+    const val WIDE_H = 590f
+    fun buildTopWide(w: Float, h: Float): Layout {
+        val s = minOf(w / WIDE_W, h / WIDE_H)
+        val encs = ArrayList<Enc>()
+        encs.add(Enc("SELECT", 0, 290f, 95f, 58f, false))
+        encs.add(Enc("PRST", 6, 100f, 320f, 58f, false))
+        encs.add(Enc("ALGO", 1, 290f, 320f, 58f, false))
+        val names = arrayOf("KNOB1", "KNOB2", "KNOB3", "KNOB4")
+        for (i in 0 until 4) encs.add(Enc(names[i], 2 + i, 1132f + i * 230f, 95f, 58f, true))
+        val pot = Enc("MASTER", -1, 100f, 95f, 58f, false)
+        val btns = ArrayList<Btn>()
+        btns.add(Btn("OCT -", 0, 15f, 482f, 170f, 92f))
+        btns.add(Btn("OCT +", 1, 205f, 482f, 170f, 92f))
+        for (r in 0 until 2) for (c in 0 until 6) btns.add(Btn(BUTTON_NAMES[r][c], 2 + r * 6 + c, 990f + c * 165f, 272f + r * 160f, 150f, 140f))
+        return Layout(s, (w - WIDE_W * s) / 2f, (h - WIDE_H * s) / 2f, encs, pot, btns, emptyList(),
+            400f, 15f, 560f, 426f, 41f, 508f, 0f, 0f, 0f, 0f, WIDE_H)
+    }
+
+    /** 0.94, landscape: the 27 keys on one row (F3 .. G5: 16 white keys, 11 black), as wide as [w] and as tall as [h]. */
+    fun buildKeysWide(w: Float, h: Float): Layout {
+        val refW = 2400f
+        val s = w / refW
+        val hRef = h / s
+        val rowH = (hRef - 2f * 16f - 8f).coerceAtLeast(60f)
+        val keys = ArrayList<Key>()
+        keyRow(keys, SIDE + 16f, refW - 2f * SIDE - 32f, 4f + 16f, rowH,
+            intArrayOf(0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26),
+            intArrayOf(1, 3, 5, 8, 10, 13, 15, 17, 20, 22, 25), intArrayOf(0, 1, 2, 4, 5, 7, 8, 9, 11, 12, 14))
+        val far = Enc("MASTER", -1, -100000f, -100000f, 1f, false)
+        return Layout(s, 0f, 0f, emptyList(), far, emptyList(), keys,
+            0f, 0f, 0f, 0f, 0f, 0f, SIDE, 4f, refW - 2f * SIDE, rowH + 32f, hRef)
+    }
+
     /** The keyboard alone fitted to [w] x [h]: its rows take the height there is. */
     fun buildKeys(w: Float, h: Float): Layout {
         val s = minOf(w / REF_W, h / (2f * MIN_ROW + GAP + 2f * 16f + BOTTOM))
