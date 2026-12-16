@@ -10,8 +10,8 @@ android {
         applicationId = "app.fm1mix"
         minSdk = 31
         targetSdk = 35
-        versionCode = 182
-        versionName = "0.95.2"
+        versionCode = 183
+        versionName = "0.96.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     // a fixed debug key, so that a new build installs over the previous one

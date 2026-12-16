@@ -118,6 +118,8 @@ static PLAY_ASK: AtomicU8 = AtomicU8::new(0);          // 1 start, 2 stop
 pub static ENABLED: AtomicBool = AtomicBool::new(false);
 /// 0.92: each pad through its own effect (fx.rs track PAD_FIRST + pad) or dry
 pub static FX_ON: [AtomicBool; PADS] = [const { AtomicBool::new(false) }; PADS];
+/// 0.96: pads muted: their steps and touches are silent, what they were playing fades (release)
+pub static MUTED: [AtomicBool; PADS] = [const { AtomicBool::new(false) }; PADS];
 pub static GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
 /// the screen's view: playing, the step (float, -1 none), the steps
 static INFO: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
@@ -346,6 +348,7 @@ pub fn process(out: &mut [f32], n2: usize, fxbus: &mut [f32]) {
     for p in 0..PADS {
         if RELEASE[p].swap(false, Relaxed) && (s.pads[p].gate || s.pads[p].looped) { release_pad(s, p); }
         let h = HIT[p].swap(0, Relaxed);
+        if MUTED[p].load(Relaxed) { release_pad(s, p); continue; }
         if h == 0 { continue; }
         let vel = h - 1;
         start(s, p, vel, 0);
@@ -415,6 +418,7 @@ fn render(s: &mut State, out: &mut [f32], mut fxbus: Option<&mut [f32]>, n2: usi
                 let v = s.cells[st][p];
                 if v == 0 { continue; }
                 if s.skip[st][p] { s.skip[st][p] = false; continue; }
+                if MUTED[p].load(Relaxed) { continue; }
                 start(s, p, v, off.min(n - 1));
             }
         }
@@ -727,5 +731,25 @@ mod tests {
         let at = onsets(40);
         // the second step: half a sixteenth later than straight
         assert!((at[1] as i64 - (1.5 * 5512.5) as i64).abs() <= 2, "{at:?}");
+    }
+
+    #[test]
+    fn a_muted_pad_is_silent() {
+        let _o = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        load(5, &vec![0.5f32; 20_000], 1, 44100).unwrap();
+        set(5, 1.0, 0.0, 0.0, 0, false, false, 0, 0.0, 0.0, 1.0, 5.0, 0.0, 1.0);
+        let run = || { let mut m = 0f32; for _ in 0..6 { let mut o = vec![0f32; 512]; process(&mut o, 512, &mut []); for x in o { m = m.max(x.abs()); } } m };
+        MUTED[5].store(true, Relaxed);
+        hit(5, 127, false);
+        assert!(run() < 1e-3, "muted: nothing");
+        MUTED[5].store(false, Relaxed);
+        hit(5, 127, false);
+        assert!(run() > 100.0, "unmuted: it sounds");
+        // muted while it plays: it fades out
+        MUTED[5].store(true, Relaxed);
+        let _ = run();
+        assert!(run() < 1e-3, "muted while playing: gone");
+        MUTED[5].store(false, Relaxed);
     }
 }

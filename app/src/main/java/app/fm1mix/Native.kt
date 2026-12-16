@@ -192,6 +192,8 @@ object Native {
     external fun padEnable(on: Boolean)
     /** 0.92: pad [pad] through its own effect (fx track 7 + pad) or dry */
     external fun padFx(pad: Int, on: Boolean)
+    /** 0.96: pad [pad] muted (its steps and touches silent) or not */
+    external fun padMute(pad: Int, on: Boolean)
     /** pad [pad]'s gesture on its effect: (beat in the pattern, x, y, down 0/1) one after the other */
     external fun padGesture(pad: Int, pts: FloatArray)
     /** pad [pad]'s sound as it holds it (44.1 kHz stereo 16-bit), for a project; null when empty */

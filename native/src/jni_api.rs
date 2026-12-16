@@ -1219,6 +1219,12 @@ pub extern "system" fn Java_app_fm1mix_Native_padFx(_e: JNIEnv, _c: JClass, pad:
     if (0..crate::pads::PADS as i32).contains(&pad) { crate::pads::FX_ON[pad as usize].store(on != 0, std::sync::atomic::Ordering::Relaxed); }
 }
 
+/// 0.96: pad `pad` muted or not
+#[no_mangle]
+pub extern "system" fn Java_app_fm1mix_Native_padMute(_e: JNIEnv, _c: JClass, pad: jint, on: jni::sys::jboolean) {
+    if (0..crate::pads::PADS as i32).contains(&pad) { crate::pads::MUTED[pad as usize].store(on != 0, std::sync::atomic::Ordering::Relaxed); }
+}
+
 /// Pad `pad`'s gesture on its effect: (beat in the pattern, x, y, down 0/1) one after the other
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_padGesture(env: JNIEnv, _c: JClass, pad: jint, pts: JFloatArray) {

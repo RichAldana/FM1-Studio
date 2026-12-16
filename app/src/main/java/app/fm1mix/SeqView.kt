@@ -56,6 +56,8 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
 
     /** 0.91: the pad whose band is open (its •••), -1 none: its playing, pitch, volume, pan, envelope */
     var band = -1
+    /** 0.96: a touch on a pad mutes it or brings it back */
+    var muteMode = false
     /** a knob of the band: its name, its values, where it is, its default, what a step does */
     private class Ctrl(val name: String, val labels: List<String>, val index: () -> Int, val def: Int, val set: (Int) -> Unit)
     private val ctrls = mutableListOf<Ctrl>()
@@ -105,13 +107,35 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
     /** a chip of the header: outlined, or filled when [on] */
     private fun chip(c: Canvas, x: Float, y0: Float, y1: Float, text: String, col: Int, on: Boolean, minW: Float = 0f): Float {
         p.typeface = cond; p.textSize = 13f * d; p.textAlign = Paint.Align.CENTER
-        val w = maxOf(minW, p.measureText(text) + 20f * d)
+        val icon = text == POWER || text == MUTE
+        val w = maxOf(minW, if (icon) 0f else p.measureText(text) + 20f * d)
         r.set(x, y0, x + w, y1)
         p.style = if (on) Paint.Style.FILL else Paint.Style.STROKE; p.strokeWidth = 1.5f * d; p.color = col
         c.drawRoundRect(r, 8f * d, 8f * d, p)
         p.style = Paint.Style.FILL; p.color = if (on) 0xFF1E1F22.toInt() else ink
-        c.drawText(text, r.centerX(), r.centerY() + 4.5f * d, p)
+        if (icon) drawIcon(c, text, r.centerX(), r.centerY(), p.color) else c.drawText(text, r.centerX(), r.centerY() + 4.5f * d, p)
         return w
+    }
+
+    /** 0.96: ⏻ and the muted speaker drawn (the ⏻ sign is missing from some phones' fonts: it showed broken) */
+    private fun drawIcon(c: Canvas, which: String, cx: Float, cy: Float, col: Int) {
+        p.color = col; p.style = Paint.Style.STROKE; p.strokeWidth = 1.8f * d; p.strokeCap = Paint.Cap.ROUND
+        if (which == POWER) {
+            val rad = 6.5f * d
+            c.drawArc(RectF(cx - rad, cy - rad + 1f * d, cx + rad, cy + rad + 1f * d), -55f, 290f, false, p)
+            c.drawLine(cx, cy - 8f * d, cx, cy - 1f * d, p)
+        } else {
+            p.style = Paint.Style.FILL
+            val sp = android.graphics.Path().apply {
+                moveTo(cx - 8f * d, cy - 3f * d); lineTo(cx - 5f * d, cy - 3f * d); lineTo(cx - 1f * d, cy - 7f * d)
+                lineTo(cx - 1f * d, cy + 7f * d); lineTo(cx - 5f * d, cy + 3f * d); lineTo(cx - 8f * d, cy + 3f * d); close()
+            }
+            c.drawPath(sp, p)
+            p.style = Paint.Style.STROKE
+            c.drawLine(cx + 2.5f * d, cy - 3.5f * d, cx + 8.5f * d, cy + 3.5f * d, p)
+            c.drawLine(cx + 8.5f * d, cy - 3.5f * d, cx + 2.5f * d, cy + 3.5f * d, p)
+        }
+        p.strokeCap = Paint.Cap.BUTT; p.style = Paint.Style.FILL
     }
 
     override fun onDraw(c: Canvas) {
@@ -133,7 +157,7 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
 
         // the header, left to right: ⏻ ▶ ● PAS 16 SW ⋮; then, in what is left, the title or the pad chosen
         var x = pad
-        x += chip(c, x, y0, y1, "⏻", green, true, 34f * d)
+        x += chip(c, x, y0, y1, POWER, green, true, 34f * d)
         hit(r) { bank.power(false); rec = false; invalidate() }
         x += gap
         x += chip(c, x, y0, y1, if (playing) "■" else "▶", green, playing, 40f * d)
@@ -143,13 +167,17 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
         hit(r) { rec = !rec; invalidate() }
         x += gap
         x += chip(c, x, y0, y1, tr("PAS", "STEPS"), amber, mode == 1)
-        hit(r) { mode = 1 - mode; page = 0; invalidate() }
+        hit(r) { mode = 1 - mode; page = 0; muteMode = false; invalidate() }
         x += gap
         x += chip(c, x, y0, y1, "$steps", 0xFF5A5C62.toInt(), false, 36f * d)
         hit(r) { bank.nextSteps(); invalidate() }
         x += gap
         x += chip(c, x, y0, y1, "SW ${bank.swing}%", 0xFF5A5C62.toInt(), false)
         hit(r) { bank.nextSwing(); invalidate() }
+        x += gap
+        // 0.96: the mute mode: while it is lit, a touch on a pad mutes it or brings it back (the mutes stay after)
+        x += chip(c, x, y0, y1, MUTE, red, muteMode, 32f * d)
+        hit(r) { muteMode = !muteMode; if (muteMode) mode = 0; invalidate() }
         x += gap
         val menuW = 30f * d
         r.set(w - pad - menuW, y0, w - pad, y1)
@@ -388,7 +416,7 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
         val w = width.toFloat(); val h = height.toFloat()
         c.drawColor(0xFF232427.toInt())
         val pad = 10f * d
-        chip(c, pad, pad + 2f * d, pad + 32f * d, "⏻", 0xFF5A5C62.toInt(), false, 34f * d)
+        chip(c, pad, pad + 2f * d, pad + 32f * d, POWER, 0xFF5A5C62.toInt(), false, 34f * d)
         hit(RectF(r)) { bank.power(true); invalidate() }
         p.typeface = cond; p.textAlign = Paint.Align.CENTER
         p.textSize = 20f * d; p.color = ink
@@ -400,7 +428,8 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
         r.set(w / 2f - 60f * d, h / 2f + 44f * d, w / 2f + 60f * d, h / 2f + 84f * d)
         p.style = Paint.Style.STROKE; p.strokeWidth = 1.5f * d; p.color = green; c.drawRoundRect(r, 10f * d, 10f * d, p)
         p.style = Paint.Style.FILL; p.typeface = cond; p.textSize = 15f * d; p.color = green
-        c.drawText(tr("⏻ Allumer", "⏻ Turn on"), r.centerX(), r.centerY() + 5f * d, p)
+        c.drawText(tr("Allumer", "Turn on"), r.centerX() + 11f * d, r.centerY() + 5f * d, p)
+        drawIcon(c, POWER, r.centerX() - 34f * d, r.centerY(), p.color)
         hit(RectF(r)) { bank.power(true); invalidate() }
     }
 
@@ -475,6 +504,15 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
         p.color = if (pd.missing) red else ink
         val name = if (pd.missing) tr("manquant", "missing") else if (pd.busy) "…" else pd.name
         c.drawText(ellipsize(name, rr.width() - 8f * d), rr.centerX(), rr.bottom - 6f * d, p)
+        // 0.96: muted: darkened, a red speaker crossed out; in the mute mode, a red frame on every pad that can be
+        if (pd.muted) {
+            p.color = 0xAA15161A.toInt(); c.drawRoundRect(rr, 8f * d, 8f * d, p)
+            drawIcon(c, MUTE, rr.centerX(), rr.centerY(), red)
+        }
+        if (muteMode) {
+            p.style = Paint.Style.STROKE; p.strokeWidth = 2f * d; p.color = if (pd.muted) red else 0x66E5484D
+            c.drawRoundRect(rr, 8f * d, 8f * d, p); p.style = Paint.Style.FILL
+        }
     }
 
     private fun drawStep(c: Canvas, s: Int, rr: RectF, playStep: Int) {
@@ -578,7 +616,9 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
                 }
                 val k = if (bank.on) cellAt(x, y) else -1
                 if (k >= 0) {
-                    if (mode == 0) {
+                    if (mode == 0 && muteMode) {
+                        if (!bank.pads[k].empty()) { bank.toggleMute(k); performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); invalidate() }
+                    } else if (mode == 0) {
                         val pd = bank.pads[k]
                         if (pd.empty()) { if (first) { longPad = -1; downHit = Hit(RectF(cellRects[k]), null, { onPick?.invoke(k) }) } }
                         else {
@@ -671,5 +711,11 @@ class SeqView(ctx: Context, private val bank: BankPads) : View(ctx) {
             }
         }
         return true
+    }
+
+    companion object {
+        /** drawn, not written (see drawIcon) */
+        const val POWER = "⏻"
+        const val MUTE = "MUTE"
     }
 }

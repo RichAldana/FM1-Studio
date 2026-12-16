@@ -54,6 +54,8 @@ class BankPads(private val ctx: Context, private val prefs: SharedPreferences) {
         /** 0.92: its own effect (an effect's id, null none), on or off, its gesture over the pattern (SeqGesture) */
         var fx: String? = null
         var fxOn = true
+        /** 0.96: muted (kept) */
+        var muted = false
         var gesture: String? = null
         /** its sound's shape (48 peaks, 0..1), for its square; read with the sound, not kept */
         var wave: FloatArray? = null
@@ -90,7 +92,7 @@ class BankPads(private val ctx: Context, private val prefs: SharedPreferences) {
         o.put("pads", JSONArray().apply {
             for (p in pads) put(JSONObject().apply {
                 put("uri", p.uri ?: ""); put("name", p.name); put("family", p.family); put("sec", p.seconds.toDouble())
-                put("vol", p.volPct); put("pan", p.pan); put("semi", p.semi); put("dir", p.dir); put("loop", p.looped); put("atk", p.atkMs); put("dec", p.decMs); put("sus", p.susPct); put("rel", p.relMs); put("st", p.startPct); put("en", p.endPct); put("fx", p.fx ?: ""); put("fxOn", p.fxOn); put("gest", p.gesture ?: ""); put("gate", p.gate); put("choke", p.choke)
+                put("vol", p.volPct); put("pan", p.pan); put("semi", p.semi); put("dir", p.dir); put("loop", p.looped); put("atk", p.atkMs); put("dec", p.decMs); put("sus", p.susPct); put("rel", p.relMs); put("st", p.startPct); put("en", p.endPct); put("fx", p.fx ?: ""); put("fxOn", p.fxOn); put("mu", p.muted); put("gest", p.gesture ?: ""); put("gate", p.gate); put("choke", p.choke)
             })
         })
         return o
@@ -164,7 +166,7 @@ class BankPads(private val ctx: Context, private val prefs: SharedPreferences) {
                 p.atkMs = j.optInt("atk", 1).coerceIn(1, 10000); p.decMs = j.optInt("dec", 0).coerceIn(0, 10000)
                 p.susPct = j.optInt("sus", 100).coerceIn(0, 100); p.relMs = j.optInt("rel", 5).coerceIn(1, 10000)
                 p.startPct = j.optInt("st", 0).coerceIn(0, 99); p.endPct = j.optInt("en", 100).coerceIn(p.startPct + 1, 100)
-                p.fx = j.optString("fx").ifEmpty { null }; p.fxOn = j.optBoolean("fxOn", true); p.gesture = j.optString("gest").ifEmpty { null }; p.gate = j.optBoolean("gate")
+                p.fx = j.optString("fx").ifEmpty { null }; p.fxOn = j.optBoolean("fxOn", true); p.muted = j.optBoolean("mu"); p.gesture = j.optString("gest").ifEmpty { null }; p.gate = j.optBoolean("gate")
                 p.choke = j.optInt("choke", 0).coerceIn(0, 4)
             }
         }
@@ -187,6 +189,16 @@ class BankPads(private val ctx: Context, private val prefs: SharedPreferences) {
         val p = pads[i]
         Native.padSet(i, p.volPct / 100f, p.pan / 100f, p.semi.toFloat(), p.dir, p.looped, p.gate, p.choke,
             p.atkMs.toFloat(), p.decMs.toFloat(), p.susPct / 100f, p.relMs.toFloat(), p.startPct / 100f, p.endPct / 100f)
+        Native.padMute(i, p.muted)
+    }
+
+    /** 0.96: pad [i] muted or back */
+    fun toggleMute(i: Int) {
+        val p = pads[i]
+        if (p.empty()) return
+        p.muted = !p.muted
+        Native.padMute(i, p.muted)
+        save()
     }
 
     fun displayName(uri: Uri): String {
