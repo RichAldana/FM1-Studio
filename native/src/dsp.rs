@@ -4,7 +4,7 @@
 //!    [`SincTable`]; a cubic until 0.48, which blurred the highs: docs/AUDIT-son-latence.md) at a speed steered
 //!    by how full its queue is, so the queue stays near a target (the latency) and nothing is ever cut; a queue that
 //!    runs dry fades out, and fades back in once it is full enough again.
-//!  - [`Limiter`]: a stereo-linked limiter at -1 dBFS (instant attack, 100 ms release) with a soft clip after it, so
+//!  - [`Limiter`]: a stereo-linked limiter at -1 dBFS (1.5 ms of look-ahead since 0.98) with a soft clip after it, so
 //!    two loud sources summed never clip hard.
 
 use std::collections::VecDeque;
@@ -192,6 +192,27 @@ impl SincTable {
         let r0 = &self.t[p * taps..(p + 1) * taps];
         let r1 = &self.t[(p + 1) * taps..(p + 2) * taps];
         for j in 0..taps { w[j] = r0[j] + a * (r1[j] - r0[j]); }
+    }
+
+    /// The stereo frame at `frac` (0..1) past the 16th of the 32 frames `x`: weights and sums in one go, eight at a
+    /// time (fixed sizes: the processor does each eight together).
+    #[inline]
+    pub fn read(&self, frac: f32, x: &[i16; 4 * SINC_K]) -> (f32, f32) {
+        const T: usize = 2 * SINC_K;
+        let fp = frac.clamp(0.0, 1.0) * SINC_P as f32;
+        let p = (fp as usize).min(SINC_P - 1);
+        let a = fp - p as f32;
+        let r: &[f32; 2 * T] = self.t[p * T..(p + 2) * T].try_into().unwrap();
+        let (mut l, mut q) = ([0f32; 8], [0f32; 8]);
+        for g in 0..T / 8 {
+            for j in 0..8 {
+                let k = 8 * g + j;
+                let w = r[k] + a * (r[T + k] - r[k]);
+                l[j] += w * x[2 * k] as f32;
+                q[j] += w * x[2 * k + 1] as f32;
+            }
+        }
+        (l.iter().sum(), q.iter().sum())
     }
 }
 
@@ -430,16 +451,33 @@ pub fn to_i16_dithered(v: f32, rng: &mut u32) -> i16 {
     (v + a - b).round().clamp(-32768.0, 32767.0) as i16
 }
 
-/// A stereo-linked limiter at -1 dBFS (instant attack, 100 ms release), then a soft clip over the last 10 %:
-/// samples at the 16-bit scale (full scale 32768).
+/// A stereo-linked limiter at -1 dBFS, then a soft clip over the last 10 %: samples at the 16-bit scale (full scale
+/// 32768). 0.98: it hears each peak [`LOOK`] frames (1.5 ms) before it plays, comes down smoothly to it, and stays down
+/// 15 ms after it: the gain no longer follows a bass's own wave (which bent it: -24 dB of distortion at 50 Hz).
 pub struct Limiter {
     gain: f32,
-    release: f32,
+    /// the sound waiting, stereo
+    wait: Vec<f32>,
+    at: usize,
+    /// the lowest gain asked over the last LOOK + HOLD frames: a queue of (frame, gain), gains going up
+    asked: std::collections::VecDeque<(u64, f32)>,
+    n: u64,
+    /// that gain with its slow way up, and its mean over LOOK frames (the smooth way down)
+    env: f32,
+    past: Vec<f32>,
+    sum: f64,
 }
+
+/// the limiter's delay, in frames
+pub const LOOK: usize = 64;
+const HOLD: usize = 662;
+/// the way back up: 80 ms
+const RISE: f32 = 1.0 / (0.08 * 44_100.0);
 
 impl Default for Limiter {
     fn default() -> Self {
-        Limiter { gain: 1.0, release: 1.0 / (0.1 * 44_100.0) }
+        Limiter { gain: 1.0, wait: vec![0.0; 2 * LOOK], at: 0, asked: std::collections::VecDeque::with_capacity(LOOK + HOLD + 2), n: 0,
+            env: 1.0, past: vec![1.0; LOOK], sum: LOOK as f64 }
     }
 }
 
@@ -462,16 +500,35 @@ impl Limiter {
     pub fn process(&mut self, s: &mut [f32]) {
         for f in s.chunks_exact_mut(2) {
             let peak = f[0].abs().max(f[1].abs());
-            // never above what keeps this frame at the threshold: at once down, slowly up (~100 ms)
             let want = if peak > THRESH { THRESH / peak } else { 1.0 };
-            if want < self.gain {
-                self.gain = want;
-            } else {
-                self.gain += (want - self.gain) * self.release * 4.6;
-            }
-            f[0] = soft_clip(f[0] * self.gain);
-            f[1] = soft_clip(f[1] * self.gain);
+            while self.asked.back().is_some_and(|b| b.1 >= want) { self.asked.pop_back(); }
+            self.asked.push_back((self.n, want));
+            while self.asked.front().is_some_and(|b| b.0 + (LOOK + HOLD) as u64 <= self.n) { self.asked.pop_front(); }
+            self.n += 1;
+            let low = self.asked.front().map_or(1.0, |b| b.1);
+            self.env = if low < self.env { low } else { self.env + (low - self.env) * RISE };
+            if low >= 1.0 && self.env > 0.9999 { self.env = 1.0; }
+            // the mean of the last LOOK values: each is at most what the frame coming out needs
+            self.sum += self.env as f64 - self.past[self.at] as f64;
+            self.past[self.at] = self.env;
+            self.gain = (self.sum / LOOK as f64) as f32;
+            let k = 2 * self.at;
+            let (l, r) = (self.wait[k], self.wait[k + 1]);
+            self.wait[k] = f[0];
+            self.wait[k + 1] = f[1];
+            self.at = (self.at + 1) % LOOK;
+            f[0] = soft_clip(l * self.gain);
+            f[1] = soft_clip(r * self.gain);
         }
+    }
+
+    /// nothing waiting, no reduction (the switch turned off: what waited must not come out when it is turned on again)
+    pub fn clear(&mut self) {
+        if self.n == 0 { return; }
+        self.wait.fill(0.0);
+        self.past.fill(1.0);
+        self.asked.clear();
+        (self.n, self.at, self.env, self.gain, self.sum) = (0, 0, 1.0, 1.0, LOOK as f64);
     }
 
     pub fn reduction_db(&self) -> f32 {
@@ -701,12 +758,30 @@ mod tests {
     }
 
     #[test]
+    fn the_limiter_does_not_bend_a_bass() {
+        // 50 Hz at 6 dB over: once settled, a plain sine again (its harmonics under -45 dB)
+        let mut l = Limiter::default();
+        let w = 2.0 * std::f64::consts::PI * 50.0 / 44100.0;
+        let mut x: Vec<f32> = (0..88_200).map(|i| ((i / 2) as f64 * w).sin() as f32 * 65_000.0).collect();
+        l.process(&mut x);
+        let y: Vec<f64> = x.chunks_exact(2).skip(44_100 - 8820).map(|f| f[0] as f64).collect();
+        let (mut a, mut b) = (0.0, 0.0);
+        for (i, v) in y.iter().enumerate() { a += v * (i as f64 * w).sin(); b += v * (i as f64 * w).cos(); }
+        let k = 2.0 / y.len() as f64;
+        let (a, b) = (a * k, b * k);
+        let e: f64 = y.iter().enumerate().map(|(i, v)| (v - a * (i as f64 * w).sin() - b * (i as f64 * w).cos()).powi(2)).sum();
+        let t: f64 = y.iter().map(|v| v * v).sum();
+        let db = 10.0 * (e / t).log10();
+        assert!(db < -45.0, "{db} dB");
+    }
+
+    #[test]
     fn limiter_keeps_peaks_under_full_scale_and_quiet_sound_untouched() {
         let mut l = Limiter::default();
         let mut quiet: Vec<f32> = (0..1000).map(|i| ((i as f32) * 0.1).sin() * 10000.0).collect();
         let copy = quiet.clone();
         l.process(&mut quiet);
-        assert_eq!(quiet, copy, "under the threshold: untouched");
+        assert_eq!(quiet[2 * LOOK..], copy[..1000 - 2 * LOOK], "under the threshold: untouched, only {LOOK} frames later");
         // two full-scale sources summed: 2x full scale
         let mut loud: Vec<f32> = (0..20000).map(|i| ((i as f32) * 0.05).sin() * 65000.0).collect();
         l.process(&mut loud);

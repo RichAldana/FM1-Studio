@@ -111,34 +111,55 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
     private class Touch(val kind: Int, var index: Int, var lastX: Float, var lastY: Float) { var acc = 0f }
     private val touches = SparseArray<Touch>()
 
+    /**
+     * 0.99: called 30 times a second, but drawn only when something moved. The panel around the screen (knobs, buttons,
+     * keys) is kept in [still], drawn again only when it changes; the firmware's screen goes over it.
+     */
+    private val still = android.graphics.RenderNode("fm1panel")
+    private var stale = true
+    private var lastPx = ShortArray(0)
+
+    /** anything but the firmware's screen changed: the kept drawing is made again */
+    override fun invalidate() { stale = true; super.invalidate() }
+
     fun update(px: ShortArray, ledValues: FloatArray) {
-        bmp.copyPixelsFromBuffer(ShortBuffer.wrap(px))
-        System.arraycopy(ledValues, 0, leds, 0, minOf(leds.size, ledValues.size))
-        invalidate()
+        var lit = false
+        for (k in 0 until minOf(leds.size, ledValues.size)) if (Math.abs(leds[k] - ledValues[k]) > 0.01f) { lit = true; break }
+        if (lit) System.arraycopy(ledValues, 0, leds, 0, minOf(leds.size, ledValues.size))
+        var screen = false
+        if (part != PART_KEYS && !java.util.Arrays.equals(px, lastPx)) {
+            if (lastPx.size == px.size) System.arraycopy(px, 0, lastPx, 0, px.size) else lastPx = px.copyOf()
+            bmp.copyPixelsFromBuffer(ShortBuffer.wrap(px))
+            screen = true
+        }
+        if (lit) invalidate() else if (screen) super.invalidate()
     }
 
     /**
      * What the plugged FM-1's panel presses and turns (Native.panelIn: [held ids 0..31, 32..63, detents by encoder
      * id]): its buttons and keys shown pressed, its encoders turning, as if touched here (the emulated FM-1 already
-     * got them). Called with each refresh; the panel is drawn then anyway.
+     * got them). Called with each refresh; drawn again when something moved.
      */
     fun far(v: IntArray) {
         val held = (v[0].toLong() and 0xFFFFFFFFL) or (v[1].toLong() shl 32)
-        for (id in 0 until 41) farDown[id] = (held shr id) and 1L != 0L
+        var moved = false
+        for (id in 0 until 41) { val on = (held shr id) and 1L != 0L; if (farDown[id] != on) { farDown[id] = on; moved = true } }
         for (e in 0 until 8) {
             val d = v[2 + e] - farEnc[e]
             farEnc[e] = v[2 + e]
             if (d == 0 || !farSeen) continue
             val i = layout.encs.indexOfFirst { it.id == e }
-            if (i >= 0) encTurn[i] = (encTurn[i] + d * 15f) % 360f
+            if (i >= 0) { encTurn[i] = (encTurn[i] + d * 15f) % 360f; moved = true }
         }
         farSeen = true
+        if (moved) invalidate()
     }
 
     private fun held(id: Int) = down[id] || farDown[id]
 
     fun clearScreen() {
         bmp.eraseColor(Color.BLACK)
+        lastPx = ShortArray(0)
         leds.fill(0f)
         invalidate()
     }
@@ -150,6 +171,7 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
             PART_KEYS -> if (w > 3f * h) L.buildKeysWide(w.toFloat(), h.toFloat()) else L.buildKeys(w.toFloat(), h.toFloat())
             else -> L.build(w.toFloat(), h.toFloat())
         }
+        stale = true
     }
 
     // ------------------------------------------------------------------ drawing
@@ -183,8 +205,30 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
             val now = android.os.SystemClock.uptimeMillis(); val dt = if (glowAt == 0L) 0L else (now - glowAt).coerceAtMost(100L); glowAt = now
             var any = false
             for (k in glow.indices) if (glow[k] > 0f) { glow[k] = (glow[k] - dt / 900f).coerceAtLeast(0f); if (glow[k] > 0f) any = true }
-            if (any) postInvalidateOnAnimation() else glowAt = 0L
+            if (any) { stale = true; postInvalidateOnAnimation() } else glowAt = 0L
         }
+        if (c.isHardwareAccelerated && width > 0 && height > 0) {
+            if (stale || !still.hasDisplayList()) {
+                still.setPosition(0, 0, width, height)
+                val rc = still.beginRecording(width, height)
+                try { drawStill(rc, l) } finally { still.endRecording() }
+                stale = false
+            }
+            c.drawRenderNode(still)
+        } else drawStill(c, l)
+        if (part != PART_KEYS && powered) {            // the firmware's screen, over its bezel
+            c.save()
+            c.translate(l.ox, l.oy)
+            c.scale(l.scale, l.scale)
+            r.set(l.lcdX, l.lcdY, l.lcdX + l.lcdSize, l.lcdY + l.lcdSize)
+            c.drawBitmap(bmp, null, r, lcdPaint)
+            c.restore()
+        }
+        if (potHeld) holdKnob.draw(c)                  // (in the screen's pixels, over the panel)
+    }
+
+    /** all but the firmware's screen */
+    private fun drawStill(c: Canvas, l: L.Layout) {
         c.drawColor(bg)
         c.save()
         c.translate(l.ox, l.oy)
@@ -198,16 +242,12 @@ class PanelView(ctx: Context, private val part: Int = PART_ALL) : View(ctx) {
             c.drawRect(-2000f, -4000f, L.REF_W + 2000f, 6000f, fill)
         }
         c.restore()
-        if (potHeld) holdKnob.draw(c)                  // (in the screen's pixels, over the panel)
     }
 
     private fun drawUpper(c: Canvas, l: L.Layout) {
         // the screen in its bezel
         round(c, l.bezelX, l.bezelY, l.bezelSize, l.bezelSize, 34f, 0xFF111214.toInt())
-        if (powered) {
-            r.set(l.lcdX, l.lcdY, l.lcdX + l.lcdSize, l.lcdY + l.lcdSize)
-            c.drawBitmap(bmp, null, r, lcdPaint)
-        } else {
+        if (!powered) {
             round(c, l.lcdX, l.lcdY, l.lcdSize, l.lcdSize, 6f, 0xFF050506.toInt())
             label(c, "OFF", l.lcdX + l.lcdSize / 2f, l.lcdY + l.lcdSize / 2f + 14f, 40f, 0xFF3A3B3F.toInt())
         }

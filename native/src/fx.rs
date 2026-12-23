@@ -174,6 +174,13 @@ pub struct Profile {
     pub action_on: Option<String>,
     #[serde(default)]
     pub fixed: HashMap<String, f32>,
+    /// 0.98: how much louder than the dry sound the effect's own output may be, in dB, by ear (K-weighted, averaged):
+    /// over it, it is turned down, never up. Unsaid: 0 for a send (added to the dry: +3 dB in all at most), no limit
+    /// for an insert.
+    pub loudest: Option<f32>,
+    /// 0.98: a gain on its output, in dB (the effects that came out too quiet)
+    #[serde(default)]
+    pub gain: f32,
 }
 
 impl Profile {
@@ -521,7 +528,61 @@ fn make_loaded(p: Profile) -> Option<Loaded> {
     Some(Loaded { p, h, drives, fixed })
 }
 
+/// 0.98: the effects' volumes evened out ([`Profile::loudest`]). It compares the loudness of the dry sound and of the
+/// effect's, both over the same moments, and gives the gain that keeps the effect within its limit. It listens only
+/// while the finger (or HOLD) plays the effect and the dry sound is there: a tail decays as it should.
+struct Even {
+    /// the K-weighting's two filters (a high shelf, a highpass), dry left and right, wet left and right
+    z: [[f32; 2]; 4],
+    dry: f64,
+    wet: f64,
+    /// blocks heard (the averages' window grows with them, to its full length)
+    heard: f32,
+    gain: f32,
+}
+
+impl Even {
+    fn new() -> Even { Even { z: [[0.0; 2]; 4], dry: 0.0, wet: 0.0, heard: 0.0, gain: 1.0 } }
+
+    fn power(z: &mut [f32; 2], x: &[f32]) -> f64 {
+        // about BS.1770's curve: +4 dB over 1.5 kHz, nothing under 60 Hz (one pole each)
+        let mut e = 0f64;
+        for &v in x {
+            z[0] += (v - z[0]) * 0.19;
+            let s = v + 0.58 * (v - z[0]);
+            z[1] += (s - z[1]) * 0.0085;
+            let h = s - z[1];
+            e += (h * h) as f64;
+        }
+        // (silence: no denormals left behind, slow to compute)
+        for v in z.iter_mut() { if v.abs() < 1e-15 { *v = 0.0; } }
+        e
+    }
+
+    /// a block heard; the gain moves to `limit` (a ratio) over the dry
+    fn hear(&mut self, dl: &[f32], dr: &[f32], wl: &[f32], wr: &[f32], limit: f32, secs: f32) {
+        let d = Self::power(&mut self.z[0], dl) + Self::power(&mut self.z[1], dr);
+        let w = Self::power(&mut self.z[2], wl) + Self::power(&mut self.z[3], wr);
+        // nothing dry, or only the end of a note: the effect rings alone, not to be judged
+        if d < 1e-7 * dl.len() as f64 || d < 0.02 * self.dry { return; }
+        self.heard = (self.heard + 1.0).min(secs * SR / BLOCK as f32);
+        let a = 1.0 / self.heard as f64;
+        self.dry += (d - self.dry) * a;
+        self.wet += (w - self.wet) * a;
+        let want = (limit as f64 * (self.dry / self.wet.max(1e-12)).sqrt()).min(1.0) as f32;
+        // (down in ~15 ms, up in ~150)
+        self.gain += (want - self.gain) * if want < self.gain { 0.1 } else { 0.01 };
+    }
+}
+
+/// under one step of 16 bits (-90 dB)
+const SILENT: f32 = 3.2e-5;
+/// longer than any gap inside an effect (the longest echo: a half note, 4 s at 30 BPM)
+const SLEEP_SECS: f32 = 4.5;
+
 struct Slot {
+    even: Even,
+    played: f32,        // the gain its output had at the end of the last block
     fx: usize,
     env: f32,           // the touch's envelope (wet level of an insert, level sent to a send), 0..1
     vals: Vec<f32>,     // the parameters as last set (smoothed), one per drive
@@ -529,6 +590,7 @@ struct Slot {
     wet: f32,           // the slot's wet level ("wet" on an axis or a corner), 1 else
     leaving: bool,      // on its way out (its tail, or a 30 ms fade)
     quiet: usize,       // frames under -90 dB in a row
+    still: usize,       // 0.99: frames in a row with nothing coming in and nothing coming out
     touching: bool,
     latched: bool,
     snap: bool,         // 0.68.6: applied at once where the pad last was (HOLD turned on, or another effect with HOLD on)
@@ -634,7 +696,7 @@ impl FxEngine {
         for (d, &v) in l.drives.iter().zip(&vals) {
             if d.idx == WET { wet = v.clamp(0.0, 1.0) } else if d.idx >= 0 { unsafe { fx_set_param(l.h, d.idx, v) } }
         }
-        Slot { fx: i, env: 0.0, vals, cells, wet, leaving: false, quiet: 0, touching: false, latched: false, snap: false, hold_seen: false, slow: false, acting: false }
+        Slot { even: Even::new(), played: 1.0, fx: i, env: 0.0, vals, cells, wet, leaving: false, quiet: 0, still: 0, touching: false, latched: false, snap: false, hold_seen: false, slow: false, acting: false }
     }
 
     /// The bus (interleaved stereo, i16 scale) through the pad's effect, in place.
@@ -772,12 +834,28 @@ impl FxEngine {
                     if send && !listen { self.il[k] *= env; self.ir[k] *= env; }
                 }
                 s.env = env;
-                unsafe { fx_process(l.h, self.il.as_ptr(), self.ir.as_ptr(), self.ol.as_mut_ptr(), self.or.as_mut_ptr(), m as c_int, bpm, beat, 1) };
+                // 0.99: nothing in and nothing out for a while: the effect sleeps (most cost as much silent as playing).
+                // It wakes in the very block where sound comes, from the same silence it was left in.
+                let silent = |a: &[f32], b: &[f32]| a.iter().chain(b).all(|v| v.abs() < SILENT);
+                let nothing = !s.acting && silent(&self.il[..m], &self.ir[..m]);
+                let asleep = nothing && s.still as f32 >= SLEEP_SECS * SR;
+                if asleep { self.ol[..m].fill(0.0); self.or[..m].fill(0.0); }
+                else { unsafe { fx_process(l.h, self.il.as_ptr(), self.ir.as_ptr(), self.ol.as_mut_ptr(), self.or.as_mut_ptr(), m as c_int, bpm, beat, 1) }; }
+                if !nothing || !silent(&self.ol[..m], &self.or[..m]) { s.still = 0 } else { s.still = s.still.saturating_add(m) }
                 if !self.ol[..m].iter().chain(&self.or[..m]).all(|v| v.is_finite()) {
                     unsafe { fx_reset(l.h) };   // (it allocates nothing: done here)
                     s.env = 0.0;
                 } else {
+                    let limit = p.loudest.or(if send { Some(0.0) } else { None });
+                    if let (Some(db), true) = (limit, target > 0.0) {
+                        s.even.hear(&self.dl[..m], &self.dr[..m], &self.ol[..m], &self.or[..m], 10f32.powf(db / 20.0) / if send { s.wet.max(0.05) } else { 1.0 }, if send { 1.0 } else { 0.4 });
+                    }
+                    let to = s.even.gain * 10f32.powf(p.gain / 20.0);
+                    let up = (to - s.played) / m as f32;
                     for k in 0..m {
+                        s.played += up;
+                        self.ol[k] *= s.played;
+                        self.or[k] *= s.played;
                         let (dl, dr) = (self.dl[k], self.dr[k]);
                         if send {
                             let g = if listen { s.wet * self.tl[k] } else { s.wet };
@@ -814,6 +892,8 @@ impl FxEngine {
             let mut peak = 0f32;
             for k in 0..m {
                 if !finite { break; }
+                self.ol[k] *= t.played;
+                self.or[k] *= t.played;
                 if send && listen {
                     // it hears the sound on: its output fades out instead, at its release
                     t.env = (t.env - fade_out).max(0.0);
@@ -838,7 +918,8 @@ impl FxEngine {
             } else if send {
                 // -90 dB of full scale for 100 ms: gone
                 if peak < 3.16e-5 { t.quiet += m } else { t.quiet = 0 }
-                drop_tail = t.quiet as f32 >= 0.1 * SR;
+                // (0.99: as long as the longest gap between two echoes; 100 ms cut an echo short at its first pause)
+                drop_tail = t.quiet as f32 >= SLEEP_SECS * SR;
             } else {
                 drop_tail = t.env <= 0.0;
             }
@@ -1366,5 +1447,167 @@ mod clock_tests {
         let t0 = 1e9 + 24.0 * 17.0 * period;
         for i in 0..24 * 4u64 { if let Some(b) = bpm(c.tick((t0 + i as f64 * p2) as u64)) { cur = Some(b) } }
         assert!((cur.unwrap() - 90.0).abs() < 1.0, "{cur:?}");
+    }
+
+    /// an effect alone, 120 BPM: `inp(k)` in (both sides), the finger down from `on` to `off` (frames)
+    fn alone(id: &str, params: &[(&str, f32)], n: usize, on: usize, off: usize, inp: impl Fn(usize) -> f32) -> Vec<f32> {
+        let c = CString::new(id).unwrap();
+        let mut out = Vec::with_capacity(n);
+        unsafe {
+            let h = fx_new(c.as_ptr());
+            assert!(!h.is_null());
+            fx_prepare(h, 44100.0, 64);
+            for (k, v) in params { fx_set_param(h, param_index(h, k), *v) }
+            let mut k = 0;
+            while k < n {
+                if k == on { fx_on_touch(h, 1) }
+                if k == off { fx_on_touch(h, 0) }
+                let i: Vec<f32> = (k..k + 64).map(&inp).collect();
+                let (mut l, mut r) = ([0f32; 64], [0f32; 64]);
+                fx_process(h, i.as_ptr(), i.as_ptr(), l.as_mut_ptr(), r.as_mut_ptr(), 64, 120.0, k as f64 / 22050.0, 1);
+                out.extend_from_slice(&l);
+                k += 64;
+            }
+            fx_free(h);
+        }
+        out
+    }
+    fn rms(x: &[f32]) -> f32 { (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt() }
+    /// a sine whose pitch steps up each second (its zero crossings tell which second is heard)
+    fn staircase(k: usize) -> f32 { let s = k / 44100; (2.0 * std::f32::consts::PI * (200 + 100 * s) as f32 * (k % 44100) as f32 / 44100.0).sin() * 0.5 }
+    fn crossings(x: &[f32]) -> usize { x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() }
+
+    #[test]
+    fn a_held_repeat_stays_the_same() {
+        for (id, p) in [("cpp.stutter", vec![("length", 0.25), ("gate", 1.0), ("ramp", 0.0)]), ("cpp.beatrepeat", vec![("length", 0.25), ("decay", 0.5), ("repeats", 4.0), ("filter", 0.0)])] {
+            let on = 64 * 2067;            // 3 s
+            let o = alone(id, &p, 64 * 13800, on, usize::MAX, staircase);
+            let at = |s: usize| crossings(&o[s * 44100 + 11025..s * 44100 + 33075]);
+            let first = at(4);
+            for s in 5..19 { assert!((at(s) as i32 - first as i32).abs() <= 4, "{id}: second {s}: {} then {}", first, at(s)); }
+            assert!(rms(&o[18 * 44100..19 * 44100]) > 0.09, "{id}: it goes on being heard");
+        }
+    }
+
+    #[test]
+    fn a_repeat_let_go_does_not_click() {
+        let sine = |k: usize| (2.0 * std::f32::consts::PI * 100.0 * k as f32 / 44100.0).sin() * 0.5;
+        for id in ["cpp.stutter", "cpp.beatrepeat"] {
+            for off in 0..24 {
+                let end = 64 * (2000 + off * 7);
+                let o = alone(id, &[("length", 0.25)], end + 6400, 64 * 700, end, sine);
+                let jump = o[44100..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+                assert!(jump < 0.03, "{id} let go at {off}: a step of {jump}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tape_held_slow_keeps_its_pitch() {
+        let sine = |k: usize| (2.0 * std::f32::consts::PI * 800.0 * k as f32 / 44100.0).sin() * 0.5;
+        let o = alone("cpp.tapestop", &[("fall", 0.3), ("depth", 0.4)], 64 * 13800, 64 * 690, usize::MAX, sine);
+        let want = 800.0 * 2f32.powf(-0.4 * 4.3);
+        for s in 3..19 { let f = crossings(&o[s * 44100..(s + 1) * 44100]) as f32; assert!((f - want).abs() < 6.0, "second {s}: {f} Hz, {want} asked"); }
+        let jump = o[88200..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(jump < 0.03, "a step of {jump}");
+        // stopped: silent, however long
+        let o = alone("cpp.tapestop", &[("fall", 0.3), ("depth", 1.0)], 64 * 8300, 64 * 690, usize::MAX, sine);
+        assert!(o[3 * 44100..].iter().all(|v| v.abs() < 1e-4));
+    }
+
+    #[test]
+    fn the_compression_never_silences() {
+        for speed in [0.1, 0.5, 0.9] { for comp in [0.2, 0.6, 1.0] {
+            let o = alone("aw.bezicomp", &[("speed", speed), ("comp", comp), ("drywet", 1.0)], 44160, 0, usize::MAX, |k| (k as f32 * 0.03).sin() * 0.4);
+            let r = rms(&o[22050..]);
+            assert!(r > 0.08, "speed {speed} comp {comp}: {r}");
+        } }
+    }
+
+    /// how much of `x` (after its first quarter) is not the sine `f`, in dB
+    fn residue(x: &[f32], f: f64) -> f64 {
+        let y: Vec<f64> = x[x.len() / 4..].iter().map(|v| *v as f64).collect();
+        let w = 2.0 * std::f64::consts::PI * f / 44100.0;
+        let k = 2.0 / y.len() as f64;
+        let a: f64 = k * y.iter().enumerate().map(|(i, v)| v * (i as f64 * w).sin()).sum::<f64>();
+        let b: f64 = k * y.iter().enumerate().map(|(i, v)| v * (i as f64 * w).cos()).sum::<f64>();
+        let e: f64 = y.iter().enumerate().map(|(i, v)| (v - a * (i as f64 * w).sin() - b * (i as f64 * w).cos()).powi(2)).sum();
+        10.0 * (e / y.iter().map(|v| v * v).sum::<f64>()).log10()
+    }
+
+    #[test]
+    fn the_pitch_moves_a_note_and_nothing_else() {
+        for semis in [-12.0f32, -5.0, 7.0, 12.0] {
+            let sine = |k: usize| (2.0 * std::f64::consts::PI * 441.0 * k as f64 / 44100.0).sin() as f32 * 0.4;
+            let o = alone("faust.pitch", &[("shift", semis)], 64 * 2000, usize::MAX, usize::MAX, sine);
+            let db = residue(&o, 441.0 * 2f64.powf(semis as f64 / 12.0));
+            assert!(db < -45.0, "{semis}: {db} dB");
+        }
+    }
+
+    /// a loud chord-like sound through every distortion and resonator: about as loud as before
+    #[test]
+    fn no_effect_jumps_out() {
+        let json = include_str!("../../app/src/main/assets/fx_profiles.json");
+        let ids: Vec<String> = FxEngine::load(json).unwrap().list().iter().map(|p| p.id.clone()).collect();
+        for id in ["faust.drive", "surge.shaper", "aw.derez2", "mi.crossmod", "mi.resonator", "surge.resonator", "faust.echo", "surge.delay"] {
+            // (its own track's controls: the other tests use track 0)
+            let i = ids.iter().position(|k| k == id).unwrap();
+            let l = make_loaded(FxEngine::load(json).unwrap().list()[i].clone()).unwrap();
+            let mut fx: Vec<Option<Loaded>> = (0..ids.len()).map(|_| None).collect();
+            fx[i] = Some(l);
+            let t = TRACKS - 1;
+            let mut e = FxEngine::with(fx, t, false);
+            select_on(t, i as i32);
+            touch_on(t, 0.95, 0.95, true);
+            let mut x: Vec<f32> = (0..6 * 44100).flat_map(|k| {
+                let s = |f: f32| (2.0 * std::f32::consts::PI * f * (k as f32 / 44100.0)).sin();
+                let v = (s(110.0) + s(220.0) + s(329.6) + 0.5 * s(1318.5)) * 2500.0;
+                [v, v]
+            }).collect();
+            let p = |v: &[f32]| v.iter().map(|a| (*a as f64).powi(2)).sum::<f64>();
+            let from = 4 * 88200;
+            let dry = p(&x[from..]);
+            for c in x.chunks_mut(512) { e.process(c); }
+            let db = 10.0 * (p(&x[from..]) / dry).log10();
+            touch_on(t, 0.5, 0.5, false);
+            select_on(t, -1);
+            assert!(db < 6.0, "{id}: +{db} dB");
+        }
+    }
+
+    /// 0.99: a held effect sleeps after a long silence, and answers as before when the sound comes back
+    #[test]
+    fn a_silent_effect_sleeps_and_wakes() {
+        let json = include_str!("../../app/src/main/assets/fx_profiles.json");
+        let list: Vec<Profile> = FxEngine::load(json).unwrap().list().into_iter().cloned().collect();
+        for id in ["faust.zita", "faust.echo", "surge.spring", "mi.resonator", "aw.kcosmos", "faust.moog"] {
+            let i = list.iter().position(|p| p.id == id).unwrap();
+            let t = TRACKS - 2;
+            // two bursts, `gap` seconds apart: the second one's answer (as energy)
+            let run = |gap: usize| {
+                let mut fx: Vec<Option<Loaded>> = (0..list.len()).map(|_| None).collect();
+                fx[i] = make_loaded(list[i].clone());
+                let mut e = FxEngine::with(fx, t, false);
+                select_on(t, i as i32);
+                touch_on(t, 0.5, 0.3, true);
+                let n = gap * 44100;
+                let mut x = vec![0f32; 2 * (n + 44100)];
+                for at in [0, n] { for k in 0..4000 {
+                    let v = (2.0 * std::f32::consts::PI * 440.0 * k as f32 / 44100.0).sin() * 8000.0;
+                    x[2 * (at + k)] = v; x[2 * (at + k) + 1] = v;
+                } }
+                let mut slept = 0;
+                for c in x.chunks_mut(512) { e.process(c); slept = slept.max(e.active.as_ref().unwrap().still); }
+                touch_on(t, 0.5, 0.5, false);
+                select_on(t, -1);
+                assert!(x.iter().all(|v| v.is_finite()));
+                (x[2 * n..].iter().map(|v| (*v as f64).powi(2)).sum::<f64>().sqrt(), slept as f32 >= SLEEP_SECS * SR)
+            };
+            let (awake, s0) = run(3);
+            let (woken, s1) = run(24);
+            assert!(!s0 && s1, "{id}: slept {s0} {s1}");
+            assert!((woken / awake - 1.0).abs() < 0.12, "{id}: {woken} against {awake}");
+        }
     }
 }

@@ -16,6 +16,7 @@
 #include <vector>
 #include "fxengine.h"
 #include "effect.h"
+#include "quality.h"
 #if defined(__x86_64__) || defined(__i386__)
 #include <xmmintrin.h>
 #include <pmmintrin.h>
@@ -24,6 +25,14 @@
 #ifndef FAUSTFLOAT
 #define FAUSTFLOAT float
 #endif
+
+/// 0.97: a slice of the ring `buf` (`len` stereo frames) from `start`, copied into `cap`: what is repeated no longer
+/// changes when the ring comes round (after 4 s for the stutter, 8 for the beat repeat)
+static void copy_slice(const std::vector<float>& buf, size_t len, size_t start, size_t n, std::vector<float>& cap) {
+    const size_t a = std::min(n, len - start);
+    std::memcpy(cap.data(), buf.data() + 2 * start, a * 2 * sizeof(float));
+    std::memcpy(cap.data() + 2 * a, buf.data(), (n - a) * 2 * sizeof(float));
+}
 
 // ---------------------------------------------------------------- what Faust's generated code expects
 
@@ -71,9 +80,6 @@ namespace fx_flanger {
 }
 namespace fx_drive {
 #include "generated/drive.h"
-}
-namespace fx_pitch {
-#include "generated/pitch.h"
 }
 namespace fx_pump {
 #include "generated/pump.h"
@@ -138,8 +144,18 @@ class TapeStop : public IEffect {
     float depth = 1.f;        // how far it falls, 0..1 (the pitch goes down evenly: 4 octaves at 0.93; above, a full stop)
     bool down = false;
     int join = 0;             // frames of the crossfade back to live left
+    double r2 = 0;            // 0.97: held slow, the head falls behind until the ring comes round: before that it joins
+    int hop = 0;              // a place nearer the present (r2), crossfaded over `hop` frames
     double sr = 44100;
     bool active = false;
+    /// the ring at `at`, with linear interpolation
+    void read(double at, float& l, float& rr) const {
+        const size_t i0 = (size_t)at % len, i1 = (i0 + 1) % len;
+        const float f = (float)(at - std::floor(at));
+        l = buf[2 * i0] * (1 - f) + buf[2 * i1] * f;
+        rr = buf[2 * i0 + 1] * (1 - f) + buf[2 * i1 + 1] * f;
+    }
+    void step(double& at) const { at += speed; if (at >= (double)len) at -= (double)len; }
 public:
     void prepare(double sampleRate, int) override {
         sr = sampleRate;
@@ -149,16 +165,17 @@ public:
     }
     void reset() override {
         std::fill(buf.begin(), buf.end(), 0.f);
-        w = 0; r = 0; speed = 1; down = false; join = 0; active = false;
+        w = 0; r = 0; speed = 1; down = false; join = 0; active = false; r2 = 0; hop = 0;
     }
     void process(const float* inL, const float* inR, float* outL, float* outR, int n, const TransportInfo&) override {
         const double fallStep = 1.0 / std::max(0.02, (double)fall * sr);
         const double upStep = 1.0 / (0.15 * sr);
-        const int joinLen = (int)(0.03 * sr);
+        const int joinLen = (int)(0.03 * sr), hopLen = (int)(0.05 * sr);
         for (int i = 0; i < n; i++) {
             buf[2 * w] = inL[i];
             buf[2 * w + 1] = inR[i];
             if (!active) {
+                hop = 0;
                 r = (double)w;
                 outL[i] = inL[i];
                 outR[i] = inR[i];
@@ -166,14 +183,26 @@ public:
                 const double target = depth >= 0.93f ? 0.0 : std::pow(2.0, -(double)depth * 4.3);
                 if (down) speed = std::max(target, speed - fallStep);
                 else speed = std::min(1.0, speed + upStep);
-                // read with linear interpolation
-                double rp = r;
-                size_t i0 = (size_t)rp % len, i1 = (i0 + 1) % len;
-                float f = (float)(rp - std::floor(rp));
-                float l = buf[2 * i0] * (1 - f) + buf[2 * i1] * f;
-                float rr = buf[2 * i0 + 1] * (1 - f) + buf[2 * i1 + 1] * f;
-                r += speed;
-                if (r >= (double)len) r -= (double)len;
+                // nearly a whole ring behind: on to a place a quarter of a second behind, in 50 ms
+                const double lag = std::fmod((double)w - r + (double)len, (double)len);
+                if (hop == 0 && lag > (double)len - 0.2 * sr) {
+                    hop = hopLen;
+                    r2 = std::fmod((double)w - 0.25 * sr + (double)len, (double)len);
+                }
+                float l, rr;
+                read(r, l, rr);
+                if (hop > 0) {
+                    float l2, rr2;
+                    read(r2, l2, rr2);
+                    const float g = (float)hop / (float)hopLen;
+                    l = l * g + l2 * (1 - g);
+                    rr = rr * g + rr2 * (1 - g);
+                    step(r2);
+                    if (--hop == 0) r = r2; else step(r);
+                } else step(r);
+                // (stopped, the head stands on one value: silent, as a tape is)
+                const float still = (float)std::min(1.0, speed * 40.0);
+                l *= still; rr *= still;
                 if (!down && speed >= 1.0) {
                     if (join == 0) join = joinLen;
                     float g = (float)join / (float)joinLen;     // 1 .. 0: from the tape to live
@@ -206,7 +235,7 @@ public:
 // then each time `decay` quieter; `filter` (0..1) closes a lowpass a little more at each repeat. Loop edges have 2 ms
 // fades. Its clock: the transport's beat position (the MIDI clock or the internal tempo).
 class BeatRepeat : public IEffect {
-    std::vector<float> buf;
+    std::vector<float> buf, cap;   // the last seconds; the slice repeated
     size_t len = 0, w = 0;
     double sr = 44100;
     float lengthBeats = 0.25f;
@@ -216,7 +245,7 @@ class BeatRepeat : public IEffect {
     int rep = 0;              // repeats played
     float lpL = 0, lpR = 0;
     bool armed = false, repeating = false, release = false;
-    size_t start = 0, sliceLen = 1, pos = 0;
+    size_t since = 0, sliceLen = 1, pos = 0;
     float gain = 1, relGain = 1;
     double lastBeat = -1;
 public:
@@ -224,6 +253,7 @@ public:
         sr = sampleRate;
         len = (size_t)(sampleRate * 8);
         buf.assign(len * 2, 0.f);
+        cap.assign(len, 0.f);     // (half of it: the longest slice)
         reset();
     }
     void reset() override {
@@ -245,7 +275,8 @@ public:
                 armed = false;
                 repeating = true;
                 sliceLen = std::max<size_t>(64, std::min(len / 2, (size_t)(q * 60.0 / std::max(20.0, t.bpm) * sr)));
-                start = (w + len - sliceLen) % len;
+                copy_slice(buf, len, (w + len - sliceLen) % len, sliceLen, cap);
+                since = 0;
                 pos = 0;
                 gain = 1;
                 rep = 0;
@@ -253,12 +284,13 @@ public:
             }
             float l = inL[i], r = inR[i];
             if (repeating) {
-                size_t k = (start + pos) % len;
+                const float live = since < fade ? 1.f - (float)since++ / fade : 0.f;   // from the live sound in 2 ms
+                const size_t k = pos;
                 float e = 1;
                 if (pos < fade) e = (float)pos / fade;
                 else if (sliceLen - pos < fade) e = (float)(sliceLen - pos) / fade;
                 float g = gain * e * relGain;
-                float rl = buf[2 * k] * g, rr = buf[2 * k + 1] * g;
+                float rl = cap[2 * k] * g, rr = cap[2 * k + 1] * g;
                 if (filter > 0) {
                     // a one-pole lowpass, closing with the repeats (none on the first pass)
                     const float a = filter * 0.97f * (1.f - std::pow(0.7f, (float)rep));
@@ -272,10 +304,11 @@ public:
                     l = rl + l * (1 - relGain);
                     r = rr + r * (1 - relGain);
                     if (relGain <= 0) { repeating = false; release = false; relGain = 1; }
-                } else { l = rl; r = rr; }
+                } else { l = rl + l * live; r = rr + r * live; }
                 if (++pos >= sliceLen) {
                     pos = 0;
-                    if (++rep >= (int)repeats) gain *= (1.f - 0.6f * decay);
+                    // (0.97: down to -9 dB and no further: held, short repeats died out in a second)
+                    if (++rep >= (int)repeats) gain = std::max(0.35f, gain * (1.f - 0.6f * decay));
                 }
             }
             outL[i] = l;
@@ -303,12 +336,12 @@ public:
 /// Stutter: at the touch, the last slice of the sound (a tempo division) is played again and again from its start, each
 /// repeat chopped by the gate and, with the ramp, shorter than the one before (the repeats speed up, as on a retrig).
 class Stutter : public IEffect {
-    std::vector<float> buf;
+    std::vector<float> buf, cap;   // the last seconds; the slice repeated
     size_t len = 0, w = 0;
     double sr = 44100;
     float lengthBeats = 0.125f, gate = 1.f, ramp = 0.f;
     bool armed = false, repeating = false, release = false;
-    size_t start = 0, sliceLen = 1, pos = 0, period = 1, played = 1;
+    size_t since = 0, sliceLen = 1, pos = 0, period = 1, played = 1;
     int rep = 0;
     float relGain = 1;
     double lastBeat = -1;
@@ -326,6 +359,7 @@ public:
         sr = sampleRate;
         len = (size_t)(sampleRate * 4);
         buf.assign(len * 2, 0.f);
+        cap.assign(len, 0.f);     // (half of it: the longest slice)
         reset();
     }
     void reset() override {
@@ -346,26 +380,28 @@ public:
                 armed = false;
                 repeating = true;
                 sliceLen = std::max<size_t>(256, std::min(len / 2, (size_t)(q * 60.0 / std::max(20.0, t.bpm) * sr)));
-                start = (w + len - sliceLen) % len;
+                copy_slice(buf, len, (w + len - sliceLen) % len, sliceLen, cap);
+                since = 0;
                 rep = 0;
                 newPeriod();
             }
             float l = inL[i], r = inR[i];
             if (repeating) {
+                const float live = since < fade ? 1.f - (float)since++ / fade : 0.f;   // from the live sound in 2 ms
                 float rl = 0, rr = 0;
                 if (pos < played) {
-                    size_t k = (start + pos) % len;
+                    const size_t k = pos;
                     float e = 1;
                     if (pos < fade) e = (float)pos / fade;
                     else if (played - pos < fade) e = (float)(played - pos) / fade;
-                    rl = buf[2 * k] * e; rr = buf[2 * k + 1] * e;
+                    rl = cap[2 * k] * e * relGain; rr = cap[2 * k + 1] * e * relGain;   // (0.97: relGain: let go, it stopped dead: a click)
                 }
                 if (release) {
                     relGain = std::max(0.f, relGain - (float)(1.0 / (0.01 * sr)));
                     l = rl + l * (1 - relGain);
                     r = rr + r * (1 - relGain);
                     if (relGain <= 0) { repeating = false; release = false; relGain = 1; }
-                } else { l = rl; r = rr; }
+                } else { l = rl + l * live; r = rr + r * live; }
                 if (++pos >= period) { rep++; newPeriod(); }
             }
             outL[i] = l;
@@ -388,7 +424,9 @@ public:
 
 // ---------------------------------------------------------------- the C interface
 
-struct FxEffect { IEffect* e; };
+/// `used`: it has played since it was prepared or reset (0.97: a new one is clean already, clearing its delays again on
+/// the audio thread was for nothing)
+struct FxEffect { IEffect* e; bool used = false; };
 
 extern "C" {
 
@@ -401,8 +439,8 @@ FxEffect* fx_new(const char* id) {
     else if (s == "faust.greyhole") e = new FaustEffect<fx_greyhole::GreyholeDsp>();
     else if (s == "faust.phaser") e = new FaustEffect<fx_phaser::PhaserDsp>();
     else if (s == "faust.flanger") e = new FaustEffect<fx_flanger::FlangerDsp>();
-    else if (s == "faust.drive") e = new FaustEffect<fx_drive::DriveDsp>();
-    else if (s == "faust.pitch") e = new FaustEffect<fx_pitch::PitchDsp>();
+    else if (s == "faust.drive") e = new Oversampled(new FaustEffect<fx_drive::DriveDsp>());
+    else if (s == "faust.pitch") e = new PitchShift();
     else if (s == "faust.pump") e = new FaustEffect<fx_pump::PumpDsp>();
     else if (s == "cpp.tapestop") e = new TapeStop();
     else if (s == "cpp.beatrepeat") e = new BeatRepeat();
@@ -414,16 +452,17 @@ FxEffect* fx_new(const char* id) {
 }
 
 void fx_free(FxEffect* f) { if (f) { delete f->e; delete f; } }
-void fx_prepare(FxEffect* f, double sr, int block) { f->e->prepare(sr, block); }
-void fx_reset(FxEffect* f) { f->e->reset(); }
+void fx_prepare(FxEffect* f, double sr, int block) { f->e->prepare(sr, block); f->used = false; }
+void fx_reset(FxEffect* f) { if (f->used) { f->e->reset(); f->used = false; } }
 int fx_num_params(FxEffect* f) { return f->e->numParams(); }
 const char* fx_param_name(FxEffect* f, int i) { return f->e->paramName(i); }
 void fx_set_param(FxEffect* f, int i, float v) { f->e->setParam(i, v); }
-void fx_on_touch(FxEffect* f, int down) { f->e->onTouch(down != 0); }
+void fx_on_touch(FxEffect* f, int down) { f->used = true; f->e->onTouch(down != 0); }
 // Denormals flushed to zero while an effect runs (a reverb's tail fading out would otherwise slow the processor
 // down many times over): FPCR's FZ bit on arm64, MXCSR's FTZ and DAZ on x86 (the tests), put back after.
 void fx_process(FxEffect* f, const float* inL, const float* inR, float* outL, float* outR, int n,
                 double bpm, double beat, int running) {
+    f->used = true;
     TransportInfo t{bpm, beat, running != 0};
 #if defined(__aarch64__)
     uint64_t fpcr;

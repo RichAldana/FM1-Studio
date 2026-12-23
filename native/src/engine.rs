@@ -527,6 +527,9 @@ pub struct Shared {
     ext_relearn: AtomicBool,
     ext_reader: Mutex<crate::dsp::DriftReader>,
     limiter: Mutex<crate::dsp::Limiter>,
+    /// for the screen (f32 bits): the captured FM-1's queue (ms), its clock (ppm), the limiter's reduction (dB), the
+    /// queue target learned (ms)
+    info: [AtomicU32; 4],
     /// the mixer's working buffers, kept from block to block (0.72, step A: no allocation in the audio thread)
     scratch: Mutex<Scratch>,
     /// the EQs: the emulated FM-1, the real one, the master of what plays, the master of what is recorded, the loops
@@ -588,6 +591,7 @@ impl Shared {
             ext_relearn: AtomicBool::new(false),
             ext_reader: Mutex::new(crate::dsp::DriftReader::default()),
             limiter: Mutex::new(crate::dsp::Limiter::default()),
+            info: [const { AtomicU32::new(0) }; 4],
             scratch: Mutex::new(Scratch::default()),
             eq: Mutex::new([crate::dsp::Eq3::default(); 10]),
             peak_out: AtomicU32::new(0),
@@ -824,6 +828,9 @@ impl Engine {
             r.read_adaptive(&mut q, &mut extf[..], cap, extra, margin as usize, floor as usize);
             ext_late = r.latency_frames(&q);
             crate::clock::EXT_LATE.store(ext_late.to_bits(), Ordering::Relaxed);
+            for (k, v) in [(0, ext_late / 44.1), (1, (r.speed - 1.0) * 1e6), (3, r.learned / 44.1)] {
+                sh.info[k].store((v as f32).to_bits(), Ordering::Relaxed);
+            }
             if r.underruns != was {
                 sh.ext_underruns.fetch_add(1, Ordering::Relaxed);
             }
@@ -885,8 +892,8 @@ impl Engine {
             pe = pe.max(eb[i].abs() as u32);
             px = px.max(xb[i].abs() as u32);
         }
-        // (never waits: while the screen changes an effect, this block goes dry rather than late)
-        let mut fxb = crate::fx::ENGINE.try_lock().ok();
+        // (while the screen changes an effect: a few tries, some microseconds, then this block goes dry rather than late)
+        let mut fxb = crate::lock_soon(&crate::fx::ENGINE);
         if let Some(bank) = fxb.as_mut().and_then(|g| g.as_mut()) {
             laps.skip();
             bank.process(1, &mut eb[..]);
@@ -944,8 +951,13 @@ impl Engine {
         sh.peak_rec.fetch_max(rec.iter().fold(0f32, |m, v| m.max(v.abs())) as u32, Ordering::Relaxed);
         if crate::dsp::LIMIT.load(Ordering::Relaxed) {
             laps.skip();
-            sh.limiter.lock().unwrap().process(&mut mix[..]);
+            let mut l = sh.limiter.lock().unwrap();
+            l.process(&mut mix[..]);
+            sh.info[2].store(l.reduction_db().to_bits(), Ordering::Relaxed);
+            drop(l);
             laps.lap(crate::perf::LIMITER);
+        } else {
+            sh.limiter.lock().unwrap().clear();
         }
         {
             // to 16 bits, dithered where a sample falls between two steps (dsp.rs)
@@ -985,20 +997,16 @@ impl Engine {
         *self.shared.leds.lock().unwrap()
     }
     /// (the captured FM-1's queue in ms, its clock against the phone's in ppm, the limiter's reduction in dB)
+    /// (0.99: as the audio thread last wrote them; the screen used to take its locks to read them)
     pub fn audio_info(&self) -> (f64, f64, f32) {
-        let q = self.shared.ext.lock().unwrap();
-        let r = self.shared.ext_reader.lock().unwrap();
-        let ms = r.latency_frames(&q) / 44.1;
-        let ppm = (r.speed - 1.0) * 1e6;
-        drop(r);
-        drop(q);
-        (ms, ppm, self.shared.limiter.lock().unwrap().reduction_db())
+        let v = |k: usize| f32::from_bits(self.shared.info[k].load(Ordering::Relaxed));
+        (v(0) as f64, v(1) as f64, v(2))
     }
 
     /// The emulated FM-1's queue target learned (ms), 0 while it is still learning.
     pub fn emu_learned_ms(&self) -> f32 { f32::from_bits(self.shared.emu_learned_ms.load(Ordering::Relaxed)) }
     /// The captured FM-1's queue target learned (ms, the alignment delay not counted), 0 while it is still learning.
-    pub fn ext_learned_ms(&self) -> f32 { (self.shared.ext_reader.lock().unwrap().learned / 44.1) as f32 }
+    pub fn ext_learned_ms(&self) -> f32 { f32::from_bits(self.shared.info[3].load(Ordering::Relaxed)) }
 
     pub fn status(&self) -> String {
         let s = self.shared.status.lock().unwrap().clone();

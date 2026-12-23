@@ -96,8 +96,9 @@ class ReflectionNetwork
     float fs = 48000.0f;
 
     using ReflectionDelay = DelayLine<float, chowdsp::DelayLineInterpolationTypes::Lagrange3rd>;
-    std::array<ReflectionDelay, 4> delays{ReflectionDelay{1 << 18}, ReflectionDelay{1 << 18},
-                                          ReflectionDelay{1 << 18}, ReflectionDelay{1 << 18}};
+    // (FM1 Mix 0.97: 1 << 14, its longest delay is 0.29 s at 44.1 or 48 kHz, was 1 << 18: 134 MB in all for one spring, cleared on the audio thread when chosen)
+    std::array<ReflectionDelay, 4> delays{ReflectionDelay{1 << 14}, ReflectionDelay{1 << 14},
+                                          ReflectionDelay{1 << 14}, ReflectionDelay{1 << 14}};
 
     SIMD_M128 feedback;
 

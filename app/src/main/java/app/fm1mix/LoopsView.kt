@@ -93,11 +93,18 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
     /** from the screen's refresh: the slots as they play */
     fun update() {
         if (!isShown) return
+        System.arraycopy(info, 0, was, 0, info.size)
+        val bpm = tempo[0]; val who = tempo[2]; val lit = beatLit(); val ran = appRunning
         Native.loopInfo(info)
         Native.fxInfo(tempo)
         appRunning = appClock && Native.appRunning()
-        invalidate()
+        // 0.99: drawn when something it shows moved; else 4 times a second (a sound being read, a render being made)
+        if (++idle >= 8 || !was.contentEquals(info) || tempo[0] != bpm || tempo[2] != who || beatLit() != lit || appRunning != ran) { idle = 0; invalidate() }
     }
+    private val was = FloatArray(info.size)
+    private var idle = 0
+    /** the beat's light: on for the first fifth of each beat */
+    private fun beatLit() = (tempo[1] - Math.floor(tempo[1].toDouble())).toFloat() < 0.2f
 
     private fun hit(rect: RectF, onDown: Boolean = false, onLong: (() -> Unit)? = null, knob: Int = -1, ctrl: Int = -1, f: () -> Unit) { hits.add(Hit(RectF(rect), onDown, onLong, knob, f, ctrl)) }
 
@@ -142,7 +149,7 @@ class LoopsView(ctx: Context, private val bank: LoopBank) : View(ctx) {
         p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = 0xFF3A3C41.toInt(); c.drawRoundRect(r, 8f * d, 8f * d, p)
         p.style = Paint.Style.FILL
         // the beat's light: lit on each beat
-        val onBeat = (tempo[1] - Math.floor(tempo[1].toDouble())).toFloat() < 0.2f
+        val onBeat = beatLit()
         p.color = if (onBeat) (if (midi) green else amber) else 0xFF3E4045.toInt()
         c.drawCircle(r.left + 12f * d, r.centerY(), 3.5f * d, p)
         p.color = ink; c.drawText(tTxt, r.centerX() + 6f * d, r.centerY() + 4.5f * d, p)

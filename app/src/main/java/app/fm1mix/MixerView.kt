@@ -32,6 +32,7 @@ class MixerView(ctx: Context) : View(ctx) {
     val eq = IntArray(15)
     /** the limiter's reduction now, dB (≤ 0) */
     var limiterDb = 0f
+        set(v) { if (v != field) { field = v; invalidate() } }
 
     private val names = arrayOf(tr("ÉMULÉ", "EMULATED"), "FM-1", "MASTER", tr("BOUCLES", "LOOPS"), tr("RADIO", "RADIO"))
     private val level = FloatArray(5)
@@ -55,11 +56,15 @@ class MixerView(ctx: Context) : View(ctx) {
     fun levels(emu: Float, ext: Float, out: Float, loops: Float, radio: Float = 0f) {
         val now = System.currentTimeMillis()
         val v = floatArrayOf(emu, ext, out, loops, radio)
+        var moved = false
         for (i in 0 until 5) {
-            level[i] = max(v[i], level[i] * 0.86f)
-            if (v[i] >= 0.999f) clipAt[i] = now
+            var l = max(v[i], level[i] * 0.86f)
+            if (l < 0.0005f) l = 0f
+            if (l != level[i]) { level[i] = l; moved = true }
+            if (v[i] >= 0.999f) { clipAt[i] = now; moved = true }
         }
-        invalidate()
+        // (0.99: nothing drawn again while every meter is at rest, or the mixer not on the screen)
+        if (moved && isShown) invalidate()
     }
 
     fun set(volumes: IntArray, eqDb: IntArray, muted: BooleanArray) {

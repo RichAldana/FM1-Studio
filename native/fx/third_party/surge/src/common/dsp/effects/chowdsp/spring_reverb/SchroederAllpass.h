@@ -65,7 +65,8 @@ template <typename T = float, int order = 1> class SchroederAllpass
     }
 
   private:
-    DelayLine<T, DelayLineInterpolationTypes::Thiran> delay{1 << 18};
+    // (FM1 Mix 0.97: 512 frames, its longest delay is 3.35 ms, was 1 << 18: 134 MB in all for one spring, cleared on the audio thread when chosen)
+    DelayLine<T, DelayLineInterpolationTypes::Thiran> delay{512};
     SchroederAllpass<T, order - 1> nestedAllpass;
     T g;
 };
@@ -94,7 +95,8 @@ template <typename T> class SchroederAllpass<T, 1>
     }
 
   private:
-    DelayLine<T, DelayLineInterpolationTypes::Thiran> delay{1 << 18};
+    // (FM1 Mix 0.97: 512 frames, its longest delay is 3.35 ms, was 1 << 18: 134 MB in all for one spring, cleared on the audio thread when chosen)
+    DelayLine<T, DelayLineInterpolationTypes::Thiran> delay{512};
     T g;
 };
 } // namespace chowdsp

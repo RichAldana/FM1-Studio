@@ -301,6 +301,38 @@ mélange sa sortie avec l'audio USB d'un vrai FM-1, et qui reçoit l'horloge MID
 ## 0.59 à 0.67
 - Horloge adaptative (Auto adaptatif, ADPF), plusieurs FM-1 (étapes 1 à 2b, bêta), MIDI de l'émulé vers le FM-1 (bêta), tempo des boucles, profils de faders Shrub, optimisations du cœur de l'émulateur (voir `patches/README.md`).
 
+## v0.99.0 : better sound, lighter engine
+
+Everything new since 0.96.0.
+
+**Sound**
+
+- **Even effect volumes:** switching effects or moving on the pad no longer makes the level jump. Loud effects are held close to the level of the dry sound; Ensemble and Flanger, which were too quiet, are louder.
+- **New Pitch effect:** rewritten from scratch. Single notes are clean; chords keep a slight grain.
+- **Overdrive and Waveshaper:** oversampled 4x, with far fewer harsh false tones in the highs.
+- **Transposed pads:** a better resampler keeps the highs clear.
+- **Limiter:** it now looks ahead (1.5 ms), so loud bass no longer distorts.
+
+**Fixed effects**
+
+- **Stutter and Beat Repeat:** the same slice repeats for as long as you hold. Stutter no longer clicks on release, and Beat Repeat no longer fades away.
+- **Tape Stop:** the pitch stays steady while held.
+- **Compression:** the sound no longer disappears in the top left of the pad.
+- **Spring:** choosing it no longer interrupts the sound, and it uses much less CPU.
+- **Echo:** its tail is no longer cut short when you change effects.
+
+**Performance**
+
+- **Sleeping effects:** an effect with no sound going through it now uses almost no CPU, so you can leave one on every pad.
+- **Smarter drawing:** the FM-1 panel, keyboard, pads, mixer and loops are redrawn only when something changes.
+- **Fewer dropouts:** saving a project or changing settings while playing is less likely to cause clicks or gaps, in the sound and in recordings.
+
+**Also**
+
+- New tips for Pitch, Stutter / Beat Repeat, and effects on pads.
+
+**Good to know:** projects using effects may sound slightly different from 0.96, because of the new volumes and the rewritten effects.
+
 ## 0.58.0
 - Plusieurs FM-1, étape 1a : interrupteur « bêta » éteint (ne change rien), test de non-régression du FM-1 seul. Voir docs/MULTI-SOURCES.md.
 

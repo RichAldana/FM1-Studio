@@ -582,13 +582,13 @@ fn swap_in(i: usize, gen: u64, pcm: Arc<Vec<i16>>, have: (f64, f64)) {
         s.sl_cur = (((s.sl_cur as f64) * k) as i64).max(1);
         s.frames = n;
         s.have = have;
-        keep_cached(s, have, pcm.clone());
+        let gone = keep_cached(s, have, pcm.clone());
         let old = s.buf.replace(pcm);
         // the fade from the old sound (same length: a change of pitch); the one before it is let go here, not on the
         // audio thread
         let before = std::mem::replace(&mut s.prev, old.clone());
         s.xf = if old.as_ref().map_or(false, |o| o.len() == n * 2) { XFADE } else { 0 };
-        (old, before)
+        (old, before, gone)
     };
     drop(old);
     publish_one(&lock(), i);
@@ -607,13 +607,15 @@ fn cached(i: usize, key: (f64, f64)) -> Option<Arc<Vec<i16>>> {
 }
 
 /// keep a render; the farthest from what plays (another length first) go when there are too many
-fn keep_cached(s: &mut Slot, key: (f64, f64), pcm: Arc<Vec<i16>>) {
-    if (key.0 - 1.0).abs() < 1e-9 && key.1.abs() < 1e-9 { return; }      // (the sound as loaded: kept as orig)
+/// (returned, to be let go once the lock is: freeing megabytes under it held the audio thread up)
+#[must_use]
+fn keep_cached(s: &mut Slot, key: (f64, f64), pcm: Arc<Vec<i16>>) -> Vec<((f64, f64), Arc<Vec<i16>>)> {
+    if (key.0 - 1.0).abs() < 1e-9 && key.1.abs() < 1e-9 { return Vec::new(); }      // (the sound as loaded: kept as orig)
     if !s.cache.iter().any(|(k, _)| same(*k, key)) { s.cache.push((key, pcm)); }
     let w = s.want;
     let far = |k: &(f64, f64)| if (k.0 - w.0).abs() > 1e-9 { f64::MAX } else { (k.1 - w.1).abs() };
     s.cache.sort_by(|a, b| far(&a.0).partial_cmp(&far(&b.0)).unwrap_or(std::cmp::Ordering::Equal));
-    s.cache.truncate(CACHE_MAX);
+    s.cache.split_off(CACHE_MAX.min(s.cache.len()))
 }
 
 /// Make ahead, off the audio thread, slot `i`'s renders `span` semitones around `semis` at its length now (the
@@ -644,7 +646,9 @@ pub fn prerender(i: usize, semis: f64, span: i32) {
             let mut g = lock();
             let s = &mut g.slots[i];
             if s.pre_gen != pg || (s.want.0 - f).abs() > 1e-9 { return; }
-            keep_cached(s, (f, st), Arc::new(out));
+            let gone = keep_cached(s, (f, st), Arc::new(out));
+            drop(g);
+            drop(gone);
         }
     });
 }
@@ -798,6 +802,8 @@ pub fn process(out: &mut [f32], ext: &[f32], ext_late_frames: f64) {
 /// The parts `process_split` writes: one per slot (each its own track's effect: fx.rs), then the passage screen's
 /// preview.
 pub const PARTS: usize = SLOTS + 1;
+/// frames the audio thread went without the loops
+static MISSED: AtomicU32 = AtomicU32::new(0);
 
 /// One block: `parts` holds PARTS buffers of `n2` values (stereo interleaved, the 16-bit scale) each; slot i's
 /// sound goes into the i-th, the preview into the last (added: the caller clears them). `ext` is the real FM-1 as it
@@ -806,12 +812,15 @@ pub const PARTS: usize = SLOTS + 1;
 pub fn process_split(parts: &mut [f32], n2: usize, ext: &[f32], ext_late_frames: f64) {
     let n = n2 / 2;
     if n == 0 || parts.len() < PARTS * n2 || !ALLOWED.load(Relaxed) { return; }
+    // (0.99: never waited for: a block without the loops if the screen keeps the lock, its time made up at the next)
+    let Some(mut g) = crate::lock_soon(&LOOPS) else { MISSED.fetch_add(n as u32, Relaxed); return };
     let (bpm, midi_beat, midi) = clock();
     let bpf = bpm / 60.0 / SR;
     let ibpf = if midi { internal_bpm() / 60.0 / SR } else { bpf };
     let follow = FOLLOW.load(Relaxed);
     let (emu_master, emu_now, (e_start, e_cont, e_stop)) = emu_side();
-    let mut g = lock();
+    let missed = MISSED.swap(0, Relaxed);
+    if missed > 0 { g.beat += ibpf * missed as f64; }
     // the clocks a slot may follow: the plugged FM-1's (else the internal tempo), the emulated FM-1's (else the
     // internal tempo); the master is one of them. (Continue: as Start, the slots from their beginning; the beat is
     // not reset)

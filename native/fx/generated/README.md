@@ -16,9 +16,10 @@ those functions' own licences, all compatible with FM1 Mix's GPL-3.0-only:
 | faust.phaser | `pf.phaser2_stereo` (Julius O. Smith III) | MIT-style STK-4.3 |
 | faust.flanger | `pf.flanger_stereo` (Julius O. Smith III) | MIT-style STK-4.3 |
 | faust.drive | `ef.cubicnl`, `fi.lowpass` (Julius O. Smith III) | MIT-style STK-4.3 |
-| faust.pitch | `ef.transpose` (GRAME) | LGPL with exception |
 | faust.pump | `co.compressor_stereo` (Julius O. Smith III) | MIT-style STK-4.3 |
 | all | `si.smoo` and the like (GRAME) | LGPL with exception |
 
 The Faust compiler's exception: the code it generates may be distributed under the licence of one's choice, within
 the libraries' own terms above.
+
+`faust.pitch` keeps its name (the projects hold it) but is written here since 0.98: `fx/quality.h` (`PitchShift`).

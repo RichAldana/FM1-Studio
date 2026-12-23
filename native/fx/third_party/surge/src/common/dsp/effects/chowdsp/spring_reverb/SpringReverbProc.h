@@ -57,7 +57,7 @@ class SpringReverbProc
     void processBlock(float *left, float *right, const int numSamples);
 
   private:
-    DelayLine<float, DelayLineInterpolationTypes::Lagrange3rd> delay{1 << 18};
+    DelayLine<float, DelayLineInterpolationTypes::Lagrange3rd> delay{1 << 13}; // FM1 Mix 0.97: was 1 << 18 (6200 frames at most)
     float feedbackGain;
 
     StateVariableFilter<float> dcBlocker;

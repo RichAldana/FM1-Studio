@@ -367,10 +367,9 @@ pub fn process(parts: &mut [f32], n2: usize) {
     let n = n2 / 2;
     if n == 0 || parts.len() < (FX_TRACKS + 1) * n2 { SHORT.fetch_add(1, Relaxed); return; }
     // (never waits: a block of silence while the app loads; a lock poisoned by an old panic is taken as it is)
-    let mut g = match P.try_lock() {
-        Ok(g) => g,
-        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => { BUSY.fetch_add(1, Relaxed); return }
+    let mut g = match crate::lock_soon(&P) {
+        Some(g) => g,
+        None => { BUSY.fetch_add(1, Relaxed); return }
     };
     if !g.playing { return; }
     PLAYED.fetch_add(1, Relaxed);

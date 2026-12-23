@@ -267,6 +267,7 @@ pub extern "system" fn Java_app_fm1mix_Native_leds(env: JNIEnv, _c: JClass, out:
 
 #[no_mangle]
 pub extern "system" fn Java_app_fm1mix_Native_meters(env: JNIEnv, _c: JClass, out: JFloatArray) {
+    crate::pads::sweep();      // (asked for with each refresh of the screen: off the audio thread)
     // [emulated, real, what plays, what is recorded, the loops]: 2 values (0..1), 4 or 5 (above 1: it would clip)
     let n = env.get_array_length(&out).unwrap_or(2).clamp(0, 6) as usize;
     if n >= 6 {

@@ -24,7 +24,7 @@ void BeziComp::processReplacing(float **inputs, float **outputs, VstInt32 sample
 	if (spacing < 1) spacing = 1; if (spacing > 16) spacing = 16;
 	
 	double bezCThresh = pow(A,2.0) * 64.0;
-	double bezMakeUp = sqrt(bezCThresh+1.0);
+	double bezMakeUp = pow(bezCThresh+1.0, 0.4); // FM1 Mix 0.97: was sqrt (the gain above never closes: as loud as before)
 	double bezRez = (pow(B,6.0)+0.0001)/overallscale; if (bezRez > 1.0) bezRez = 1.0;
 	double wet = C;
 	
@@ -51,9 +51,9 @@ void BeziComp::processReplacing(float **inputs, float **outputs, VstInt32 sample
 		double BAL = (bezComp[bez_BL]*(1.0-bezComp[bez_cycle]))+(bezComp[bez_AL]*bezComp[bez_cycle]);
 		double CBAL = (bezComp[bez_BL]+(CBL*(1.0-bezComp[bez_cycle]))+(BAL*bezComp[bez_cycle]))*0.5;
 		
-		inputSampleL *= 1.0-(fmin(CBAL*bezCThresh,1.0));
+		inputSampleL *= 1.0/(1.0+CBAL*bezCThresh); // FM1 Mix 0.97: was 1.0-(fmin(CBAL*bezCThresh,1.0)), silent on any loud sound held
 		inputSampleL *= bezMakeUp;
-		inputSampleR *= 1.0-(fmin(CBAL*bezCThresh,1.0));
+		inputSampleR *= 1.0/(1.0+CBAL*bezCThresh); // FM1 Mix 0.97: was 1.0-(fmin(CBAL*bezCThresh,1.0)), silent on any loud sound held
 		inputSampleR *= bezMakeUp;
 		
 		if (wet < 1.0) {
@@ -129,7 +129,7 @@ void BeziComp::processDoubleReplacing(double **inputs, double **outputs, VstInt3
 	if (spacing < 1) spacing = 1; if (spacing > 16) spacing = 16;
 	
 	double bezCThresh = pow(A,2.0) * 64.0;
-	double bezMakeUp = sqrt(bezCThresh+1.0);
+	double bezMakeUp = pow(bezCThresh+1.0, 0.4); // FM1 Mix 0.97: was sqrt (the gain above never closes: as loud as before)
 	double bezRez = (pow(B,6.0)+0.0001)/overallscale; if (bezRez > 1.0) bezRez = 1.0;
 	double wet = C;
 	
@@ -156,9 +156,9 @@ void BeziComp::processDoubleReplacing(double **inputs, double **outputs, VstInt3
 		double BAL = (bezComp[bez_BL]*(1.0-bezComp[bez_cycle]))+(bezComp[bez_AL]*bezComp[bez_cycle]);
 		double CBAL = (bezComp[bez_BL]+(CBL*(1.0-bezComp[bez_cycle]))+(BAL*bezComp[bez_cycle]))*0.5;
 		
-		inputSampleL *= 1.0-(fmin(CBAL*bezCThresh,1.0));
+		inputSampleL *= 1.0/(1.0+CBAL*bezCThresh); // FM1 Mix 0.97: was 1.0-(fmin(CBAL*bezCThresh,1.0)), silent on any loud sound held
 		inputSampleL *= bezMakeUp;
-		inputSampleR *= 1.0-(fmin(CBAL*bezCThresh,1.0));
+		inputSampleR *= 1.0/(1.0+CBAL*bezCThresh); // FM1 Mix 0.97: was 1.0-(fmin(CBAL*bezCThresh,1.0)), silent on any loud sound held
 		inputSampleR *= bezMakeUp;
 		
 		if (wet < 1.0) {

@@ -17,6 +17,7 @@
 #include <cstring>
 #include <string>
 #include "effect.h"
+#include "quality.h"
 
 #include "sst/basic-blocks/simd/setup.h"
 #include "sst/effects/ConcreteConfig.h"
@@ -351,7 +352,7 @@ IEffect* make_surge(const std::string& id) {
     if (id == "surge.delay") return new DelayFx();
     if (id == "surge.spring") return new SpringFx();
     if (id == "surge.ensemble") return new EnsembleFx();
-    if (id == "surge.shaper") return new ShaperFx();
+    if (id == "surge.shaper") return new Oversampled(new ShaperFx());
     if (id == "surge.resonator") return new ResonatorFx();
     return nullptr;
 }

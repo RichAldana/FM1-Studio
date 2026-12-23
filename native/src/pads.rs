@@ -88,6 +88,9 @@ struct Voice {
 struct State {
     pads: Vec<Pad>,
     voices: Vec<Voice>,
+    /// 0.99: the sounds of finished voices, let go by the screen's thread: freeing one that its pad no longer has
+    /// (replaced or emptied while it played) took the audio thread's time
+    gone: Vec<Arc<Vec<i16>>>,
     steps: usize,
     cells: [[u8; PADS]; MAX_STEPS],
     skip: [[bool; PADS]; MAX_STEPS],
@@ -131,6 +134,7 @@ fn new_state() -> State {
     State {
         pads: vec![Pad::EMPTY; PADS],
         voices: Vec::with_capacity(VOICES),
+        gone: Vec::with_capacity(GONE),
         steps: 16,
         cells: [[0; PADS]; MAX_STEPS],
         skip: [[false; PADS]; MAX_STEPS],
@@ -147,10 +151,34 @@ fn new_state() -> State {
     }
 }
 
+const GONE: usize = 64;
+/// a voice is over: its sound kept aside only if nothing else holds it (else nothing is freed)
+fn retire(gone: &mut Vec<Arc<Vec<i16>>>, v: Voice) {
+    if let Some(b) = v.buf { if Arc::strong_count(&b) == 1 && gone.len() < GONE { gone.push(b); } }
+}
+
+/// the finished sounds let go, off the audio thread (called with the screen's refresh)
+pub fn sweep() {
+    let mut old: [Option<Arc<Vec<i16>>>; 8] = Default::default();
+    if let Ok(mut g) = STATE.try_lock() {
+        if let Some(s) = g.as_mut() { for o in old.iter_mut() { *o = s.gone.pop(); } }
+    }
+    drop(old);
+}
+
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|p| p.into_inner());
     f(g.get_or_insert_with(new_state))
 }
+
+/// 0.98: the filters that read a transposed pad: one for down and as it is, then one each three semitones up (what
+/// would go over the top is taken out). Made with the first pad's sound, off the audio thread.
+const K: usize = crate::dsp::SINC_K;
+fn tables() -> &'static [crate::dsp::SincTable] {
+    static T: std::sync::OnceLock<Vec<crate::dsp::SincTable>> = std::sync::OnceLock::new();
+    T.get_or_init(|| (0..=8).map(|k| crate::dsp::SincTable::new(0.95 * 2f64.powf(-k as f64 / 4.0))).collect())
+}
+fn cutoff(rate: f64) -> usize { if rate <= 1.0 { 0 } else { ((rate.log2() * 4.0 - 1e-6).ceil() as usize).min(8) } }
 
 // ------------------------------------------------------------------ from the app
 
@@ -158,6 +186,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 pub fn load(i: usize, data: &[f32], channels: usize, rate: u32) -> Result<f64, String> {
     if i >= PADS { return Err("pad".into()); }
     if channels == 0 || rate < 4000 || data.len() < channels { return Err("empty sound".into()); }
+    let _ = tables();
     let frames_in = (data.len() / channels).min((MAX_SECONDS * rate as f64).ceil() as usize);
     let mut st = vec![0f32; frames_in * 2];
     for f in 0..frames_in {
@@ -288,7 +317,8 @@ fn start(s: &mut State, pad: usize, vel: u8, wait: usize) {
     }
     if s.voices.len() >= VOICES {
         // the oldest gives way (no allocation: the vector keeps its room)
-        s.voices.remove(0);
+        let v = s.voices.remove(0);
+        retire(&mut s.gone, v);
     }
     let g = p.gain * (vel as f32 / 127.0);
     let a = (p.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
@@ -318,7 +348,7 @@ fn release_pad(s: &mut State, pad: usize) {
 pub fn process(out: &mut [f32], n2: usize, fxbus: &mut [f32]) {
     let n = n2 / 2;
     if n == 0 || out.len() < n2 || !ENABLED.load(Relaxed) { return; }
-    let mut g = match STATE.try_lock() { Ok(g) => g, Err(_) => return };
+    let Some(mut g) = crate::lock_soon(&STATE) else { return };
     let Some(s) = g.as_mut() else {
         // (nothing loaded yet: nothing to play; touches are dropped)
         for h in HIT.iter() { h.store(0, Relaxed); }
@@ -424,6 +454,8 @@ fn render(s: &mut State, out: &mut [f32], mut fxbus: Option<&mut [f32]>, n2: usi
         }
     }
     // the voices
+    let tables = tables();
+    let mut w = [0f32; 2 * K];
     let mut i = 0;
     while i < s.voices.len() {
         let v = &mut s.voices[i];
@@ -437,6 +469,7 @@ fn render(s: &mut State, out: &mut [f32], mut fxbus: Option<&mut [f32]>, n2: usi
             let (lo, hi) = (v.lo, v.hi.max(v.lo + 1.0));
             let mut k = v.wait;
             v.wait = 0;
+            let table = &tables[cutoff(v.rate)];
             while k < n {
                 if v.pos < lo || v.pos > hi {
                     // an end of its part: there and back turns; looped starts again; else it is over
@@ -452,9 +485,21 @@ fn render(s: &mut State, out: &mut [f32], mut fxbus: Option<&mut [f32]>, n2: usi
                 let f = v.pos.floor();
                 let fi = f as usize;
                 let t = (v.pos - f) as f32;
-                let j = (fi + 1).min(v.frames - 1);
-                let l = buf[2 * fi] as f32 + (buf[2 * j] as f32 - buf[2 * fi] as f32) * t;
-                let r = buf[2 * fi + 1] as f32 + (buf[2 * j + 1] as f32 - buf[2 * fi + 1] as f32) * t;
+                let (l, r) = if t == 0.0 {
+                    (buf[2 * fi] as f32, buf[2 * fi + 1] as f32)
+                } else if fi + 1 >= K && fi + K < v.frames {
+                    // 0.98: between two frames, the 32 around it (a straight line dulled the highs and added false ones)
+                    table.read(t, buf[2 * (fi + 1 - K)..2 * (fi + 1 + K)].try_into().unwrap())
+                } else {
+                    // (at the very ends of the sound: the same, silence beyond)
+                    table.weights(t as f64, &mut w);
+                    let (mut l, mut r) = (0f32, 0f32);
+                    for (j, c) in w.iter().enumerate() {
+                        let g = (fi + 1 + j) as i64 - K as i64;
+                        if g >= 0 && (g as usize) < v.frames { l += c * buf[2 * g as usize] as f32; r += c * buf[2 * g as usize + 1] as f32; }
+                    }
+                    (l, r)
+                };
                 match v.stage {
                     0 => { v.env += v.a_inc; if v.env >= 1.0 { v.env = 1.0; v.stage = 1; } }
                     1 => { v.env -= v.d_dec; if v.env <= v.sus { v.env = v.sus; v.stage = 2; } }
@@ -474,7 +519,7 @@ fn render(s: &mut State, out: &mut [f32], mut fxbus: Option<&mut [f32]>, n2: usi
                 k += 1;
             }
         } else { alive = false; }
-        if alive { i += 1 } else { s.voices.remove(i); }
+        if alive { i += 1 } else { let v = s.voices.remove(i); retire(&mut s.gone, v); }
     }
 }
 
@@ -526,9 +571,14 @@ pub fn bounce(bpm: f64, repeats: usize) -> Option<Vec<i16>> {
 
 /** pad [i]'s sound as it holds it (44.1 kHz stereo, 16 bits): a project keeps it */
 pub fn pcm(i: usize) -> Option<Vec<i16>> {
-    let g = STATE.lock().unwrap_or_else(|p| p.into_inner());
-    let p = g.as_ref()?.pads.get(i)?;
-    p.buf.as_ref().map(|b| b[..p.frames * 2].to_vec())
+    // (0.97: only its reference taken under the lock, the copy made after: copied under it, saving a project made the
+    // audio thread skip blocks)
+    let (buf, frames) = {
+        let g = STATE.lock().unwrap_or_else(|p| p.into_inner());
+        let p = g.as_ref()?.pads.get(i)?;
+        (p.buf.clone()?, p.frames)
+    };
+    Some(buf[..frames * 2].to_vec())
 }
 
 #[cfg(test)]
@@ -751,5 +801,26 @@ mod tests {
         let _ = run();
         assert!(run() < 1e-3, "muted while playing: gone");
         MUTED[5].store(false, Relaxed);
+    }
+
+    #[test]
+    fn a_transposed_pad_stays_clean() {
+        let _o = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        // 5 kHz, down five semitones: nothing else within 55 dB (a straight line between frames left -34 dB)
+        let x: Vec<f32> = (0..88200).map(|k| (2.0 * std::f64::consts::PI * 5000.0 * k as f64 / 44100.0).sin() as f32 * 0.5).collect();
+        load(0, &x, 1, 44100).unwrap();
+        set(0, 1.0, 0.0, -5.0, 0, false, false, 0, 0.5, 0.0, 1.0, 5.0, 0.0, 1.0);
+        hit(0, 127, false);
+        let mut y: Vec<f64> = Vec::new();
+        for _ in 0..200 { let mut o = vec![0f32; 512]; process(&mut o, 512, &mut []); y.extend(o.chunks_exact(2).map(|f| f[0] as f64)); }
+        let y = &y[8192..8192 + 32768];
+        let w = 2.0 * std::f64::consts::PI * 5000.0 * 2f64.powf(-5.0 / 12.0) / 44100.0;
+        let k = 2.0 / y.len() as f64;
+        let a: f64 = k * y.iter().enumerate().map(|(i, v)| v * (i as f64 * w).sin()).sum::<f64>();
+        let b: f64 = k * y.iter().enumerate().map(|(i, v)| v * (i as f64 * w).cos()).sum::<f64>();
+        let e: f64 = y.iter().enumerate().map(|(i, v)| (v - a * (i as f64 * w).sin() - b * (i as f64 * w).cos()).powi(2)).sum();
+        let db = 10.0 * (e / y.iter().map(|v| v * v).sum::<f64>()).log10();
+        assert!(db < -55.0, "{db} dB");
     }
 }

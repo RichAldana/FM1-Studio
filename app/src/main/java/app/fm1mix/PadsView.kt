@@ -97,8 +97,8 @@ class PadsView(ctx: Context) : View(ctx) {
 
     /** what the plugged FM-1's panel holds (the same array as the panel's), to show its keys pressed on the pads too */
     fun far(v: IntArray) {
-        far = (v[0].toLong() and 0xFFFFFFFFL) or (v[1].toLong() shl 32)
-        invalidate()
+        val now = (v[0].toLong() and 0xFFFFFFFFL) or (v[1].toLong() shl 32)
+        if (now != far) { far = now; invalidate() }
     }
 
     fun releaseAll() {

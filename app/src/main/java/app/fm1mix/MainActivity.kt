@@ -30,7 +30,7 @@ import java.security.MessageDigest
  * on by itself with the last one chosen. Menus are bottom sheets (Sheet.kt).
  */
 /** shown in About and in error reports; keep in step with versionName (app/build.gradle.kts) */
-const val APP_VERSION = "0.92.0"
+const val APP_VERSION = "0.99.0"
 
 class MainActivity : ComponentActivity() {
     private lateinit var panel: PanelView
@@ -1757,11 +1757,14 @@ class MainActivity : ComponentActivity() {
 
     // ------------------------------------------------------------------ refresh
 
+    /** a text set only when it changes (setting it lays the page out again) */
+    private fun TextView.put(s: String) { if (text.toString() != s) text = s }
+
     private var n = 0
     private val tick = object : Runnable {
         override fun run() {
             if (!running) return
-            Native.lcd(px)
+            if (panel.isShown) Native.lcd(px)
             Native.leds(leds)
             panel.update(px, leds)
             keysPanel.update(px, leds); padsView.leds(leds)
@@ -1807,7 +1810,7 @@ class MainActivity : ComponentActivity() {
                     cpu.text = "ERR"
                     if (android.os.SystemClock.uptimeMillis() >= noticeUntil) status.text = Native.status()
                 } else {
-                    cpu.text = if (load >= 0) "$load%" else "–"
+                    cpu.put(if (load >= 0) "$load%" else "–")
                     cpu.setTextColor(if (load > 85) 0xFFFF6B6B.toInt() else 0xFFFFB3A8.toInt())
                     mt[0] = minOf(1f, statPeak[0]); mt[1] = minOf(1f, statPeak[1]); statPeak.fill(0f)
                     val clk = if (clockOn) tr("horloge MIDI reçue", "MIDI clock received") else tr("pas d'horloge", "no clock")
@@ -1823,7 +1826,7 @@ class MainActivity : ComponentActivity() {
                     val fm1q = if (cs.startsWith("capture ") && !cs.startsWith(tr("capture impossible", "capture failed"))) " · FM-1 %.0f ms, %+.0f ppm".format(ai[0], ai[1]) else ""
                     val lim = if (limiter && ai[2] < -0.5f) tr(" · limiteur %.0f dB", " · limiter %.0f dB").format(ai[2]) else ""
                     if (android.os.SystemClock.uptimeMillis() >= noticeUntil) status.setTextColor(DIM)
-                    if (android.os.SystemClock.uptimeMillis() >= noticeUntil) status.text = tr("${firmwareName()} · son → ${audio.outputName()} · $cap$fm1q · $clk · émulé %.2f / FM-1 %.2f$lim $modeMsg", "${firmwareName()} · sound → ${audio.outputName()} · $cap$fm1q · $clk · emulated %.2f / FM-1 %.2f$lim $modeMsg").format(mt[0], mt[1])
+                    if (android.os.SystemClock.uptimeMillis() >= noticeUntil) status.put(tr("${firmwareName()} · son → ${audio.outputName()} · $cap$fm1q · $clk · émulé %.2f / FM-1 %.2f$lim $modeMsg", "${firmwareName()} · sound → ${audio.outputName()} · $cap$fm1q · $clk · emulated %.2f / FM-1 %.2f$lim $modeMsg").format(mt[0], mt[1]))
                 }
             }
             ui.postDelayed(this, 33)

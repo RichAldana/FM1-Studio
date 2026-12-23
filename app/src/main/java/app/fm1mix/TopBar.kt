@@ -138,7 +138,7 @@ class BarButton(ctx: Context, private val kind: Int, desc: String) : View(ctx) {
     private val d = ctx.resources.displayMetrics.density
     /** drawn in amber: the button asks to be used (no firmware chosen yet) */
     var calling = false
-        set(v) { field = v; invalidate() }
+        set(v) { if (v != field) { field = v; invalidate() } }
 
     init { contentDescription = desc }
 

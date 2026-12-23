@@ -209,6 +209,8 @@ struct Track {
     mono: bool,
     /// the mix as heard: limited like the output when the limiter is on (not in float: it keeps everything)
     lim: Option<crate::dsp::Limiter>,
+    /// its delay still to leave out at the start (0.98): the mix stays lined up with the other files
+    late: usize,
     tmp: Vec<f32>,
     res: Vec<f32>,
 }
@@ -221,6 +223,7 @@ impl Track {
             rs: if q.rate != SRC_RATE { Some(Resampler::new(q.channels as usize, SRC_RATE, q.rate)) } else { None },
             mono: q.channels == 1,
             lim: if src == Source::Mix && q.bits != 32 && limit { Some(crate::dsp::Limiter::default()) } else { None },
+            late: if src == Source::Mix && q.bits != 32 && limit { crate::dsp::LOOK } else { 0 },
             tmp: Vec::new(),
             res: Vec::new(),
         })
@@ -241,8 +244,23 @@ impl Track {
             };
             self.tmp.push(v);
         }
+        self.write()
+    }
+
+    /// what still waits in the limiter, at the end
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.lim.is_none() { return Ok(()); }
+        self.tmp.clear();
+        self.tmp.resize(2 * crate::dsp::LOOK, 0.0);
+        self.write()
+    }
+
+    fn write(&mut self) -> std::io::Result<()> {
         if let Some(l) = self.lim.as_mut() {
             l.process(&mut self.tmp);
+            let k = self.late.min(self.tmp.len() / 2);
+            self.tmp.drain(..2 * k);
+            self.late -= k;
         }
         if self.mono {
             let m: Vec<f32> = self.tmp.chunks_exact(2).map(|f| 0.5 * (f[0] + f[1])).collect();
@@ -353,7 +371,8 @@ impl Recorder {
                     }
                 }
                 let mut frames = 0;
-                for (k, t) in tracks.into_iter().enumerate() {
+                for (k, mut t) in tracks.into_iter().enumerate() {
+                    t.flush().map_err(|e| format!("write: {e}"))?;
                     let n = t.wav.finish().map_err(|e| format!("finish: {e}"))?;
                     if k == 0 {
                         frames = n;
@@ -543,7 +562,7 @@ pub fn feed(emu: &[i16], ext: &[i16], g_emu: [f32; 2], g_ext: [f32; 2]) {
 
 /// A recording runs (or the lock is busy: then it may). The mixer copies its strips for the writer only then.
 pub fn active() -> bool {
-    match REC.try_lock() { Ok(g) => g.is_some(), Err(_) => true }
+    crate::lock_soon(&REC).map_or(true, |g| g.is_some())
 }
 
 /// As [feed_mix], and the loops' strip as it plays (the mixer's).
@@ -557,7 +576,8 @@ pub fn feed_mix_l(emu: &[i16], ext: &[i16], loops: Vec<f32>, mix: Vec<f32>) {
 
 /// As [feed_mix_l], and the web radio's strip (the mixer's).
 pub fn feed_mix_lr(emu: &[i16], ext: &[i16], loops: Vec<f32>, radio: Vec<f32>, mix: Vec<f32>) {
-    if let Ok(g) = REC.try_lock() {
+    // (0.99: tried again while the screen reads the recorder's state: the block was left out of the file)
+    if let Some(g) = crate::lock_soon(&REC) {
         if let Some(r) = g.as_ref() {
             r.feed_mix_lr(emu, ext, loops, radio, mix);
         }
